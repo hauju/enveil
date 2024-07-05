@@ -1,0 +1,48 @@
+
+@api_url = http://localhost:8000
+
+### Get all projects
+GET {{api_url}}/projects
+content-type: application/json
+
+### Get a project
+GET {{api_url}}/projects/oxconf
+
+### Create a new project
+POST {{api_url}}/projects
+content-type: application/json
+
+{
+    "name": "oxconf",
+    "description": "Some description",
+    "files": [
+        {
+            "name": "dotenv",
+            "path": ".env",
+            "note": "Some note",
+            "extension": "Env"
+        }
+    ]
+}
+
+### Delete a project
+DELETE {{api_url}}/projects/66881e71bd293f03bff83586
+
+
+### Get all files
+GET {{api_url}}/files?project_name=oxconf
+
+### Get file
+GET {{api_url}}/files/file?project_name=oxconf&file_name=dotenv
+
+### Add new file to project
+POST {{api_url}}/files
+content-type: application/json
+
+{
+    "project_name": "oxconf",
+    "name": "secrets",
+    "path": "secrets.json",
+    "note": "",
+    "extension": "Json"
+}
