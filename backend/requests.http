@@ -20,7 +20,9 @@ content-type: application/json
             "name": "dotenv",
             "path": ".env",
             "note": "Some note",
-            "extension": "Env"
+            "extension": "Env",
+            "secrets": [
+            ]
         }
     ]
 }
@@ -45,4 +47,37 @@ content-type: application/json
     "path": "secrets.json",
     "note": "",
     "extension": "Json"
+}
+
+### Get all secrets
+GET {{api_url}}/secrets?project_name=oxconf&file_name=dotenv
+
+### Get secret
+GET {{api_url}}/secret/324f30a7-a33b-4f1d-97dd-a2f47cf0bd83?project_name=oxconf&file_name=dotenv
+
+### Add new seceret to file
+POST {{api_url}}/secrets
+content-type: application/json
+
+{
+    "project_name": "oxconf",
+    "file_name": "dotenv",
+    "key": "hello",
+    "value": "world"
+}
+
+### Update secret
+PUT {{api_url}}/secrets/324f30a7-a33b-4f1d-97dd-a2f47cf0bd83
+content-type: application/json
+
+{
+    "project_name": "oxconf",
+    "file_name": "dotenv",
+    "key": "hello",
+    "value": "world2",
+    "note": "Some",
+    "environments": [
+        "development",
+        "production"
+    ]
 }

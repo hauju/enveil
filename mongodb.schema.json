@@ -1,0 +1,32 @@
+{
+    "projects": {
+      "name": "String",
+      "description": "String",
+      "files": [
+        {
+          "fileId": "ObjectId",
+          "fileName": "String"
+        }
+      ]
+    },
+    "files": {
+      "_id": "ObjectId",
+      "name": "String",
+      "path": "String",
+      "note": "String",
+      "secrets": [
+        {
+          "secretId": "ObjectId",
+          "secretKey": "String"
+        }
+      ]
+    },
+    "secrets": {
+      "_id": "ObjectId",
+      "key": "String",
+      "value": "String",
+      "note": "String",
+      "createdAt": "Date",
+      "updatedAt": "Date"
+    }
+  }

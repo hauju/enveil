@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Query, State}, http::StatusCode, response::IntoResponse, Json
+    extract::{Path, Query, State}, http::StatusCode, response::IntoResponse, Json
 };
 use serde::Deserialize;
 use crate::{domain::{AppState, NewFile}, infrastructure};
@@ -27,9 +27,8 @@ pub async fn list_files(State(state): State<AppState>, Query(query): Query<Proje
 }
 
 /// Get file
-pub async fn get_file(State(state): State<AppState>, Query(query): Query<FileQuery>) -> impl IntoResponse {
+pub async fn get_file(State(state): State<AppState>, Path(file_name): Path<String>, Query(query): Query<ProjectQuery>) -> impl IntoResponse {
     let project_name = query.project_name;
-    let file_name = query.file_name;
     println!("Getting file: '{}', for project: '{}'", file_name, project_name);
     let file = infrastructure::get_file(&state.projects, &project_name, &file_name).await.unwrap();
 

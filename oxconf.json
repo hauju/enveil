@@ -1,0 +1,14 @@
+{
+    "project_name": "oxconf",
+    "files": [
+        {
+            "name": "dotenv",
+            "path": ".env"
+        },
+        {
+            "name": "secrets",
+            "path": "secrets.json"
+        }
+    ]
+
+}
