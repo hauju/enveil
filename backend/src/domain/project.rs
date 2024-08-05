@@ -1,7 +1,6 @@
 use mongodb::bson::oid::ObjectId;
 use serde::{Deserialize, Serialize};
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectEntity {
     #[serde(rename = "_id")]
@@ -25,9 +24,8 @@ impl Default for ProjectEntity {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewProject {
     pub name: String,
+    pub description: Option<String>,
 }
-
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {

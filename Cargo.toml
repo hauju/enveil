@@ -1,5 +1,3 @@
 [workspace]
-members = [
-  "frontend",
-  "backend",
-]
+members = ["frontend", "backend"]
+resolver = "2"

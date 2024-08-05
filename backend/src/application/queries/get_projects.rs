@@ -1,13 +1,9 @@
-use mongodb::Collection;
+use crate::domain::Project;
+use crate::infrastructure::Database;
+use crate::Result;
 
-use crate::domain::{Project, ProjectEntity};
-use crate::{infrastructure, Result};
-
-
-pub async fn get_projects(
-    projects: &Collection::<ProjectEntity>
-) -> Result<Vec<Project>> {
-    let projects = infrastructure::get_projects(projects).await?;
+pub async fn get_projects(db: &Database) -> Result<Vec<Project>> {
+    let projects = db.get_projects().await?;
 
     let projects = projects
         .into_iter()
@@ -15,5 +11,4 @@ pub async fn get_projects(
         .collect::<Vec<Project>>();
 
     Ok(projects)
-
 }

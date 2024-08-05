@@ -1,5 +1,5 @@
 
-@api_url = http://localhost:8000
+@api_url = http://localhost:3000
 
 ### Get all projects
 GET {{api_url}}/projects
@@ -14,17 +14,7 @@ content-type: application/json
 
 {
     "name": "oxconf",
-    "description": "Some description",
-    "files": [
-        {
-            "name": "dotenv",
-            "path": ".env",
-            "note": "Some note",
-            "extension": "Env",
-            "secrets": [
-            ]
-        }
-    ]
+    "description": "Oxconf project"
 }
 
 ### Delete a project
@@ -35,7 +25,7 @@ DELETE {{api_url}}/projects/66881e71bd293f03bff83586
 GET {{api_url}}/files?project_name=oxconf
 
 ### Get file
-GET {{api_url}}/files/file?project_name=oxconf&file_name=dotenv
+GET {{api_url}}/files/secrets?project_name=oxconf
 
 ### Add new file to project
 POST {{api_url}}/files
@@ -43,17 +33,27 @@ content-type: application/json
 
 {
     "project_name": "oxconf",
-    "name": "secrets",
+    "file_name": "secrets",
     "path": "secrets.json",
-    "note": "",
     "extension": "Json"
 }
 
 ### Get all secrets
-GET {{api_url}}/secrets?project_name=oxconf&file_name=dotenv
+GET {{api_url}}/secrets?project_name=oxconf&file_name=secrets
 
 ### Get secret
 GET {{api_url}}/secret/324f30a7-a33b-4f1d-97dd-a2f47cf0bd83?project_name=oxconf&file_name=dotenv
+
+### Add new seceret to file 'secrets'
+POST {{api_url}}/secrets
+content-type: application/json
+
+{
+    "project_name": "oxconf",
+    "file_name": "secrets",
+    "key": "hello",
+    "value": "world"
+}
 
 ### Add new seceret to file
 POST {{api_url}}/secrets

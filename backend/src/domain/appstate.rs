@@ -1,10 +1,6 @@
-use mongodb::Collection;
-
-use super::{FileEntity, ProjectEntity, SecretEntity};
+use crate::infrastructure::Database;
 
 #[derive(Clone)]
 pub struct AppState {
-    pub projects: Collection<ProjectEntity>,
-    pub files: Collection<FileEntity>,
-    pub secrets: Collection<SecretEntity>,
+    pub db: Database,
 }

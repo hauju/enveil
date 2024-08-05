@@ -1,20 +1,15 @@
-
-use mongodb::Collection;
-use crate::infrastructure;
 use crate::domain::{NewProject, ProjectEntity};
+use crate::infrastructure::Database;
 use crate::Result;
 
 /// Add a new project
-pub async fn add_project(
-    projects: &Collection::<ProjectEntity>,
-    new_project: NewProject
-) -> Result<String> {
-
+pub async fn add_project(db: &Database, new_project: NewProject) -> Result<String> {
     let project = ProjectEntity {
         name: new_project.name,
-        ..Default::default() 
+        description: new_project.description.unwrap_or_else(|| "".to_string()),
+        ..Default::default()
     };
-    
-    let project_id = infrastructure::insert_project(projects, project).await?;
+
+    let project_id = db.insert_project(project).await?;
     Ok(project_id)
 }

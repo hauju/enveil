@@ -1,3 +1,12 @@
+
+
+## Thoughts on the problem
+- Should db return result or Result<Option<Entity>> ? 
+- All entities should have a unique name (project, file)
+
+
+---
+
 Collection: `places`
 
 ```text

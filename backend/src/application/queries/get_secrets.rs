@@ -1,18 +1,18 @@
-use mongodb::bson::doc;
-use mongodb::Collection;
-
-use crate::domain::{Project, Secret};
-use crate::{infrastructure, Result};
+use crate::domain::Secret;
+use crate::infrastructure::Database;
+use crate::Result;
 
 /// Get secrets
 pub async fn get_secrets(
-    projects: &Collection::<Secret>,
+    db: &Database,
     project_name: &str,
-    file_name: &str
+    file_name: &str,
 ) -> Result<Vec<Secret>> {
-    let filter = doc! {};
-    let secrets = infrastructure::get_secrets(projects,filter).await?;
+    let entities = db.get_secrets_from_file(project_name, file_name).await?;
+    let secrets = entities
+        .into_iter()
+        .map(|entity| Secret::from(entity))
+        .collect::<Vec<Secret>>();
 
     Ok(secrets)
-
 }
