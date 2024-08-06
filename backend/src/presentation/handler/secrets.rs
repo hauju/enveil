@@ -4,30 +4,18 @@ use axum::{
     response::IntoResponse,
     Json,
 };
+use mongodb::bson::oid::ObjectId;
 use serde::Deserialize;
 
 use crate::{
     application::{commands, queries},
-    domain::{AppState, NewSecret, Secret, UpdatedSecret},
+    domain::{AppState, NewSecret, UpdatedSecret},
 };
 
 #[derive(Debug, Deserialize)]
 pub struct SecretQuery {
     pub project_name: String,
     pub file_name: String,
-}
-
-pub async fn list_secrets(
-    State(state): State<AppState>,
-    Query(query): Query<SecretQuery>,
-) -> impl IntoResponse {
-    println!("Listing secrets for file: {}", query.file_name);
-
-    let projects = queries::get_secrets(&state.db, &query.project_name, &query.file_name)
-        .await
-        .unwrap();
-
-    Json(projects)
 }
 
 pub async fn create_secret(
@@ -43,22 +31,41 @@ pub async fn create_secret(
     (StatusCode::CREATED, Json(secret_id))
 }
 
-// pub async fn get_secret(State(state): State<AppState>, Path(id): Path<String>, Query(query): Query<SecretQuery>) -> impl IntoResponse {
-//     println!("Getting secret with id: {}", id);
-//     let secret = queries::get_secret(&state.secrets, &query.project_name, &query.file_name, &id).await.unwrap();
-//     Json(secret)
-// }
+pub async fn list_secrets(
+    State(state): State<AppState>,
+    Query(query): Query<SecretQuery>,
+) -> impl IntoResponse {
+    println!("Listing secrets for file: {}", query.file_name);
 
-// pub async fn update_secret(State(state): State<AppState>, Path(id): Path<String>, Json(updated_secret): Json::<UpdatedSecret>) -> impl IntoResponse {
-//     println!("Updating secret with id: {}", id);
-//     let secret = Secret {
-//         id: id.clone(),
-//         key: updated_secret.key,
-//         value: updated_secret.value,
-//         note: updated_secret.note,
-//         environments: updated_secret.environments
-//     };
-//     commands::update_secret(&state.projects, &updated_secret.project_name, &updated_secret.file_name, &id, secret).await.unwrap();
+    let projects = queries::get_secrets(&state.db, &query.project_name, &query.file_name)
+        .await
+        .unwrap();
 
-//     StatusCode::NO_CONTENT
-// }
+    (StatusCode::OK, Json(projects))
+}
+
+pub async fn get_secret(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    // Query(query): Query<SecretQuery>,
+) -> impl IntoResponse {
+    println!("Getting secret with id: {}", id);
+    let secret = queries::get_secret(&state.db, &id).await.unwrap();
+
+    (StatusCode::OK, Json(secret))
+}
+
+pub async fn update_secret(
+    State(state): State<AppState>,
+    Path(id): Path<ObjectId>,
+    Json(updated_secret): Json<UpdatedSecret>,
+) -> impl IntoResponse {
+    println!("Updating secret with id: {}", id);
+
+    commands::update_secret(&state.db, &id, updated_secret)
+        .await
+        .unwrap();
+
+    // (StatusCode::NO_CONTENT, Json(secret)),
+    StatusCode::NO_CONTENT
+}

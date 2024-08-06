@@ -1,18 +1,25 @@
+use mongodb::bson::oid::ObjectId;
 
-use mongodb::Collection;
-
-use crate::domain::{ Project, Secret};
-use crate::{infrastructure, Result};
+use crate::domain::{SecretEntity, UpdatedSecret};
+use crate::infrastructure::Database;
+use crate::Result;
 
 pub async fn update_secret(
-    projects: &Collection::<Project>,
-    project_name: &str,
-    file_name: &str,
-    id : &str,
-    secret: Secret,
+    db: &Database,
+    id: &ObjectId,
+    updated_secret: UpdatedSecret,
 ) -> Result<()> {
+    let secret = db.get_secret(id).await.unwrap();
 
-    infrastructure::update_secret(projects, project_name, file_name, id, secret).await.unwrap();
+    let secret = SecretEntity {
+        value: updated_secret.value.unwrap_or(secret.value),
+        key: updated_secret.key.unwrap_or(secret.key),
+        note: updated_secret.note.unwrap_or(secret.note),
+        environments: updated_secret.environments.unwrap_or(secret.environments),
+        ..secret
+    };
+
+    db.update_secret(id, secret).await?;
 
     Ok(())
 }

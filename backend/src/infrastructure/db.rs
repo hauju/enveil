@@ -149,4 +149,20 @@ impl Database {
             Err("File not found".into())
         }
     }
+
+    /// Get secret by id
+    pub async fn get_secret(&self, id: &ObjectId) -> Result<SecretEntity> {
+        let Some(secret) = self.secrets.find_one(doc! { "_id": id }).await? else {
+            return Err("Secret not found".into());
+        };
+        Ok(secret)
+    }
+
+    /// Update secret
+    pub async fn update_secret(&self, id: &ObjectId, secret: SecretEntity) -> Result<()> {
+        let query = doc! { "_id": id };
+        self.secrets.replace_one(query, secret).await?;
+
+        Ok(())
+    }
 }

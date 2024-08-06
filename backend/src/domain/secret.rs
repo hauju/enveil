@@ -70,10 +70,10 @@ impl From<NewSecret> for SecretEntity {
 
 #[derive(Deserialize)]
 pub struct UpdatedSecret {
-    pub project_name: String,
-    pub file_name: String,
-    pub key: String,
-    pub value: String,
-    pub note: String,
-    pub environments: Vec<String>,
+    // pub project_name: String,
+    // pub file_name: String,
+    pub key: Option<String>,
+    pub value: Option<String>,
+    pub note: Option<String>,
+    pub environments: Option<Vec<String>>,
 }

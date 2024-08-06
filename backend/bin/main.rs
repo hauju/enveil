@@ -47,7 +47,7 @@ async fn main() -> Result<()> {
         .route("/files", get(list_files).post(create_file))
         .route("/files/:name", get(get_file))
         .route("/secrets", post(create_secret).get(list_secrets))
-        // .route("/secrets/:id", get(get_secret).put(update_secret))
+        .route("/secrets/:id", get(get_secret).put(update_secret))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
