@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
 
-const CONFIG_FILE: &str = "pliax.cfg.json";
+const CONFIG_FILE: &str = "pilax.cfg.json";
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct AppConfig {
