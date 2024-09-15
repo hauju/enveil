@@ -1238,36 +1238,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxconf"
-version = "0.1.0"
-dependencies = [
- "axum",
- "futures",
- "mongodb",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "oxconf-frontend"
-version = "0.1.0"
-dependencies = [
- "clap",
- "futures",
- "mongodb",
- "oxconf",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "toml",
-]
-
-[[package]]
 name = "parking_lot"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1304,6 +1274,46 @@ name = "percent-encoding"
 version = "2.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3148f5046208a5d56bcfc03053e3ca6334e51da8dfb19b6cdc8b306fae3283e"
+
+[[package]]
+name = "pilax-backend"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures",
+ "mongodb",
+ "pilax-core",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "pilax-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "futures",
+ "mongodb",
+ "pilax-backend",
+ "pilax-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "pilax-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "pin-project"

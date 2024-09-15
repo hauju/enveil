@@ -1,6 +1,8 @@
-use oxconf::domain::{NewProject, Project};
+use pilax_backend::{domain::{File, NewProject, Project}};
 
-use crate::Result;
+use pilax_core::{queries::{FileQuery, ProjectQuery}, Result};
+
+use crate::Item;
 
 pub struct BackendClient {
     client: reqwest::Client,
@@ -47,11 +49,30 @@ impl BackendClient {
         Ok(projects)
     }
 
-    // pub async fn get_secrets(&self) -> Result<Vec<Secret>> {
-    //     let url = format!("{}/secrets", self.base_url);
-    //     let response = self.client.get(&url).send().await?;
+    pub async fn get_files(&self, project_name: &str) -> Result<Vec<File>> {
+        let url = format!("{}/files", self.base_url);
+        let query = ProjectQuery {
+            project_name: project_name.to_string(),
+        };
+        let response = self.client.get(&url).query(&query).send().await?;
 
-    // }
+        let files = response.json::<Vec<File>>().await?;
+
+        Ok(files)
+    }
+
+    pub async fn get_items(&self, project_name: &str, file_name: &str) -> Result<Vec<Item>> {
+        let url = format!("{}/secrets", self.base_url);
+        let query = FileQuery {
+            project_name: project_name.to_string(),
+            file_name: file_name.to_string(),
+        };
+        let response = self.client.get(&url).query(&query).send().await?;
+
+        let items = response.json::<Vec<Item>>().await?;
+
+        Ok(items)
+    }
 
     // pub async fn add_secret(&self, new_secret: NewSecret) -> Result<()> {
     //     let url = format!("{}/secrets", self.base_url);

@@ -1,6 +1,6 @@
 use crate::domain::Project;
 use crate::infrastructure::Database;
-use crate::Result;
+use pilax_core::Result;
 
 /// Get project
 pub async fn get_project_by_name(db: &Database, project_name: &str) -> Result<Project> {

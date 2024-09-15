@@ -1,5 +1,5 @@
 use crate::domain::{FileEntity, ProjectEntity, SecretEntity};
-use crate::Result;
+use pilax_core::Result;
 use futures::TryStreamExt;
 use mongodb::bson::doc;
 use mongodb::bson::oid::ObjectId;

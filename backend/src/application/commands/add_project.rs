@@ -1,6 +1,6 @@
 use crate::domain::{NewProject, ProjectEntity};
 use crate::infrastructure::Database;
-use crate::Result;
+use pilax_core::Result;
 
 /// Add a new project
 pub async fn add_project(db: &Database, new_project: NewProject) -> Result<String> {

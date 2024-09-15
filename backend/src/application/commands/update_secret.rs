@@ -2,7 +2,7 @@ use mongodb::bson::oid::ObjectId;
 
 use crate::domain::{SecretEntity, UpdatedSecret};
 use crate::infrastructure::Database;
-use crate::Result;
+use pilax_core::Result;
 
 pub async fn update_secret(
     db: &Database,

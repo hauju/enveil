@@ -2,7 +2,7 @@ use mongodb::bson::oid::ObjectId;
 
 use crate::domain::Secret;
 use crate::infrastructure::Database;
-use crate::Result;
+use pilax_core::Result;
 
 /// Get secret
 pub async fn get_secret(db: &Database, id: &str) -> Result<Secret> {

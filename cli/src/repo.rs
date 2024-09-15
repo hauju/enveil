@@ -2,14 +2,8 @@
 use futures::TryStreamExt;
 use mongodb::{bson::{self, doc}, Collection};
 use serde::{Deserialize, Serialize};
-use crate::Result;
+use pilax_core::Result;
 
-#[derive(Serialize, Deserialize, Debug)]
-pub enum FileExtension {
-    Env,
-    Json,
-    Toml,
-}
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct FileConfig {
@@ -20,13 +14,7 @@ pub struct FileConfig {
     pub description: String,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
-pub struct Item {
-    pub key: String,
-    pub value: String,
-    pub environment: Vec<String>,
-    pub description: String,
-}
+
 
 pub async fn add_config(collection: &Collection<FileConfig>, config: FileConfig) -> Result<()> {
     collection.insert_one(config).await?;

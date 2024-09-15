@@ -1,6 +1,6 @@
 use crate::domain::{FileEntity, NewFile};
 use crate::infrastructure::Database;
-use crate::Result;
+use pilax_core::Result;
 
 /// Insert new file and add it to project
 pub async fn add_file_to_project(

@@ -1,4 +1,5 @@
 use mongodb::bson::oid::ObjectId;
+use pilax_core::files::FileExtension;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,12 +34,6 @@ pub struct File {
     pub extension: FileExtension,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum FileExtension {
-    Env,
-    Json,
-    Toml,
-}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewFile {
     pub project_name: String,

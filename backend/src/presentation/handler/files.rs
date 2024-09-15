@@ -8,19 +8,8 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use serde::Deserialize;
+use pilax_core::queries::ProjectQuery;
 use tracing::info;
-
-#[derive(Debug, Deserialize)]
-pub struct ProjectQuery {
-    pub project_name: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct FileQuery {
-    pub project_name: String,
-    pub file_name: String,
-}
 
 /// List all files for one project
 pub async fn list_files(

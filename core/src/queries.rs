@@ -1,0 +1,12 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProjectQuery {
+    pub project_name: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct FileQuery {
+    pub project_name: String,
+    pub file_name: String,
+}

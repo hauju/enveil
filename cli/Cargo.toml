@@ -1,7 +1,9 @@
 [package]
-name = "oxconf-frontend"
+name = "pilax-cli"
 version = "0.1.0"
 edition = "2021"
+description = "A CLI for oxconf"
+default-run = "cli"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
@@ -13,4 +15,9 @@ tokio = { version = "1.38", features = ["full"] }
 toml = "0.8.14"
 reqwest = { version = "0.12", features = ["json"] }
 
-oxconf = { path = "../backend" }
+pilax-backend = { path = "../backend" }
+pilax-core = { path = "../core" }
+
+[[bin]]
+name = "cli"
+path = "bin/main.rs"

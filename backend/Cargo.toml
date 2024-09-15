@@ -1,5 +1,5 @@
 [package]
-name = "oxconf"
+name = "pilax-backend"
 version = "0.1.0"
 edition = "2021"
 
@@ -16,7 +16,8 @@ futures = "0.3.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 uuid = { version = "1.10", features = ["v4"] }
+pilax-core = { path = "../core" }
 
 [[bin]]
-name = "oxconf"
+name = "pilax_backend"
 path = "bin/main.rs"
