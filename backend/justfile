@@ -1,7 +1,6 @@
 init:
     docker compose up -d
 
-
 build:
     cargo build --release --locked
 

@@ -39,3 +39,4 @@ pub fn load_app_config() -> Result<AppConfig> {
     let config: AppConfig = serde_json::from_str(&config_str)?;
     Ok(config)
 }
+

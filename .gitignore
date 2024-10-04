@@ -6,3 +6,5 @@ secrets.json
 # Pliax
 **/pilax.cfg.json
 
+# Dotenv
+**/*.env

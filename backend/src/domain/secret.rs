@@ -46,7 +46,7 @@ impl From<SecretEntity> for Secret {
 //     }
 // }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct NewSecret {
     pub project_name: String,
     pub file_name: String,

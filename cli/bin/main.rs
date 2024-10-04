@@ -21,6 +21,7 @@ async fn main() -> Result<()> {
         //         println!("No subcommand provided for config command");
         //     }
         // },
+        Commands::Push => cli::push_files().await?,
         Commands::Add { file, key, value } => {
             cli::add_item(
                 Item {

@@ -21,6 +21,8 @@ pub enum Commands {
     List,
     /// Pull synced files
     Pull,
+    /// Push synced files
+    Push,
     /// Add a key-value item to a specific file
     Add {
         /// The file to add the item to
@@ -78,6 +80,45 @@ pub async fn list_config_files() -> Result<()> {
     for file in files {
         println!("- {} at {}", file.name, file.path);
     }
+    Ok(())
+}
+
+pub async fn push_files() -> Result<()> {
+    let app_config = load_app_config()?;
+    let server_url = app_config.server_url;
+    let project_name = app_config.project_name;
+
+    let backend_client = BackendClient::new(server_url.into());
+
+    let files = backend_client.get_files(project_name.as_str()).await?;
+    if files.is_empty() {
+        println!("No synced files found");
+        return Ok(());
+    }
+
+    println!("Files to push: {:?}", files);
+    for file in files {
+        println!("Push file from {}:", file.path);
+        let file_extension = FileExtension::try_from_path(file.path.as_str())?;
+
+        match file_extension {
+            FileExtension::Env => {
+                let items = crate::load_env_file(&file.path).await?;
+                for item in items.iter() {
+                    println!("Item: {:?}", item);
+                    backend_client.add_item(project_name.as_str(), file.name.as_str(), item).await?;
+                }  
+            }
+            FileExtension::Json => {
+                println!("TODO: Pushing json file");
+            }
+            FileExtension::Toml => {
+                println!("TODO: Pushing TOML file");
+            }
+        }
+    }
+
+    println!("Files pushed!");
     Ok(())
 }
 

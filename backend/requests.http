@@ -32,10 +32,10 @@ POST {{api_url}}/files
 content-type: application/json
 
 {
-    "project_name": "hello",
-    "file_name": "secrets",
-    "path": "secrets.json",
-    "extension": "Json"
+    "project_name": "pilax",
+    "file_name": "dotenv",
+    "path": "dev.env",
+    "extension": "Env"
 }
 
 ### Get all secrets
