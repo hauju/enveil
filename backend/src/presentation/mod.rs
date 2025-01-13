@@ -1,3 +1,7 @@
-mod handler;
+mod error;
+mod view_models;
 
-pub use handler::*;
+// pub mod rpc;
+pub mod handler;
+
+pub use self::error::{Error, Result};

@@ -1,6 +1,9 @@
 use pilax_backend::domain::{File, NewProject, NewSecret, Project};
 
-use pilax_core::{queries::{FileQuery, ProjectQuery}, Result};
+use pilax_core::{
+    queries::{FileQuery, ProjectQuery},
+    Result,
+};
 
 use crate::Item;
 
@@ -74,19 +77,19 @@ impl BackendClient {
         Ok(items)
     }
 
-    pub async fn add_item(&self, project_name: &str, file_name: &str, item: &Item) -> Result<()> {
-        let url = format!("{}/secrets", self.base_url);
-        let new_item = NewSecret {
-            project_name: project_name.to_string(),
-            file_name: file_name.to_string(),
-            key: item.key.clone(),
-            value: item.value.clone(),
-            note: None,
-        };
-        let _ = self.client.post(&url).json(&new_item).send().await?;
+    // pub async fn add_item(&self, project_name: &str, file_name: &str, item: &Item) -> Result<()> {
+    //     let url = format!("{}/secrets", self.base_url);
+    //     let new_item = NewSecret {
+    //         project_name: project_name.to_string(),
+    //         file_name: file_name.to_string(),
+    //         key: item.key.clone(),
+    //         value: item.value.clone(),
+    //         note: None,
+    //     };
+    //     let _ = self.client.post(&url).json(&new_item).send().await?;
 
-        Ok(())
-    }
+    //     Ok(())
+    // }
 
     // pub async fn add_secret(&self, new_secret: NewSecret) -> Result<()> {
     //     let url = format!("{}/secrets", self.base_url);

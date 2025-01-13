@@ -1,5 +1,7 @@
+use crate::domain::EnvironmentForCreate;
+use crate::presentation::Result;
 use crate::{
-    application::{commands, queries},
+    application::{environments, projects},
     domain::{AppState, NewProject},
 };
 use axum::{
@@ -14,27 +16,26 @@ pub async fn create_project(
     Json(new_project): Json<NewProject>,
 ) -> impl IntoResponse {
     println!("Creating project: {:?}", new_project);
-    let project_id = commands::add_project(&state.db, new_project).await.unwrap();
+    let project_id = projects::add_project(&state.db, new_project).await.unwrap();
 
     (StatusCode::CREATED, Json(project_id))
 }
 
-pub async fn list_projects(State(state): State<AppState>) -> impl IntoResponse {
-    println!("Listing projects");
-    let projects = queries::get_projects(&state.db).await.unwrap();
+// pub async fn list_projects(State(state): State<AppState>) -> impl IntoResponse {
+//     println!("Listing projects");
+//     let projects = queries::get_projects(&state.db).await.unwrap();
 
-    Json(projects)
-}
+//     Json(projects)
+// }
 
-pub async fn get_project(
+pub async fn get_project_by_name(
     State(state): State<AppState>,
     Path(name): Path<String>,
-) -> impl IntoResponse {
+) -> Result<impl IntoResponse> {
     println!("Getting project with name: {}", name);
-    let project = queries::get_project_by_name(&state.db, &name)
-        .await
-        .unwrap();
-    Json(project)
+    let project = projects::get_project_by_name(&state.db, &name).await?;
+
+    Ok(Json(project))
 }
 
 // pub async fn delete_project(State(state): State<AppState>, Path(id): Path<String>) -> impl IntoResponse {

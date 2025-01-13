@@ -1,6 +1,4 @@
-use crate::{
-    create_json_file, create_toml_file, load_app_config, AppConfig, BackendClient
-};
+use crate::{create_json_file, create_toml_file, load_app_config, AppConfig, BackendClient};
 use clap::{Args, Parser, Subcommand};
 use pilax_core::{files::FileExtension, Result};
 
@@ -106,8 +104,8 @@ pub async fn push_files() -> Result<()> {
                 let items = crate::load_env_file(&file.path).await?;
                 for item in items.iter() {
                     println!("Item: {:?}", item);
-                    backend_client.add_item(project_name.as_str(), file.name.as_str(), item).await?;
-                }  
+                    // backend_client.add_item(project_name.as_str(), file.name.as_str(), item).await?;
+                }
             }
             FileExtension::Json => {
                 println!("TODO: Pushing json file");
@@ -138,9 +136,11 @@ pub async fn pull_config_files() -> Result<()> {
     println!("Files to create: {:?}", files);
     for file in files {
         println!("Create file at at {}:", file.path);
-       
-       // Get all items in the file
-       let items = backend_client.get_items(project_name.as_str(), file.name.as_str()).await?;
+
+        // Get all items in the file
+        let items = backend_client
+            .get_items(project_name.as_str(), file.name.as_str())
+            .await?;
         println!("Items: {:?}", items);
         let file_extension = FileExtension::try_from_path(file.path.as_str())?;
 

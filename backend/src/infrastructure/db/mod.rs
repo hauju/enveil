@@ -1,5 +1,11 @@
-use crate::domain::{FileEntity, ProjectEntity, SecretEntity};
-use pilax_core::Result;
+mod environment_col;
+mod projects_col;
+
+pub use environment_col::*;
+pub use projects_col::*;
+
+use crate::domain::*;
+use crate::infrastructure::{Error, Result};
 use futures::TryStreamExt;
 use mongodb::bson::doc;
 use mongodb::bson::oid::ObjectId;
@@ -8,6 +14,7 @@ use mongodb::Collection;
 #[derive(Clone)]
 pub struct Database {
     pub projects: Collection<ProjectEntity>,
+    pub environments: Collection<EnvironmentEntity>,
     pub files: Collection<FileEntity>,
     pub secrets: Collection<SecretEntity>,
 }
@@ -15,38 +22,15 @@ pub struct Database {
 impl Database {
     pub fn new(
         projects: Collection<ProjectEntity>,
+        environments: Collection<EnvironmentEntity>,
         files: Collection<FileEntity>,
         secrets: Collection<SecretEntity>,
     ) -> Self {
         Self {
             projects,
+            environments,
             files,
             secrets,
-        }
-    }
-
-    /// Insert a new project
-    pub async fn insert_project(&self, project: ProjectEntity) -> Result<String> {
-        let result = self.projects.insert_one(project).await?;
-        Ok(result.inserted_id.to_string())
-    }
-
-    /// Get all projects
-    pub async fn get_projects(&self) -> Result<Vec<ProjectEntity>> {
-        let cursor = self.projects.find(doc! {}).await?;
-        let projects: Vec<ProjectEntity> = cursor.try_collect().await?;
-        Ok(projects)
-    }
-
-    /// Get project by name
-    pub async fn get_project(&self, project_name: &str) -> Result<ProjectEntity> {
-        let project = self
-            .projects
-            .find_one(doc! { "name": project_name })
-            .await?;
-        match project {
-            Some(project) => Ok(project),
-            None => Err("Project not found".into()),
         }
     }
 
@@ -75,10 +59,10 @@ impl Database {
 
     /// Get files by project name
     pub async fn get_files_by_project(&self, project_name: &str) -> Result<Vec<FileEntity>> {
-        let project = self.get_project(project_name).await?;
+        let project = get_project(&self.projects, project_name).await?;
         let files = self
             .files
-            .find(doc! { "_id": { "$in": project.files } })
+            .find(doc! { "_id": { "$in": project.file_ids } })
             .await?;
         let files: Vec<FileEntity> = files.try_collect().await?;
         Ok(files)
@@ -90,10 +74,10 @@ impl Database {
         project_name: &str,
         file_name: &str,
     ) -> Result<Option<FileEntity>> {
-        let project = self.get_project(project_name).await?;
+        let project = get_project(&self.projects, project_name).await?;
         let file = self
             .files
-            .find_one(doc! { "_id": { "$in": project.files }, "name": file_name })
+            .find_one(doc! { "_id": { "$in": project.file_ids }, "name": file_name })
             .await?;
         Ok(file)
     }
@@ -127,7 +111,7 @@ impl Database {
                 .await?;
             Ok(())
         } else {
-            Err("File not found".into())
+            Err(Error::EntityNotFound("File".into()))
         }
     }
 
@@ -146,14 +130,14 @@ impl Database {
             let secrets: Vec<SecretEntity> = secrets.try_collect().await?;
             Ok(secrets)
         } else {
-            Err("File not found".into())
+            Err(Error::EntityNotFound("File".into()))
         }
     }
 
     /// Get secret by id
     pub async fn get_secret(&self, id: &ObjectId) -> Result<SecretEntity> {
         let Some(secret) = self.secrets.find_one(doc! { "_id": id }).await? else {
-            return Err("Secret not found".into());
+            return Err(Error::EntityNotFound("Secret".into()));
         };
         Ok(secret)
     }

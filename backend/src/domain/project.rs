@@ -7,7 +7,8 @@ pub struct ProjectEntity {
     pub id: ObjectId,
     pub name: String,
     pub description: String,
-    pub files: Vec<ObjectId>,
+    pub environment_ids: Vec<ObjectId>,
+    pub file_ids: Vec<ObjectId>,
 }
 
 impl Default for ProjectEntity {
@@ -16,7 +17,8 @@ impl Default for ProjectEntity {
             id: ObjectId::new(),
             name: "".to_string(),
             description: "".to_string(),
-            files: vec![],
+            environment_ids: vec![],
+            file_ids: vec![],
         }
     }
 }

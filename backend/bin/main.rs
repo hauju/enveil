@@ -1,17 +1,19 @@
 use axum::{
+    middleware,
+    response::Response,
     routing::{get, post},
     Router,
 };
-use pilax_core::Result;
 use pilax_backend::{
-    domain::{AppState, FileEntity, ProjectEntity, SecretEntity},
+    domain::{AppState, EnvironmentEntity, FileEntity, ProjectEntity, SecretEntity},
     infrastructure::Database,
-    presentation::*,
+    presentation::handler::*,
 };
-use tracing::info;
+use pilax_core::Result;
+use tracing::{debug, info};
 use tracing_subscriber::prelude::*;
 
-async fn hello_world() -> &'static str {
+async fn handle_hello() -> &'static str {
     "Hello, world!"
 }
 
@@ -33,25 +35,44 @@ async fn main() -> Result<()> {
 
     let db = client.database("oxconf");
     let projects = db.collection::<ProjectEntity>("projects");
+    let environments = db.collection::<EnvironmentEntity>("environments");
     let files = db.collection::<FileEntity>("files");
     let secrets = db.collection::<SecretEntity>("secrets");
 
-    let db = Database::new(projects, files, secrets);
+    let db = Database::new(projects, environments, files, secrets);
 
     let state = AppState { db };
 
+    // let routes_rpc = rpc::routes(state);
+    // let app = Router::new()
+    //     .route("/hello", get(handle_hello))
+    //     .nest("/api", routes_rpc);
+
     let app = Router::new()
-        .route("/", get(hello_world))
-        .route("/projects", get(list_projects).post(create_project))
-        .route("/projects/:name", get(get_project)) //.delete(delete_project))
+        .route("/", get(handle_hello))
+        .route("/projects", post(create_project))
+        .route("/projects/{name}", get(get_project_by_name))
+        .route(
+            "/environments",
+            get(list_environments).post(create_environment),
+        )
+        // .route("/projects/:name", get(get_project)) //.delete(delete_project))
         .route("/files", get(list_files).post(create_file))
-        .route("/files/:name", get(get_file))
+        .route("/files/{name}", get(get_file))
         .route("/secrets", post(create_secret).get(list_secrets))
-        .route("/secrets/:id", get(get_secret).put(update_secret))
+        // .route("/secrets/:id", get(get_secret).put(update_secret))
+        .layer(middleware::map_response(main_response_mapper))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
     // tracing::debug!("listening on {}", listener.local_addr().unwrap());
     axum::serve(listener, app).await.unwrap();
     Ok(())
+}
+
+async fn main_response_mapper(response: Response) -> Response {
+    // Audit log for all requests
+    println!("Response: {:?}", response);
+
+    response
 }

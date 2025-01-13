@@ -1,6 +1,21 @@
 
 @api_url = http://localhost:3000
 
+### Hello
+GET {{api_url}}/hello
+
+### Create environment
+POST {{api_url}}/environments
+content-type: application/json
+
+{
+    "name": "development",
+    "slug": "development"
+}
+
+### Get environments for project
+GET {{api_url}}/environments?project_id=67854496a0b2b91268834689
+
 ### Get all projects
 GET {{api_url}}/projects
 content-type: application/json
