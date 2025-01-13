@@ -1,5 +1,5 @@
 use crate::application::Result;
-use crate::domain::{EnvironmentEntity, EnvironmentForCreate};
+use crate::domain::{EnvironmentEntity, NewEnvironment};
 use crate::infrastructure::{
     get_environment_by_id, get_environments_for_project, insert_environment, Database,
 };
@@ -7,7 +7,7 @@ use futures::TryStreamExt;
 use mongodb::bson::oid::ObjectId;
 
 /// Add a new environment
-pub async fn add_environment(db: &Database, new_env: EnvironmentForCreate) -> Result<ObjectId> {
+pub async fn add_environment(db: &Database, new_env: NewEnvironment) -> Result<ObjectId> {
     // TODO: Get user_id from token
     let user_id = ObjectId::parse_str("6783bfbc090efcaa8504e098").unwrap();
 

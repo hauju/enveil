@@ -10,7 +10,7 @@ use pilax_backend::{
     presentation::handler::*,
 };
 use pilax_core::Result;
-use tracing::{debug, info};
+use tracing::info;
 use tracing_subscriber::prelude::*;
 
 async fn handle_hello() -> &'static str {
@@ -73,6 +73,7 @@ async fn main() -> Result<()> {
 async fn main_response_mapper(response: Response) -> Response {
     // Audit log for all requests
     println!("Response: {:?}", response);
+    println!();
 
     response
 }

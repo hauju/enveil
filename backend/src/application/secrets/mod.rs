@@ -1,8 +1,8 @@
 // -- Commands
 mod add_secret;
-// mod update_secret;
+mod update_secret;
 pub use add_secret::*;
-// pub use update_secret::*;
+pub use update_secret::*;
 
 // -- Queries
 mod get_secret;

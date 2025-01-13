@@ -1,11 +1,5 @@
 use mongodb::options::ClientOptions;
-use pilax_backend::{
-    domain::{
-        EnvironmentEntity, EnvironmentForCreate, FileEntity, NewProject, ProjectEntity,
-        SecretEntity,
-    },
-    infrastructure::Database,
-};
+use pilax_backend::domain::NewProject;
 use reqwest::Client;
 
 const DB_NAME: &str = "oxconf";

@@ -1,7 +1,7 @@
 use mongodb::bson::oid::ObjectId;
 
 use crate::application::Result;
-use crate::domain::{EnvironmentForCreate, NewProject, ProjectEntity};
+use crate::domain::{NewEnvironment, NewProject, ProjectEntity};
 use crate::infrastructure::{
     create_default_environments, get_environment_by_id, insert_environment, insert_project,
     Database,
@@ -25,7 +25,7 @@ pub async fn add_project(db: &Database, new_project: NewProject) -> Result<Strin
     let _environment_id = match get_environment_by_id(&db.environments, &user_id).await? {
         Some(environment) => environment.id,
         None => {
-            let environment = EnvironmentForCreate {
+            let environment = NewEnvironment {
                 name: user_id.to_string(),
                 slug: user_id.to_string(),
             };

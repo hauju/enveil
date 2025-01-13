@@ -1,5 +1,3 @@
-use serde::Serialize;
-
 use crate::error::error_chain_fmt;
 
 pub type Result<T> = core::result::Result<T, Error>;

@@ -5,12 +5,12 @@ use mongodb::{Collection, Cursor};
 use crate::domain::EnvironmentEntity;
 use crate::infrastructure::{Error, Result};
 
-use super::{get_project_by_id, EnvironmentForCreate, ProjectEntity};
+use super::{get_project_by_id, NewEnvironment, ProjectEntity};
 
 /// Insert a new environment
 pub async fn insert_environment(
     col: &Collection<EnvironmentEntity>,
-    new_environment: EnvironmentForCreate,
+    new_environment: NewEnvironment,
 ) -> Result<ObjectId> {
     let environment = EnvironmentEntity::from(new_environment);
     let result = col.insert_one(environment).await?;
@@ -34,13 +34,13 @@ pub async fn get_environment_by_id(
 pub async fn create_default_environments(
     col: &Collection<EnvironmentEntity>,
 ) -> Result<Vec<ObjectId>> {
-    let dev_env = EnvironmentForCreate {
+    let dev_env = NewEnvironment {
         name: "Development".to_string(),
         slug: "dev".to_string(),
     };
     let dev_id = insert_environment(col, dev_env).await?;
 
-    let prod_env = EnvironmentForCreate {
+    let prod_env = NewEnvironment {
         name: "Production".to_string(),
         slug: "prod".to_string(),
     };

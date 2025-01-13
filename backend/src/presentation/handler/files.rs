@@ -1,5 +1,5 @@
 use crate::{
-    application::files,
+    application,
     domain::{AppState, NewFile},
 };
 use axum::{
@@ -18,7 +18,9 @@ pub async fn list_files(
 ) -> impl IntoResponse {
     let project_name = query.project_name;
     println!("Listing files for project '{}'", project_name);
-    let files = files::get_files(&state.db, &project_name).await.unwrap();
+    let files = application::get_files(&state.db, &project_name)
+        .await
+        .unwrap();
 
     Json(files)
 }
@@ -34,7 +36,7 @@ pub async fn get_file(
         "Getting file: '{}', for project: '{}'",
         file_name, project_name
     );
-    let file = files::get_file(&state.db, &project_name, &file_name)
+    let file = application::get_file(&state.db, &project_name, &file_name)
         .await
         .unwrap();
 
@@ -50,7 +52,7 @@ pub async fn create_file(
     let file_name = &new_file.file_name;
     info!("Adding file '{}' to project '{}'", file_name, project_name);
 
-    let file_id = files::add_file_to_project(&state.db, &project_name, &new_file)
+    let file_id = application::add_file_to_project(&state.db, &project_name, &new_file)
         .await
         .unwrap();
 

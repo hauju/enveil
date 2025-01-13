@@ -8,7 +8,7 @@ use mongodb::bson::oid::ObjectId;
 use serde::Deserialize;
 
 use crate::{
-    application::secrets,
+    application,
     domain::{AppState, NewSecret, UpdatedSecret},
 };
 
@@ -24,7 +24,9 @@ pub async fn create_secret(
 ) -> impl IntoResponse {
     println!("Creating secret with key: {}", new_secret.key);
 
-    let secret_id = secrets::add_secret(&state.db, new_secret).await.unwrap();
+    let secret_id = application::add_secret(&state.db, new_secret)
+        .await
+        .unwrap();
 
     (StatusCode::CREATED, Json(secret_id))
 }
@@ -35,7 +37,7 @@ pub async fn list_secrets(
 ) -> impl IntoResponse {
     println!("Listing secrets for file: {}", query.file_name);
 
-    let projects = secrets::get_secrets(&state.db, &query.project_name, &query.file_name)
+    let projects = application::get_secrets(&state.db, &query.project_name, &query.file_name)
         .await
         .unwrap();
 
@@ -48,22 +50,22 @@ pub async fn get_secret(
     // Query(query): Query<SecretQuery>,
 ) -> impl IntoResponse {
     println!("Getting secret with id: {}", id);
-    let secret = secrets::get_secret(&state.db, &id).await.unwrap();
+    let secret = application::get_secret(&state.db, &id).await.unwrap();
 
     (StatusCode::OK, Json(secret))
 }
 
-// pub async fn update_secret(
-//     State(state): State<AppState>,
-//     Path(id): Path<ObjectId>,
-//     Json(updated_secret): Json<UpdatedSecret>,
-// ) -> impl IntoResponse {
-//     println!("Updating secret with id: {}", id);
+pub async fn update_secret(
+    State(state): State<AppState>,
+    Path(id): Path<ObjectId>,
+    Json(updated_secret): Json<UpdatedSecret>,
+) -> impl IntoResponse {
+    println!("Updating secret with id: {}", id);
 
-//     commands::update_secret(&state.db, &id, updated_secret)
-//         .await
-//         .unwrap();
+    application::update_secret(&state.db, &id, updated_secret)
+        .await
+        .unwrap();
 
-//     // (StatusCode::NO_CONTENT, Json(secret)),
-//     StatusCode::NO_CONTENT
-// }
+    // (StatusCode::NO_CONTENT, Json(secret)),
+    StatusCode::NO_CONTENT
+}

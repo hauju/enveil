@@ -1,8 +1,8 @@
-use crate::domain::{EnvironmentEntity, EnvironmentForCreate};
+use crate::domain::{EnvironmentEntity, NewEnvironment};
 use crate::presentation::view_models::EnvironmentViewModel;
 use crate::presentation::Result;
 use crate::{
-    application::{environments, files},
+    application,
     domain::{AppState, NewFile},
 };
 use axum::{
@@ -16,11 +16,11 @@ use tracing::info;
 
 pub async fn create_environment(
     State(state): State<AppState>,
-    Json(new_environment): Json<EnvironmentForCreate>,
+    Json(new_environment): Json<NewEnvironment>,
 ) -> Result<impl IntoResponse> {
     println!("Creating environment");
 
-    let environment_id = environments::add_environment(&state.db, new_environment).await?;
+    let environment_id = application::add_environment(&state.db, new_environment).await?;
 
     Ok((StatusCode::CREATED, Json(environment_id)))
 }
@@ -32,7 +32,7 @@ pub async fn list_environments(
 ) -> Result<impl IntoResponse> {
     let project_id = query.project_id;
     println!("Listing environments for project '{project_id}'");
-    let environments = environments::get_environments(&state.db, &project_id).await?;
+    let environments = application::get_environments(&state.db, &project_id).await?;
 
     let env_vms = environments
         .into_iter()

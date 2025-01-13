@@ -10,13 +10,13 @@ pub struct EnvironmentEntity {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EnvironmentForCreate {
+pub struct NewEnvironment {
     pub name: String,
     pub slug: String,
 }
 
-impl From<EnvironmentForCreate> for EnvironmentEntity {
-    fn from(environment: EnvironmentForCreate) -> Self {
+impl From<NewEnvironment> for EnvironmentEntity {
+    fn from(environment: NewEnvironment) -> Self {
         EnvironmentEntity {
             id: ObjectId::new(),
             name: environment.name,

@@ -1,7 +1,6 @@
-use crate::domain::EnvironmentForCreate;
 use crate::presentation::Result;
 use crate::{
-    application::{environments, projects},
+    application,
     domain::{AppState, NewProject},
 };
 use axum::{
@@ -16,7 +15,9 @@ pub async fn create_project(
     Json(new_project): Json<NewProject>,
 ) -> impl IntoResponse {
     println!("Creating project: {:?}", new_project);
-    let project_id = projects::add_project(&state.db, new_project).await.unwrap();
+    let project_id = application::add_project(&state.db, new_project)
+        .await
+        .unwrap();
 
     (StatusCode::CREATED, Json(project_id))
 }
@@ -33,7 +34,7 @@ pub async fn get_project_by_name(
     Path(name): Path<String>,
 ) -> Result<impl IntoResponse> {
     println!("Getting project with name: {}", name);
-    let project = projects::get_project_by_name(&state.db, &name).await?;
+    let project = application::get_project_by_name(&state.db, &name).await?;
 
     Ok(Json(project))
 }
