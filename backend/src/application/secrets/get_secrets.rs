@@ -1,6 +1,5 @@
-use crate::domain::Secret;
 use crate::infrastructure::Database;
-use pilax_core::Result;
+use pilax_core::{domain::Secret, Result};
 
 /// Get secrets
 pub async fn get_secrets(

@@ -5,12 +5,10 @@ use axum::{
     Json,
 };
 use mongodb::bson::oid::ObjectId;
+use pilax_core::domain::{NewSecret, UpdatedSecret};
 use serde::Deserialize;
 
-use crate::{
-    application,
-    domain::{AppState, NewSecret, UpdatedSecret},
-};
+use crate::{application, domain::AppState};
 
 #[derive(Debug, Deserialize)]
 pub struct SecretQuery {

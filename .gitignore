@@ -1,3 +1,5 @@
+**/Node_modules
+
 /target
 
 .env

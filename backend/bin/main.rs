@@ -5,7 +5,10 @@ use axum::{
     Router,
 };
 use pilax_backend::{
-    domain::{AppState, EnvironmentEntity, FileEntity, ProjectEntity, SecretEntity},
+    domain::{
+        entities::{ProjectEntity, SecretEntity},
+        AppState, EnvironmentEntity, FileEntity,
+    },
     infrastructure::Database,
     presentation::handler::*,
 };
@@ -50,7 +53,7 @@ async fn main() -> Result<()> {
 
     let app = Router::new()
         .route("/", get(handle_hello))
-        .route("/projects", post(create_project))
+        .route("/projects", get(list_projects).post(create_project))
         .route("/projects/{name}", get(get_project_by_name))
         .route(
             "/environments",

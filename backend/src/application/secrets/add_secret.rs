@@ -1,6 +1,5 @@
-use crate::domain::{NewSecret, SecretEntity};
-use crate::infrastructure::Database;
-use pilax_core::Result;
+use crate::{domain::entities::SecretEntity, infrastructure::Database};
+use pilax_core::{domain::NewSecret, Result};
 
 pub async fn add_secret(db: &Database, new_secret: NewSecret) -> Result<String> {
     let entity = SecretEntity::from(new_secret.clone());

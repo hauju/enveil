@@ -3,8 +3,9 @@ use mongodb::bson::doc;
 use mongodb::bson::oid::ObjectId;
 use mongodb::Collection;
 
-use crate::domain::ProjectEntity;
 use crate::infrastructure::{Error, Result};
+
+use super::ProjectEntity;
 
 /// Insert a new project
 pub async fn insert_project(
@@ -49,7 +50,6 @@ pub async fn get_project_by_id(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::ProjectEntity;
     use mongodb::Client;
 
     #[tokio::test]

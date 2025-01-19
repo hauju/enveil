@@ -1,14 +1,12 @@
 use crate::presentation::Result;
-use crate::{
-    application,
-    domain::{AppState, NewProject},
-};
+use crate::{application, domain::AppState};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
     response::IntoResponse,
     Json,
 };
+use pilax_core::domain::NewProject;
 
 pub async fn create_project(
     State(state): State<AppState>,
@@ -22,12 +20,12 @@ pub async fn create_project(
     (StatusCode::CREATED, Json(project_id))
 }
 
-// pub async fn list_projects(State(state): State<AppState>) -> impl IntoResponse {
-//     println!("Listing projects");
-//     let projects = queries::get_projects(&state.db).await.unwrap();
+pub async fn list_projects(State(state): State<AppState>) -> impl IntoResponse {
+    println!("Listing projects");
+    let projects = application::get_projects(&state.db).await.unwrap();
 
-//     Json(projects)
-// }
+    Json(projects)
+}
 
 pub async fn get_project_by_name(
     State(state): State<AppState>,

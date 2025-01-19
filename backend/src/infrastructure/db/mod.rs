@@ -4,6 +4,7 @@ mod projects_col;
 pub use environment_col::*;
 pub use projects_col::*;
 
+use crate::domain::entities::*;
 use crate::domain::*;
 use crate::infrastructure::{Error, Result};
 use futures::TryStreamExt;

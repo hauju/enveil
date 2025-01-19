@@ -1,4 +1,5 @@
 use mongodb::bson::oid::ObjectId;
+use pilax_core::domain::Project;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,19 +22,6 @@ impl Default for ProjectEntity {
             file_ids: vec![],
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NewProject {
-    pub name: String,
-    pub description: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Project {
-    pub name: String,
-    pub description: String,
-    // pub files: Vec<File>,
 }
 
 impl From<ProjectEntity> for Project {

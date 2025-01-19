@@ -1,5 +1,5 @@
 use mongodb::options::ClientOptions;
-use pilax_backend::domain::NewProject;
+use pilax_core::domain::NewProject;
 use reqwest::Client;
 
 const DB_NAME: &str = "oxconf";

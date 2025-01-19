@@ -1,8 +1,6 @@
+use crate::{domain::entities::SecretEntity, infrastructure::Database};
 use mongodb::bson::oid::ObjectId;
-
-use crate::domain::{SecretEntity, UpdatedSecret};
-use crate::infrastructure::Database;
-use pilax_core::Result;
+use pilax_core::{domain::UpdatedSecret, Result};
 
 pub async fn update_secret(
     db: &Database,

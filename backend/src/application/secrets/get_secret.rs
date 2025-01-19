@@ -1,7 +1,7 @@
 use mongodb::bson::oid::ObjectId;
 
-use crate::domain::Secret;
 use crate::infrastructure::Database;
+use pilax_core::domain::Secret;
 use pilax_core::Result;
 
 /// Get secret

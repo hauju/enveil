@@ -1,9 +1,8 @@
-use crate::domain::Project;
-use crate::infrastructure::Database;
-use pilax_core::Result;
+use crate::infrastructure::{self, Database};
+use pilax_core::{domain::Project, Result};
 
 pub async fn get_projects(db: &Database) -> Result<Vec<Project>> {
-    let projects = db.get_projects().await?;
+    let projects = infrastructure::get_projects(&db.projects).await?;
 
     let projects = projects
         .into_iter()

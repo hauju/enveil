@@ -1,7 +1,9 @@
 use mongodb::bson::oid::ObjectId;
+use pilax_core::domain::NewProject;
 
 use crate::application::Result;
-use crate::domain::{NewEnvironment, NewProject, ProjectEntity};
+use crate::domain::entities::ProjectEntity;
+use crate::domain::NewEnvironment;
 use crate::infrastructure::{
     create_default_environments, get_environment_by_id, insert_environment, insert_project,
     Database,

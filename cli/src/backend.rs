@@ -1,6 +1,7 @@
-use pilax_backend::domain::{File, NewProject, NewSecret, Project};
+use pilax_backend::domain::File;
 
 use pilax_core::{
+    domain::{NewProject, Project},
     queries::{FileQuery, ProjectQuery},
     Result,
 };
