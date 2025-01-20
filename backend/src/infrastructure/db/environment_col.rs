@@ -53,7 +53,7 @@ pub async fn create_default_environments(
 pub async fn get_environments_for_project(
     projects_col: &Collection<ProjectEntity>,
     envs_col: &Collection<EnvironmentEntity>,
-    project_id: &ObjectId,
+    project_id: &str,
 ) -> Result<Cursor<EnvironmentEntity>> {
     println!("Get project by id: {:?}", project_id);
     let project = get_project_by_id(projects_col, project_id).await?;

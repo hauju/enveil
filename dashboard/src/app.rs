@@ -1,4 +1,5 @@
 use crate::components::*;
+use crate::pages::*;
 use dioxus::prelude::*;
 
 #[derive(Debug, Clone, Routable, PartialEq)]
@@ -12,6 +13,14 @@ pub enum Route {
     #[layout(ApplicationShell)]
         #[route("/dashboard")]
         Dashboard {},
+        #[route("/projects/new")]
+        NewProjectPage {},
+    #[end_layout]
+    #[layout(ProjectShell)]
+        #[route("/projects/:project_id")]
+        ProjectPage { project_id: String },
+        #[route("/projects/:project_id/settings")]
+        ProjectSettingsPage { project_id: String },
     #[end_layout]
     #[route("/:..route")]
     PageNotFound { route: Vec<String> },
@@ -20,8 +29,14 @@ pub enum Route {
 const FAVICON: Asset = asset!("/assets/favicon.ico");
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 
+#[derive(Clone)]
+pub struct ActiveProject {
+    pub id: String,
+}
+
 #[component]
 pub fn App() -> Element {
+    use_context_provider(|| Signal::new(ActiveProject { id: "".to_string() }));
     rsx! {
         document::Link { rel: "icon", href: FAVICON }
         document::Link { rel: "stylesheet", href: TAILWIND_CSS }
@@ -90,10 +105,17 @@ fn Home() -> Element {
 #[component]
 fn Dashboard() -> Element {
     rsx! {
-        div { class: "border-2 border-dashed rounded-lg border-gray-300 mb-4 p-4",
+        div { class: "mb-4 p-4",
             h2 { class: "text-2xl font-bold mb-4", "Projects" }
             ProjectList {}
         }
+    }
+}
+
+#[component]
+fn NewProjectPage() -> Element {
+    rsx! {
+        CreateProject {}
     }
 }
 

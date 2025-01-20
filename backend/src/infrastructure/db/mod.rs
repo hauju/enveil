@@ -60,7 +60,7 @@ impl Database {
 
     /// Get files by project name
     pub async fn get_files_by_project(&self, project_name: &str) -> Result<Vec<FileEntity>> {
-        let project = get_project(&self.projects, project_name).await?;
+        let project = get_project_by_name(&self.projects, project_name).await?;
         let files = self
             .files
             .find(doc! { "_id": { "$in": project.file_ids } })
@@ -75,7 +75,7 @@ impl Database {
         project_name: &str,
         file_name: &str,
     ) -> Result<Option<FileEntity>> {
-        let project = get_project(&self.projects, project_name).await?;
+        let project = get_project_by_name(&self.projects, project_name).await?;
         let file = self
             .files
             .find_one(doc! { "_id": { "$in": project.file_ids }, "name": file_name })

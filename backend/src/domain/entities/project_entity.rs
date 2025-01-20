@@ -27,6 +27,7 @@ impl Default for ProjectEntity {
 impl From<ProjectEntity> for Project {
     fn from(project: ProjectEntity) -> Self {
         Project {
+            id: project.id.to_string(),
             name: project.name,
             description: project.description,
             // files: project.files.into_iter().map(|file| file.into()).collect(),

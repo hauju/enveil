@@ -25,7 +25,6 @@ pub async fn add_environment(db: &Database, new_env: NewEnvironment) -> Result<O
 
 // Get all environments for a project
 pub async fn get_environments(db: &Database, project_id: &str) -> Result<Vec<EnvironmentEntity>> {
-    let project_id = ObjectId::parse_str(project_id)?;
     println!("Get environments for project '{project_id}'");
     let cursor = get_environments_for_project(&db.projects, &db.environments, &project_id).await?;
 

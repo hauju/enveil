@@ -54,7 +54,10 @@ async fn main() -> Result<()> {
     let app = Router::new()
         .route("/", get(handle_hello))
         .route("/projects", get(list_projects).post(create_project))
-        .route("/projects/{name}", get(get_project_by_name))
+        .route(
+            "/projects/{id}",
+            get(get_project_by_id).patch(update_project),
+        )
         .route(
             "/environments",
             get(list_environments).post(create_environment),

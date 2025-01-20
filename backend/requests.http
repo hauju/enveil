@@ -20,16 +20,24 @@ GET {{api_url}}/environments?project_id=67854496a0b2b91268834689
 GET {{api_url}}/projects
 content-type: application/json
 
-### Get a project
-GET {{api_url}}/projects/oxconf
+### Get a project by id
+GET {{api_url}}/projects/678e09814aec4a74499281f5
+
+### Update a project
+PATCH {{api_url}}/projects/678e09814aec4a74499281f5
+content-type: application/json
+
+{
+    "name": "pilax"
+}
 
 ### Create a new project
 POST {{api_url}}/projects
 content-type: application/json
 
 {
-    "name": "oxconf",
-    "description": "Oxconf project"
+    "name": "pilea",
+    "description": "This project.."
 }
 
 ### Delete a project

@@ -24,7 +24,7 @@ pub async fn get_projects(col: &Collection<ProjectEntity>) -> Result<Vec<Project
 }
 
 /// Get project by name
-pub async fn get_project(
+pub async fn get_project_by_name(
     col: &Collection<ProjectEntity>,
     project_name: &str,
 ) -> Result<ProjectEntity> {
@@ -38,13 +38,25 @@ pub async fn get_project(
 /// Get project by id
 pub async fn get_project_by_id(
     col: &Collection<ProjectEntity>,
-    project_id: &ObjectId,
+    project_id: &str,
 ) -> Result<ProjectEntity> {
-    let project = col.find_one(doc! { "_id": project_id }).await?;
+    let id = ObjectId::parse_str(&project_id).unwrap();
+    let project = col.find_one(doc! { "_id": id }).await?;
     match project {
         Some(project) => Ok(project),
         None => Err(Error::EntityNotFound("Project".to_string())),
     }
+}
+
+/// Update a project
+pub async fn update_project(
+    col: &Collection<ProjectEntity>,
+    updated_entity: &ProjectEntity,
+) -> Result<()> {
+    let filter = doc! { "_id" : updated_entity.id };
+    let update = doc! { "$set": mongodb::bson::to_bson(&updated_entity).unwrap() };
+    col.update_one(filter, update).await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -73,7 +85,7 @@ mod tests {
         let db = client.database("oxconf");
         let col = db.collection::<ProjectEntity>("projects");
 
-        let project = get_project(&col, "oxconf").await.unwrap();
+        let project = get_project_by_name(&col, "oxconf").await.unwrap();
         assert_eq!(project.name, "oxconf");
     }
 
@@ -85,7 +97,7 @@ mod tests {
         let db = client.database("oxconf");
         let col = db.collection::<ProjectEntity>("projects");
 
-        let id = ObjectId::parse_str("67854496a0b2b91268834689").unwrap();
+        let id = "67854496a0b2b91268834689";
         let project = get_project_by_id(&col, &id).await.unwrap();
         assert_eq!(project.name, "oxconf");
     }
