@@ -1,11 +1,10 @@
 use dioxus::prelude::*;
 use pilax_core::domain::{Project, UpdatedProject};
 
-use crate::app::ActiveProject;
+use crate::app::Route;
 
 #[component]
 pub fn ProjectSettingsPage(project_id: String) -> Element {
-    // let active_project = use_context::<Signal<ActiveProject>>();
     let mut project_signal: Signal<Option<Project>> = use_signal(|| None);
     let project_id_signal = use_signal(|| project_id.clone());
     let mut updated_project = use_signal(|| UpdatedProject {
@@ -21,6 +20,25 @@ pub fn ProjectSettingsPage(project_id: String) -> Element {
             project_signal.set(Some(project.clone()));
         }
     });
+
+    let event_update_project = move |_| async move {
+        if let Ok(()) =
+            update_project(project_id_signal().clone(), updated_project.read().clone()).await
+        {
+            tracing::info!("Project updated");
+            tracing::debug!("Add toast notification, that project was updated");
+        }
+    };
+
+    let event_delete_project = move |_| async move {
+        tracing::info!("Deleting project...");
+        if let Ok(()) = delete_project(project_id_signal()).await {
+            tracing::info!("Project deleted");
+            tracing::debug!("Add toast notification, that project was deleted");
+            let navigator = use_navigator();
+            navigator.push(Route::Dashboard {});
+        }
+    };
 
     rsx! {
         div { class: "border-2 border-dashed rounded-lg border-gray-300 h-96 mb-4",
@@ -47,19 +65,7 @@ pub fn ProjectSettingsPage(project_id: String) -> Element {
                     div { class: "flex mt-5 gap-4",
                         button {
                             class: "btn btn-secondary",
-                            onclick: move |_| {
-                                async move {
-                                    if let Ok(()) = update_project(
-                                            project_id_signal.read().clone(),
-                                            updated_project.read().clone(),
-                                        )
-                                        .await
-                                    {
-                                        tracing::info!("Project updated");
-                                        tracing::debug!("Add toast notification, that project was updated");
-                                    }
-                                }
-                            },
+                            onclick: event_update_project,
                             "Save"
                         }
                     }
@@ -92,13 +98,10 @@ pub fn ProjectSettingsPage(project_id: String) -> Element {
                                 button { class: "btn btn-neutral btn-outline", "No, cancel" }
                                 button {
                                     class: "btn btn-error",
-                                    onclick: move |_| {
-                                        async move {
-                                            tracing::info!("Deleting project...");
-                                        }
-                                    },
-                                    "Yes, I'm sure"
+                                    onclick: event_delete_project,
                                 }
+                                "Yes, I'm sure"
+                            
                             }
                         }
                     }
@@ -125,8 +128,17 @@ async fn update_project(
     tracing::info!("Updating project...");
     let url = format!("http://localhost:3000/projects/{}", project_id);
     let client = reqwest::Client::new();
-
     let _result = client.patch(url).json(&updated_project).send().await?;
+
+    Ok(())
+}
+
+#[server(DeleteProject)]
+async fn delete_project(project_id: String) -> Result<(), ServerFnError> {
+    tracing::info!("Deleting project...");
+    let url = format!("http://localhost:3000/projects/{}", project_id);
+    let client = reqwest::Client::new();
+    let _result = client.delete(url).send().await?;
 
     Ok(())
 }

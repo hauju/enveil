@@ -20,6 +20,9 @@ GET {{api_url}}/environments?project_id=67854496a0b2b91268834689
 GET {{api_url}}/projects
 content-type: application/json
 
+### Delete a project
+DELETE {{api_url}}/projects/678e0e204aec4a74499281f9
+
 ### Get a project by id
 GET {{api_url}}/projects/678e09814aec4a74499281f5
 

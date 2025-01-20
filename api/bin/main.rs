@@ -4,7 +4,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use pilax_backend::{
+use pilax_api::{
     domain::{
         entities::{ProjectEntity, SecretEntity},
         AppState, EnvironmentEntity, FileEntity,
@@ -56,7 +56,9 @@ async fn main() -> Result<()> {
         .route("/projects", get(list_projects).post(create_project))
         .route(
             "/projects/{id}",
-            get(get_project_by_id).patch(update_project),
+            get(get_project_by_id)
+                .patch(update_project)
+                .delete(delete_project),
         )
         .route(
             "/environments",

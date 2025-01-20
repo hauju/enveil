@@ -1,5 +1,5 @@
 [package]
-name = "pilax-backend"
+name = "pilax-api"
 version = "0.1.0"
 edition = "2021"
 
@@ -24,5 +24,5 @@ reqwest = { version = "0.12.12", features = ["json"] }
 fluent-assertions = "0.4.0"
 
 [[bin]]
-name = "pilax_backend"
+name = "pilax_api"
 path = "bin/main.rs"

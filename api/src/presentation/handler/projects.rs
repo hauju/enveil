@@ -60,9 +60,14 @@ pub async fn update_project(
     (StatusCode::OK, Json(project_id))
 }
 
-// pub async fn delete_project(State(state): State<AppState>, Path(id): Path<String>) -> impl IntoResponse {
-//     println!("Deleting project with id: {}", id);
-//     commands::delete_project(&state.db, &id).await.unwrap();
+pub async fn delete_project(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> impl IntoResponse {
+    println!("Deleting project with id: {}", project_id);
+    application::delete_project(&state.db, &project_id)
+        .await
+        .unwrap();
 
-//     StatusCode::NO_CONTENT
-// }
+    StatusCode::NO_CONTENT
+}

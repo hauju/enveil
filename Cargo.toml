@@ -1,5 +1,5 @@
 [workspace]
-members = ["cli", "backend", "core", "dashboard"]
+members = ["cli", "api", "core", "dashboard"]
 resolver = "2"
 
 [profile]

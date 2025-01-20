@@ -1,4 +1,4 @@
-use pilax_backend::domain::File;
+use pilax_api::domain::File;
 
 use pilax_core::{
     domain::{NewProject, Project},

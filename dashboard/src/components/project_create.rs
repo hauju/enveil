@@ -1,9 +1,5 @@
 use dioxus::prelude::*;
-use dioxus_free_icons::{
-    icons::bs_icons::{BsJournal, BsPlus, BsSearch, BsStar},
-    Icon,
-};
-use pilax_core::domain::{NewProject, Project};
+use pilax_core::domain::NewProject;
 
 use crate::app::Route;
 

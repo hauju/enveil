@@ -15,7 +15,7 @@ tokio = { version = "1.38", features = ["full"] }
 toml = "0.8.14"
 reqwest = { version = "0.12", features = ["json"] }
 
-pilax-backend = { path = "../backend" }
+pilax-api = { path = "../api" }
 pilax-core = { path = "../core" }
 
 [dev-dependencies]

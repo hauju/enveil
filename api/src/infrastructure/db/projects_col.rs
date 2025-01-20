@@ -59,6 +59,13 @@ pub async fn update_project(
     Ok(())
 }
 
+/// Delete a project
+pub async fn delete_project(col: &Collection<ProjectEntity>, project_id: &str) -> Result<()> {
+    let id = ObjectId::parse_str(project_id).unwrap();
+    col.delete_one(doc! { "_id": id }).await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

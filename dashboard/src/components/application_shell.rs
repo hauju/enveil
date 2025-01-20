@@ -201,11 +201,19 @@ pub fn ProjectShell() -> Element {
         ul { class: "menu p-4 w-80 text-base-content",
             li {
                 Link {
+                    to: Route::Dashboard {},
+                    class: "flex items-center p-2 text-base font-medium rounded-lg btn-ghost  group",
+                    Icon { icon: BsArrowLeft }
+                    span { class: "ml-3", "Dashboard" }
+                }
+            }
+            li {
+                Link {
                     to: Route::ProjectPage {
                         project_id: active_project().id,
                     },
                     class: "flex items-center p-2 text-base font-medium rounded-lg btn-ghost  group",
-                    Icon { width: 22, height: 22, icon: BsAppIndicator }
+                    Icon { icon: BsAppIndicator }
                     span { class: "ml-3", "Project Details" }
                 }
             }
@@ -213,7 +221,7 @@ pub fn ProjectShell() -> Element {
                 Link {
                     to: Route::Home {},
                     class: "flex items-center p-2 text-base font-medium rounded-lg btn-ghost group",
-                    Icon { width: 22, height: 22, icon: BsSafe }
+                    Icon { icon: BsSafe }
                     span { class: "ml-3", "Secrets" }
                 }
             }

@@ -16,7 +16,7 @@ pub fn ProjectPage(project_id: String) -> Element {
                 {project.description.clone()}
             }
         },
-        Some(Err(err)) => rsx! {
+        Some(Err(_)) => rsx! {
             div { class: "alert alert-error", "Error fetching project details" }
         },
         None => rsx! {

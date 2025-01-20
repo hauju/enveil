@@ -1955,7 +1955,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3148f5046208a5d56bcfc03053e3ca6334e51da8dfb19b6cdc8b306fae3283e"
 
 [[package]]
-name = "pilax-backend"
+name = "pilax-api"
 version = "0.1.0"
 dependencies = [
  "axum",
@@ -1981,7 +1981,7 @@ dependencies = [
  "fluent-assertions",
  "futures",
  "mongodb",
- "pilax-backend",
+ "pilax-api",
  "pilax-core",
  "reqwest",
  "serde",
