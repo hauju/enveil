@@ -3,6 +3,9 @@ pub type Result<T> = core::result::Result<T, Error>;
 
 #[derive(Clone, thiserror::Error)]
 pub enum Error {
+    #[error("Entity not found: {0}")]
+    EntityNotFound(String),
+
     #[error("{0}")]
     MongoError(#[from] mongodb::error::Error),
 

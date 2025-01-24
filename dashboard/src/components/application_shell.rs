@@ -174,17 +174,15 @@ pub fn ProjectShell() -> Element {
     let mut active_project = use_context::<Signal<ActiveProject>>();
 
     use_effect(move || {
-        match use_route::<Route>() {
-            Route::ProjectPage { project_id } => {
-                active_project.write().id = project_id.clone();
-            }
-            Route::ProjectSettingsPage { project_id } => {
-                active_project.write().id = project_id.clone();
-            }
+        let project_id = match use_route::<Route>() {
+            Route::ProjectPage { project_id } => project_id,
+            Route::ProjectSettingsPage { project_id } => project_id,
             _ => {
                 tracing::error!("No project ID found.");
+                String::new()
             }
-        }
+        };
+        active_project.write().id = project_id.clone();
         tracing::info!("Active project: {:#?}", active_project.read().id);
     });
 

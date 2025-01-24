@@ -1,11 +1,12 @@
 use mongodb::bson::doc;
 use mongodb::bson::oid::ObjectId;
 use mongodb::{Collection, Cursor};
+use pilax_core::domain::NewEnvironment;
 
 use crate::domain::EnvironmentEntity;
 use crate::infrastructure::{Error, Result};
 
-use super::{get_project_by_id, NewEnvironment, ProjectEntity};
+use super::{get_project_by_id, ProjectEntity};
 
 /// Insert a new environment
 pub async fn insert_environment(
@@ -24,8 +25,9 @@ pub async fn insert_environment(
 /// Get environemnt by id
 pub async fn get_environment_by_id(
     col: &Collection<EnvironmentEntity>,
-    environment_id: &ObjectId,
+    environment_id: &str,
 ) -> Result<Option<EnvironmentEntity>> {
+    let environment_id = ObjectId::parse_str(environment_id).unwrap();
     let environment = col.find_one(doc! { "_id": environment_id }).await?;
     Ok(environment)
 }
@@ -63,4 +65,25 @@ pub async fn get_environments_for_project(
         .find(doc! { "_id": { "$in": environment_ids } })
         .await?;
     Ok(environments)
+}
+
+/// Update a environment
+pub async fn update_environment(
+    col: &Collection<EnvironmentEntity>,
+    updated_entity: &EnvironmentEntity,
+) -> Result<()> {
+    let filter = doc! { "_id" : updated_entity.id };
+    let update = doc! { "$set": mongodb::bson::to_bson(&updated_entity).unwrap() };
+    col.update_one(filter, update).await?;
+    Ok(())
+}
+
+/// Delete an environment
+pub async fn delete_environment(
+    col: &Collection<EnvironmentEntity>,
+    environment_id: &str,
+) -> Result<()> {
+    let entity_id = ObjectId::parse_str(environment_id).unwrap();
+    col.delete_one(doc! { "_id": entity_id }).await?;
+    Ok(())
 }

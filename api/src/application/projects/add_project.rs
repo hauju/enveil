@@ -1,9 +1,7 @@
-use mongodb::bson::oid::ObjectId;
-use pilax_core::domain::NewProject;
+use pilax_core::domain::{NewEnvironment, NewProject};
 
 use crate::application::Result;
 use crate::domain::entities::ProjectEntity;
-use crate::domain::NewEnvironment;
 use crate::infrastructure::{
     create_default_environments, get_environment_by_id, insert_environment, insert_project,
     Database,
@@ -21,7 +19,7 @@ pub async fn add_project(db: &Database, new_project: NewProject) -> Result<Strin
         ..Default::default()
     };
     // TODO: Get user_id from token
-    let user_id = ObjectId::parse_str("6783bfbc090efcaa8504e098").unwrap();
+    let user_id = "6783bfbc090efcaa8504e098";
 
     // Check if environment exists and create if not
     let _environment_id = match get_environment_by_id(&db.environments, &user_id).await? {

@@ -5,13 +5,28 @@
 GET {{api_url}}/hello
 
 ### Create environment
-POST {{api_url}}/environments
+POST {{api_url}}/environments?project_id=67854496a0b2b91268834689
 content-type: application/json
 
 {
-    "name": "development",
+    "name": "staging",
+    "slug": "stage"
+}
+
+### Get environment
+GET {{api_url}}/environments/67854496a0b2b91268834687
+
+### Update environment
+PATCH {{api_url}}/environments/67854496a0b2b91268834687
+content-type: application/json
+
+{
+    "name": "Development",
     "slug": "development"
 }
+
+### Delete environment
+DELETE {{api_url}}/environments/6793e321b75782e96c952863
 
 ### Get environments for project
 GET {{api_url}}/environments?project_id=67854496a0b2b91268834689

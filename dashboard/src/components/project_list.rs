@@ -30,8 +30,7 @@ pub fn ProjectList() -> Element {
                         r#type: "search",
                         class: "grow",
                     }
-                    kbd { class: "kbd kbd-sm", "⌘" }
-                    kbd { class: "kbd kbd-sm", "K" }
+                
                 }
                 Link { class: "btn btn-primary", to: Route::NewProjectPage {},
                     Icon { icon: BsPlus }
@@ -57,6 +56,7 @@ pub fn ProjectList() -> Element {
                                 class: "btn btn-square btn-ghost z-30",
                                 onclick: |e| {
                                     e.stop_propagation();
+                                    e.prevent_default();
                                     tracing::info!("Clicked on Dio Lupa");
                                     println!("Clicked on Dio Lupa");
                                 },

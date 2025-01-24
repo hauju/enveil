@@ -21,6 +21,8 @@ pub enum Route {
         ProjectPage { project_id: String },
         #[route("/projects/:project_id/settings")]
         ProjectSettingsPage { project_id: String },
+        #[route("/projects/:project_id/envs/new")]
+        CreateEnvironmentPage { project_id: String },
     #[end_layout]
     #[route("/:..route")]
     PageNotFound { route: Vec<String> },

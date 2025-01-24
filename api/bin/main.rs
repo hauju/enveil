@@ -62,7 +62,13 @@ async fn main() -> Result<()> {
         )
         .route(
             "/environments",
-            get(list_environments).post(create_environment),
+            get(list_environments).post(create_environment_for_project),
+        )
+        .route(
+            "/environments/{id}",
+            get(get_environment)
+                .patch(update_environment)
+                .delete(delete_environment),
         )
         // .route("/projects/:name", get(get_project)) //.delete(delete_project))
         .route("/files", get(list_files).post(create_file))
