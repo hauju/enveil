@@ -4,56 +4,15 @@ use pilax_core::domain::NewEnvironment;
 use crate::app::Route;
 
 #[component]
-fn ConfigEditor(mut config: Signal<NewEnvironment>) -> Element {
-    let current_config = &*config.read();
-
-    rsx! {
-        div { class: "form-control mt-4",
-            label { r#for: "name", class: "label",
-                span { class: "label-text", "Name" }
-                input {
-                    placeholder: "Enter environment name",
-                    r#type: "text",
-                    class: "input input-bordered",
-                    name: "name",
-                    id: "name",
-                    value: "{current_config.name}",
-                    oninput: move |evt| {
-                        config.write().name = evt.value();
-                    },
-                }
-            }
-
-            label { r#for: "slug", class: "label",
-                span { class: "label-text", "Slug" }
-                input {
-                    placeholder: "Enter environment slug",
-                    r#type: "text",
-                    class: "input input-bordered",
-                    name: "slug",
-                    id: "slug",
-                    value: "{current_config.slug}",
-                    oninput: move |evt| {
-                        config.write().slug = evt.value();
-                    },
-                }
-            }
-        
-        }
-    }
-}
-
-#[component]
 pub fn CreateEnvironmentPage(project_id: String) -> Element {
-    let project_id = use_signal(|| project_id);
     let navigator = use_navigator();
-    let config = use_signal(|| NewEnvironment {
+    let project_id = use_signal(|| project_id);
+    let mut config = use_signal(|| NewEnvironment {
         name: String::new(),
         slug: String::new(),
     });
 
-    let event_onsubmit = move |event| {
-        tracing::warn!("Event: {:?}", event);
+    let onsubmit_create = move |_event| {
         let new_env = config();
         async move {
             let result = create_environment_for(project_id(), new_env).await;
@@ -72,16 +31,40 @@ pub fn CreateEnvironmentPage(project_id: String) -> Element {
     };
 
     rsx! {
-        div { class: "container px-4",
-            form { onsubmit: event_onsubmit,
-                h3 { class: "text-lg font-bold", "Create new Environment" }
-                ConfigEditor { config }
-                div { class: "flex mt-5 gap-4",
-                    input {
-                        class: "btn btn-primary",
-                        r#type: "submit",
-                        value: "Create",
+        div { class: "border-1 rounded-lg border-gray-300 bg-base-200 mb-4 p-4",
+            h3 { class: "text-lg font-bold mb-4", "Create new Environment" }
+            form { onsubmit: onsubmit_create,
+                div { class: "form-control",
+                    fieldset { class: "fieldset",
+                        legend { class: "fieldset-legend", "Name" }
+                        input {
+                            placeholder: "Name",
+                            r#type: "text",
+                            class: "input",
+                            name: "name",
+                            value: config().name,
+                            oninput: move |evt| {
+                                config.write().name = evt.value();
+                            },
+                        }
                     }
+                    fieldset { class: "fieldset",
+                        legend { class: "fieldset-legend", "Slug" }
+                        input {
+                            placeholder: "Slug",
+                            r#type: "text",
+                            class: "input",
+                            name: "slug",
+                            value: config().slug,
+                            oninput: move |evt| {
+                                config.write().slug = evt.value();
+                            },
+                        }
+                    }
+                
+                }
+                div { class: "flex mt-5 gap-4",
+                    button { class: "btn btn-primary", r#type: "submit", "Create" }
                     Link {
                         class: "btn btn-neutral",
                         to: Route::ProjectSettingsPage {

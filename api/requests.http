@@ -22,7 +22,7 @@ content-type: application/json
 
 {
     "name": "Development",
-    "slug": "development"
+    "slug": "dev"
 }
 
 ### Delete environment

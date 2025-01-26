@@ -177,6 +177,8 @@ pub fn ProjectShell() -> Element {
         let project_id = match use_route::<Route>() {
             Route::ProjectPage { project_id } => project_id,
             Route::ProjectSettingsPage { project_id } => project_id,
+            Route::CreateEnvironmentPage { project_id } => project_id,
+            Route::EditEnvironmentPage { project_id, .. } => project_id,
             _ => {
                 tracing::error!("No project ID found.");
                 String::new()

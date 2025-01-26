@@ -10,30 +10,37 @@ use crate::app::Route;
 #[component]
 pub fn DangerZone(project_id: Signal<String>) -> Element {
     let navigator = use_navigator();
-    let event_delete_project = move |_| async move {
+    let onclick_delete_project = move |_| async move {
         tracing::info!("Deleting project...");
         if let Ok(()) = delete_project(project_id()).await {
             tracing::info!("Project deleted");
             tracing::debug!("Add toast notification, that project was deleted");
-            navigator.push(Route::Dashboard {});
+            navigator.replace(Route::Dashboard {});
         }
     };
 
     rsx! {
         dialog { class: "modal", id: "modal_delete_project",
             form { method: "dialog",
-                div { class: "modal-box text-center p-4",
+                div { class: "modal-box",
                     button { class: "btn btn-sm btn-circle btn-ghost absolute right-2 top-2",
                         "✕"
                     }
-                    Icon { class: "size-20", icon: BsTrash }
-                    p { class: "mb-4 text-gray-500", "Are you sure you want to delete this project?" }
-                    div { class: "flex gap-4 modal-action",
-                        button { class: "btn btn-neutral btn-outline", "No, cancel" }
-                        button {
-                            class: "btn btn-error",
-                            onclick: event_delete_project,
-                            "Yes, I'm sure"
+                    div { class: "flex gap-2",
+                        Icon { icon: BsTrash }
+                        h2 { class: "text font-bold", "Delete Project" }
+                    }
+                    div { class: "text-center p-4",
+                        p { class: "mb-4 text-gray-500",
+                            "Are you sure you want to delete this project?"
+                        }
+                        div { class: "flex gap-4 modal-action",
+                            button { class: "btn btn-neutral btn-outline", "No, cancel" }
+                            button {
+                                class: "btn btn-error",
+                                onclick: onclick_delete_project,
+                                "Yes, I'm sure"
+                            }
                         }
                     }
                 }
@@ -53,7 +60,6 @@ pub fn DangerZone(project_id: Signal<String>) -> Element {
 #[component]
 pub fn EnvironmentSettings(project_id: Signal<String>) -> Element {
     let mut environments_signal = use_signal(Vec::new);
-
     let mut fetch_environments = use_resource(move || get_environments(project_id()));
     use_effect(move || {
         tracing::info!("Fetching environments...");
@@ -90,9 +96,15 @@ pub fn EnvironmentSettings(project_id: Signal<String>) -> Element {
                                 td { {environment.name} }
                                 td { {environment.slug} }
                                 td { class: "flex gap-4 justify-end",
-                                    button { class: "btn btn-sm btn-ghost btn-square",
+                                    Link {
+                                        class: "btn btn-sm btn-ghost btn-square",
+                                        to: Route::EditEnvironmentPage {
+                                            project_id: project_id(),
+                                            environment_id: environment.id.clone(),
+                                        },
                                         Icon { icon: BsPencil }
                                     }
+
                                     button {
                                         class: "btn btn-sm btn-ghost btn-square",
                                         onclick: move |_| {
@@ -106,7 +118,6 @@ pub fn EnvironmentSettings(project_id: Signal<String>) -> Element {
                                                 }
                                             }
                                         },
-
                                         Icon { icon: BsTrash }
                                     }
                                 }
@@ -246,19 +257,6 @@ async fn delete_environment(environment_id: String) -> Result<(), ServerFnError>
     let url = format!("http://localhost:3000/environments/{}", environment_id);
     let client = reqwest::Client::new();
     let _result = client.delete(url).send().await?;
-
-    Ok(())
-}
-
-#[server(UpdateEnvironment)]
-async fn update_environment(
-    environment_id: String,
-    updated_environment: Environment,
-) -> Result<(), ServerFnError> {
-    tracing::info!("Updating environment...");
-    let url = format!("http://localhost:3000/environments/{}", environment_id);
-    let client = reqwest::Client::new();
-    let _result = client.patch(url).json(&updated_environment).send().await?;
 
     Ok(())
 }

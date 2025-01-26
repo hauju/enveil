@@ -6,7 +6,7 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use pilax_core::domain::{Environment, NewEnvironment};
+use pilax_core::domain::{Environment, NewEnvironment, UpdatedEnvironment};
 use pilax_core::queries::ProjectIdQuery;
 use tracing::info;
 
@@ -58,7 +58,7 @@ pub async fn get_environment(
 pub async fn update_environment(
     State(state): State<AppState>,
     Path(environment_id): Path<String>,
-    Json(updated_env): Json<Environment>,
+    Json(updated_env): Json<UpdatedEnvironment>,
 ) -> Result<impl IntoResponse> {
     let environment_id = environment_id.clone();
 

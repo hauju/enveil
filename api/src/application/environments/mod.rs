@@ -1,7 +1,7 @@
 use crate::application::Result;
 use crate::infrastructure::{self, get_environments_for_project, insert_environment, Database};
 use futures::TryStreamExt;
-use pilax_core::domain::{Environment, NewEnvironment};
+use pilax_core::domain::{Environment, NewEnvironment, UpdatedEnvironment};
 
 use super::Error;
 
@@ -74,7 +74,7 @@ pub async fn get_environment(db: &Database, environment_id: &str) -> Result<Opti
 pub async fn update_environment(
     db: &Database,
     environment_id: &str,
-    updated_env: Environment,
+    updated_env: UpdatedEnvironment,
 ) -> Result<()> {
     let entity = infrastructure::get_environment_by_id(&db.environments, environment_id).await?;
     match entity {
