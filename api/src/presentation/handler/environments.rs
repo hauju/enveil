@@ -71,9 +71,11 @@ pub async fn update_environment(
 pub async fn delete_environment(
     State(state): State<AppState>,
     Path(environment_id): Path<String>,
+    Query(query): Query<ProjectIdQuery>,
 ) -> Result<impl IntoResponse> {
     let environment_id = environment_id.clone();
-    application::delete_environment(&state.db, &environment_id).await?;
+    let project_id = query.project_id;
+    application::delete_environment(&state.db, &project_id, &environment_id).await?;
 
     info!("Deleting environment: {}", environment_id);
     Ok(StatusCode::NO_CONTENT)

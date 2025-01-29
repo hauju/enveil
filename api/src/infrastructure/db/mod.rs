@@ -1,8 +1,6 @@
 mod environment_col;
 mod projects_col;
-
-pub use environment_col::*;
-pub use projects_col::*;
+mod secrets_col;
 
 use crate::domain::entities::*;
 use crate::domain::*;
@@ -60,7 +58,7 @@ impl Database {
 
     /// Get files by project name
     pub async fn get_files_by_project(&self, project_name: &str) -> Result<Vec<FileEntity>> {
-        let project = get_project_by_name(&self.projects, project_name).await?;
+        let project = self.get_project_by_name(project_name).await?;
         let files = self
             .files
             .find(doc! { "_id": { "$in": project.file_ids } })
@@ -75,20 +73,12 @@ impl Database {
         project_name: &str,
         file_name: &str,
     ) -> Result<Option<FileEntity>> {
-        let project = get_project_by_name(&self.projects, project_name).await?;
+        let project = self.get_project_by_name(project_name).await?;
         let file = self
             .files
             .find_one(doc! { "_id": { "$in": project.file_ids }, "name": file_name })
             .await?;
         Ok(file)
-    }
-
-    /// Insert a new secret
-    pub async fn insert_secret(&self, secret: SecretEntity) -> Result<ObjectId> {
-        let result = self.secrets.insert_one(secret).await?;
-        let object_id = result.inserted_id.as_object_id().unwrap();
-
-        Ok(object_id)
     }
 
     /// Add secret to file
@@ -133,21 +123,5 @@ impl Database {
         } else {
             Err(Error::EntityNotFound("File".into()))
         }
-    }
-
-    /// Get secret by id
-    pub async fn get_secret(&self, id: &ObjectId) -> Result<SecretEntity> {
-        let Some(secret) = self.secrets.find_one(doc! { "_id": id }).await? else {
-            return Err(Error::EntityNotFound("Secret".into()));
-        };
-        Ok(secret)
-    }
-
-    /// Update secret
-    pub async fn update_secret(&self, id: &ObjectId, secret: SecretEntity) -> Result<()> {
-        let query = doc! { "_id": id };
-        self.secrets.replace_one(query, secret).await?;
-
-        Ok(())
     }
 }

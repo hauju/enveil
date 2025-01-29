@@ -4,66 +4,110 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use mongodb::bson::oid::ObjectId;
-use pilax_core::domain::{NewSecret, UpdatedSecret};
+
+use crate::{domain::entities::SecretValueEntity, presentation::Result};
+use pilax_core::domain::{NewSecret, Secret, UpdatedSecret, UpdatedSecretValue};
 use serde::Deserialize;
 
-use crate::{application, domain::AppState};
+use crate::domain::{entities::SecretEntity, AppState};
 
 #[derive(Debug, Deserialize)]
 pub struct SecretQuery {
-    pub project_name: String,
-    pub file_name: String,
+    pub project_id: String,
 }
 
 pub async fn create_secret(
     State(state): State<AppState>,
+    // Query(query): Query<SecretQuery>,
     Json(new_secret): Json<NewSecret>,
-) -> impl IntoResponse {
+) -> Result<impl IntoResponse> {
     println!("Creating secret with key: {}", new_secret.key);
+    let db = &state.db;
+    // let project_id = query.project_id;
 
-    let secret_id = application::add_secret(&state.db, new_secret)
-        .await
-        .unwrap();
+    let entity = SecretEntity::try_from(new_secret)?;
+    let secret_id = db.insert_secret(entity).await.unwrap();
 
-    (StatusCode::CREATED, Json(secret_id))
+    Ok((StatusCode::CREATED, Json(secret_id)))
 }
 
-pub async fn list_secrets(
+pub async fn list_secrets_for_project(
     State(state): State<AppState>,
     Query(query): Query<SecretQuery>,
-) -> impl IntoResponse {
-    println!("Listing secrets for file: {}", query.file_name);
+) -> Result<impl IntoResponse> {
+    println!("Listing secrets for project: {}", query.project_id);
+    let db = &state.db;
 
-    let projects = application::get_secrets(&state.db, &query.project_name, &query.file_name)
-        .await
-        .unwrap();
+    let entities = db.get_secrets_for_project(&query.project_id).await?;
+    println!("Entities: {:?}", entities);
+    let secrets = entities
+        .into_iter()
+        .map(|entity| Secret::from(entity))
+        .collect::<Vec<Secret>>();
 
-    (StatusCode::OK, Json(projects))
+    Ok((StatusCode::OK, Json(secrets)))
 }
 
 pub async fn get_secret(
     State(state): State<AppState>,
-    Path(id): Path<String>,
-    // Query(query): Query<SecretQuery>,
-) -> impl IntoResponse {
-    println!("Getting secret with id: {}", id);
-    let secret = application::get_secret(&state.db, &id).await.unwrap();
+    Path(secret_id): Path<String>,
+    // Query(_query): Query<SecretQuery>,
+) -> Result<impl IntoResponse> {
+    println!("Getting secret with id: {}", secret_id);
+    let db = &state.db;
+    let entity = db.get_secret(&secret_id).await?;
+    let secret = Secret::try_from(entity).unwrap();
 
-    (StatusCode::OK, Json(secret))
+    Ok((StatusCode::OK, Json(secret)))
 }
 
 pub async fn update_secret(
     State(state): State<AppState>,
-    Path(id): Path<ObjectId>,
+    Path(secret_id): Path<String>,
     Json(updated_secret): Json<UpdatedSecret>,
-) -> impl IntoResponse {
-    println!("Updating secret with id: {}", id);
+) -> Result<impl IntoResponse> {
+    println!("Updating secret with id: {}", secret_id);
+    let db = &state.db;
 
-    application::update_secret(&state.db, &id, updated_secret)
-        .await
-        .unwrap();
+    let mut entity = db.get_secret(&secret_id).await?;
+    entity.key = updated_secret.key.unwrap_or(entity.key);
+    entity.note = updated_secret.note.unwrap_or(entity.note);
+
+    db.update_secret(&secret_id, entity).await?;
 
     // (StatusCode::NO_CONTENT, Json(secret)),
-    StatusCode::NO_CONTENT
+    Ok(StatusCode::ACCEPTED)
+}
+
+pub async fn update_secret_value(
+    State(state): State<AppState>,
+    Path(secret_id): Path<String>,
+    Json(updated_value): Json<UpdatedSecretValue>,
+) -> Result<impl IntoResponse> {
+    println!("Updating secret value with id: {}", secret_id);
+    let db = &state.db;
+
+    let mut entity = db.get_secret(&secret_id).await?;
+    entity.values = entity
+        .values
+        .into_iter()
+        .map(|value| {
+            if value.environment_id.to_string() == updated_value.environment_id {
+                SecretValueEntity {
+                    value: updated_value.value.clone(),
+                    ..value
+                }
+            } else {
+                tracing::warn!(
+                    "Environment id does not match: {}. No update.",
+                    value.environment_id
+                );
+                value
+            }
+        })
+        .collect();
+
+    db.update_secret(&secret_id, entity).await?;
+
+    Ok(StatusCode::ACCEPTED)
 }

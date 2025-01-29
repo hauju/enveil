@@ -20,6 +20,10 @@ pub enum Error {
     #[error("Rpc fail json params: {0}")]
     RpcFailJsonParams(String),
 
+    // -- Modules
+    #[error("Infrastructure error")]
+    InfrastructureError(#[from] crate::infrastructure::Error),
+
     #[error("Application error")]
     ApplicationError(#[from] application::Error),
 }

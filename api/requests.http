@@ -26,7 +26,7 @@ content-type: application/json
 }
 
 ### Delete environment
-DELETE {{api_url}}/environments/6793e321b75782e96c952863
+DELETE {{api_url}}/environments/67854496a0b2b9126883468a?project_id=67854496a0b2b91268834689
 
 ### Get environments for project
 GET {{api_url}}/environments?project_id=67854496a0b2b91268834689
@@ -80,43 +80,44 @@ content-type: application/json
 }
 
 ### Get all secrets
-GET {{api_url}}/secrets?project_name=hello&file_name=secrets
+GET {{api_url}}/secrets?project_id=67854496a0b2b91268834689
 
 ### Get secret
-GET {{api_url}}/secrets/66b1506fd34467b5db184fd4?project_name=oxconf&file_name=secrets
+GET {{api_url}}/secrets/679811b6529ae54e4e51b747
 
-### Add new seceret to file 'secrets'
+### Add new secret to project
 POST {{api_url}}/secrets
 content-type: application/json
 
 {
-    "project_name": "hello",
-    "file_name": "secrets",
-    "key": "hello",
-    "value": "world"
+    "project_id": "67854496a0b2b91268834689",
+    "key": "USERNAME",
+    "values": [
+        {
+            "environment_id": "67967a39e230e524c85cec3d",
+            "value": "root"
+        },
+        {
+            "environment_id": "67967a39e230e524c85cec3e",
+            "value": "admin"
+        }
+    ]
 }
 
-### Add new seceret to file
-POST {{api_url}}/secrets
+
+### Update secret
+PATCH {{api_url}}/secrets/679811b6529ae54e4e51b747
 content-type: application/json
 
 {
-    "project_name": "oxconf",
-    "file_name": "dotenv",
-    "key": "hello",
-    "value": "world"
+    "note": "Some description"
 }
 
 ### Update secret
-PUT {{api_url}}/secrets/66b1506fd34467b5db184fd4
+PATCH {{api_url}}/secrets/679811b6529ae54e4e51b747/value
 content-type: application/json
 
 {
-    "key": "hey",
-    "value": "you",
-    "note": "Some description",
-    "environments": [
-        "development",
-        "production"
-    ]
+    "environment_id": "67967a39e230e524c85cec3d",
+    "value": "hauju"
 }

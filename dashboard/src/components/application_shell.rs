@@ -179,6 +179,7 @@ pub fn ProjectShell() -> Element {
             Route::ProjectSettingsPage { project_id } => project_id,
             Route::CreateEnvironmentPage { project_id } => project_id,
             Route::EditEnvironmentPage { project_id, .. } => project_id,
+            Route::SecretsPage { project_id } => project_id,
             _ => {
                 tracing::error!("No project ID found.");
                 String::new()
@@ -219,7 +220,9 @@ pub fn ProjectShell() -> Element {
             }
             li {
                 Link {
-                    to: Route::Home {},
+                    to: Route::SecretsPage {
+                        project_id: active_project().id,
+                    },
                     class: "flex items-center p-2 text-base font-medium rounded-lg btn-ghost group",
                     Icon { icon: BsSafe }
                     span { class: "ml-3", "Secrets" }

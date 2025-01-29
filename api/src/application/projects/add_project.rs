@@ -2,15 +2,12 @@ use pilax_core::domain::{NewEnvironment, NewProject};
 
 use crate::application::Result;
 use crate::domain::entities::ProjectEntity;
-use crate::infrastructure::{
-    create_default_environments, get_environment_by_id, insert_environment, insert_project,
-    Database,
-};
+use crate::infrastructure::Database;
 
 /// Add a new project
 pub async fn add_project(db: &Database, new_project: NewProject) -> Result<String> {
     // Create default environments
-    let environment_ids = create_default_environments(&db.environments).await?;
+    let environment_ids = db.create_default_environments().await?;
 
     let project = ProjectEntity {
         name: new_project.name,
@@ -22,17 +19,17 @@ pub async fn add_project(db: &Database, new_project: NewProject) -> Result<Strin
     let user_id = "6783bfbc090efcaa8504e098";
 
     // Check if environment exists and create if not
-    let _environment_id = match get_environment_by_id(&db.environments, &user_id).await? {
+    let _environment_id = match db.get_environment_by_id(&user_id).await? {
         Some(environment) => environment.id,
         None => {
             let environment = NewEnvironment {
                 name: user_id.to_string(),
                 slug: user_id.to_string(),
             };
-            insert_environment(&db.environments, environment).await?
+            db.insert_environment(environment).await?
         }
     };
 
-    let project_id = insert_project(&db.projects, project).await?;
+    let project_id = db.insert_project(project).await?;
     Ok(project_id)
 }

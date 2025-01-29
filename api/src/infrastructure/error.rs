@@ -13,6 +13,9 @@ pub enum Error {
     // -- External
     #[error("MongoDB error")]
     MongoError(#[from] mongodb::error::Error),
+
+    #[error("{0}")]
+    ObjectIdError(#[from] mongodb::bson::oid::Error),
 }
 
 impl std::fmt::Debug for Error {

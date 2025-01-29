@@ -1,13 +1,12 @@
 use crate::{domain::entities::SecretEntity, infrastructure::Database};
-use mongodb::bson::oid::ObjectId;
 use pilax_core::{domain::UpdatedSecret, Result};
 
 pub async fn update_secret(
     db: &Database,
-    id: &ObjectId,
+    secret_id: &str,
     updated_secret: UpdatedSecret,
 ) -> Result<()> {
-    let secret = db.get_secret(id).await.unwrap();
+    let secret = db.get_secret(secret_id).await?;
 
     let secret = SecretEntity {
         key: updated_secret.key.unwrap_or(secret.key),
@@ -15,7 +14,7 @@ pub async fn update_secret(
         ..secret
     };
 
-    db.update_secret(id, secret).await?;
+    db.update_secret(secret_id, secret).await?;
 
     Ok(())
 }

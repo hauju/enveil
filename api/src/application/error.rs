@@ -9,9 +9,6 @@ pub enum Error {
     #[error("{0}")]
     MongoError(#[from] mongodb::error::Error),
 
-    #[error("{0}")]
-    ObjectIdError(#[from] mongodb::bson::oid::Error),
-
     // -- Modules
     #[error("Infrastructure error")]
     InfrastructureError(#[from] infrastructure::Error),

@@ -81,6 +81,7 @@ pub fn EnvironmentSettings(project_id: Signal<String>) -> Element {
                     "Add new Environment"
                 }
             }
+            // Table
             div { class: "overflow-x-auto",
                 table { class: "table",
                     thead {
@@ -111,7 +112,7 @@ pub fn EnvironmentSettings(project_id: Signal<String>) -> Element {
                                             tracing::info!("Deleting env id {}", environment.id);
                                             let env_id = environment.id.clone();
                                             async move {
-                                                if let Ok(()) = delete_environment(env_id).await {
+                                                if let Ok(()) = delete_environment(project_id(), env_id).await {
                                                     tracing::info!("Environment deleted");
                                                     tracing::debug!("Add toast notification, that environment was deleted");
                                                     fetch_environments.restart();
@@ -236,7 +237,7 @@ async fn delete_project(project_id: String) -> Result<(), ServerFnError> {
 }
 
 #[server(GetEnvironments)]
-async fn get_environments(project_id: String) -> Result<Vec<Environment>, ServerFnError> {
+pub async fn get_environments(project_id: String) -> Result<Vec<Environment>, ServerFnError> {
     tracing::info!("Fetching environments...");
     let url = format!(
         "http://localhost:3000/environments?project_id={}",
@@ -252,9 +253,15 @@ async fn get_environments(project_id: String) -> Result<Vec<Environment>, Server
 }
 
 #[server(DeleteEnvironment)]
-async fn delete_environment(environment_id: String) -> Result<(), ServerFnError> {
+async fn delete_environment(
+    project_id: String,
+    environment_id: String,
+) -> Result<(), ServerFnError> {
     tracing::info!("Deleting environment...");
-    let url = format!("http://localhost:3000/environments/{}", environment_id);
+    let url = format!(
+        "http://localhost:3000/environments/{}?project_id={}",
+        environment_id, project_id
+    );
     let client = reqwest::Client::new();
     let _result = client.delete(url).send().await?;
 

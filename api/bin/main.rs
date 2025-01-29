@@ -1,7 +1,7 @@
 use axum::{
     middleware,
     response::Response,
-    routing::{get, post},
+    routing::{get, patch, post},
     Router,
 };
 use pilax_api::{
@@ -73,7 +73,12 @@ async fn main() -> Result<()> {
         // .route("/projects/:name", get(get_project)) //.delete(delete_project))
         .route("/files", get(list_files).post(create_file))
         .route("/files/{name}", get(get_file))
-        .route("/secrets", post(create_secret).get(list_secrets))
+        .route(
+            "/secrets",
+            post(create_secret).get(list_secrets_for_project),
+        )
+        .route("/secrets/{id}", get(get_secret).patch(update_secret))
+        .route("/secrets/{id}/value", patch(update_secret_value))
         // .route("/secrets/:id", get(get_secret).put(update_secret))
         .layer(middleware::map_response(main_response_mapper))
         .with_state(state);
