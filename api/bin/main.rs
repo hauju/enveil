@@ -6,8 +6,8 @@ use axum::{
 };
 use pilax_api::{
     domain::{
-        entities::{ProjectEntity, SecretEntity},
-        AppState, EnvironmentEntity, FileEntity,
+        entities::{FileEntity, ProjectEntity, SecretEntity},
+        AppState, EnvironmentEntity,
     },
     infrastructure::Database,
     presentation::handler::*,
@@ -72,7 +72,7 @@ async fn main() -> Result<()> {
         )
         // .route("/projects/:name", get(get_project)) //.delete(delete_project))
         .route("/files", get(list_files).post(create_file))
-        .route("/files/{name}", get(get_file))
+        .route("/files/{id}", get(get_file))
         .route(
             "/secrets",
             post(create_secret).get(list_secrets_for_project),

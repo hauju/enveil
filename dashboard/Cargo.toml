@@ -8,16 +8,37 @@ edition = "2021"
 
 [dependencies]
 dioxus = { version = "0.6.2", features = ["router", "fullstack"] }
-
+dioxus-cli-config = "=0.6.2"
 dioxus-free-icons = { version = "0.9", features = ["bootstrap", "feather"] }
 tracing = "0.1.25"
 reqwest = { version = "0.12.12", features = ["json"] }
 pilax-core = { path = "../core" }
+async-stripe = { version = "0.39.1", optional = true, features = [
+    "runtime-tokio-hyper",
+] }
+dotenvy = { version = "0.15", optional = false }
+tokio = { version = "1.4", features = ["time"] }
+axum = { version = "0.7.9", optional = true }
+tower-http = { version = "0.6.2", features = [
+    "cors",
+    "trace",
+], optional = true }
+tower-sessions = { version = "0.13", default-features = false, features = [
+    "axum-core",
+    "memory-store",
+    "signed",
+], optional = true }
 
 [features]
 default = []
 web = ["dioxus/web"]
-
+server = [
+    "dioxus/server",
+    "dep:axum",
+    "dep:async-stripe",
+    "dep:tower-sessions",
+    "dep:tower-http",
+]
 
 [[bin]]
 name = "dashboard"

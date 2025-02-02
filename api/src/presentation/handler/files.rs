@@ -1,60 +1,61 @@
-use crate::{
-    application,
-    domain::{AppState, NewFile},
-};
+use crate::domain::entities::FileEntity;
+use crate::domain::AppState;
+use crate::presentation::Result;
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
     response::IntoResponse,
     Json,
 };
-use pilax_core::queries::ProjectQuery;
+use pilax_core::domain::NewFile;
+use pilax_core::{domain::File, queries::ProjectIdQuery};
 use tracing::info;
 
 /// List all files for one project
 pub async fn list_files(
     State(state): State<AppState>,
-    Query(query): Query<ProjectQuery>,
-) -> impl IntoResponse {
-    let project_name = query.project_name;
-    println!("Listing files for project '{}'", project_name);
-    let files = application::get_files(&state.db, &project_name)
-        .await
-        .unwrap();
+    Query(query): Query<ProjectIdQuery>,
+) -> Result<impl IntoResponse> {
+    let db = &state.db;
+    let project_id = query.project_id;
+    println!("Listing files for project '{}'", project_id);
 
-    Json(files)
+    let entities = db.get_files_for_project(&project_id).await?;
+    println!("Found {} files", entities.len());
+    let files = entities
+        .into_iter()
+        .map(|entity| File::from(entity))
+        .collect::<Vec<File>>();
+
+    Ok((StatusCode::OK, Json(files)).into_response())
 }
 
 /// Get file
 pub async fn get_file(
     State(state): State<AppState>,
-    Path(file_name): Path<String>,
-    Query(query): Query<ProjectQuery>,
-) -> impl IntoResponse {
-    let project_name = query.project_name;
-    println!(
-        "Getting file: '{}', for project: '{}'",
-        file_name, project_name
-    );
-    let file = application::get_file(&state.db, &project_name, &file_name)
-        .await
-        .unwrap();
+    Path(file_id): Path<String>,
+) -> Result<impl IntoResponse> {
+    println!("Getting file: '{}'", file_id);
+    let db = &state.db;
 
-    Json(file)
+    let file = db.get_file(&file_id).await?;
+    let file = File::from(file);
+
+    Ok((StatusCode::OK, Json(file)))
 }
 
 // Create new file
 pub async fn create_file(
     State(state): State<AppState>,
     Json(new_file): Json<NewFile>,
-) -> impl IntoResponse {
-    let project_name = &new_file.project_name;
-    let file_name = &new_file.file_name;
-    info!("Adding file '{}' to project '{}'", file_name, project_name);
+) -> Result<impl IntoResponse> {
+    let project_id = &new_file.project_id;
+    let file_name = &new_file.name;
+    info!("Adding file '{}' to project '{}'", file_name, project_id);
 
-    let file_id = application::add_file_to_project(&state.db, &project_name, &new_file)
-        .await
-        .unwrap();
+    let db = &state.db;
+    let entity = FileEntity::try_from(new_file)?;
+    let file_id = db.insert_file(entity).await?;
 
-    (StatusCode::CREATED, file_id)
+    Ok((StatusCode::CREATED, Json(file_id)))
 }

@@ -39,7 +39,6 @@ pub async fn list_secrets_for_project(
     let db = &state.db;
 
     let entities = db.get_secrets_for_project(&query.project_id).await?;
-    println!("Entities: {:?}", entities);
     let secrets = entities
         .into_iter()
         .map(|entity| Secret::from(entity))

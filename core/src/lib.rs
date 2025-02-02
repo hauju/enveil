@@ -1,5 +1,4 @@
 pub mod domain;
-pub mod files;
 pub mod queries;
 
 pub type Result<T> = core::result::Result<T, Error>;

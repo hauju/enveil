@@ -5,4 +5,7 @@
     "tailwindCSS.includeLanguages": {
         "rust": "html"
     },
+    "rust-analyzer.cargo.features": [
+        "server"
+    ],
 }

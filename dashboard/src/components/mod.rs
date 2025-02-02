@@ -7,6 +7,7 @@ mod not_found;
 mod pricing_card;
 mod project_create;
 mod project_list;
+mod stripe_pricing_card;
 
 pub use application_shell::*;
 pub use footer::*;
@@ -17,3 +18,4 @@ pub use not_found::*;
 pub use pricing_card::*;
 pub use project_create::*;
 pub use project_list::*;
+pub use stripe_pricing_card::*;

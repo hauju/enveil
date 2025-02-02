@@ -63,20 +63,21 @@ DELETE {{api_url}}/projects/66881e71bd293f03bff83586
 
 
 ### Get all files
-GET {{api_url}}/files?project_name=plilax
+GET {{api_url}}/files?project_id=67967a39e230e524c85cec3f
 
 ### Get file
-GET {{api_url}}/files/secrets?project_name=oxconf
+GET {{api_url}}/files/679aaaacf64c11d8133a1c99
 
 ### Add new file to project
 POST {{api_url}}/files
 content-type: application/json
 
 {
-    "project_name": "pilax",
-    "file_name": "dotenv",
-    "path": "dev.env",
-    "extension": "Env"
+    "project_id": "67967a39e230e524c85cec3f",
+    "name": "secrets",
+    "path": "workspace/secrets.json",
+    "note": "This file is for development.",
+    "extension": "Json"
 }
 
 ### Get all secrets
@@ -90,7 +91,7 @@ POST {{api_url}}/secrets
 content-type: application/json
 
 {
-    "project_id": "67854496a0b2b91268834689",
+    "project_id": "67967a39e230e524c85cec3f",
     "key": "USERNAME",
     "values": [
         {
