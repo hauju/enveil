@@ -12,7 +12,7 @@ use stripe::{Event, EventObject, EventType};
 use tracing::info;
 
 pub fn server_start(app_fn: fn() -> Element) -> Result<(), Box<dyn std::error::Error>> {
-    dotenvy::dotenv().ok();
+    dotenvy::dotenv().unwrap();
 
     tokio::runtime::Runtime::new()?.block_on(async move {
         info!("Connecting to the database ...");

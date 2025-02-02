@@ -8,7 +8,7 @@ fn main() {
 
     #[cfg(feature = "server")]
     {
-        dioxus::launch(App);
+        // dioxus::launch(App);
         dashboard::infrastructure::server_start(App)
             .map_err(|e| tracing::error! {"Failed to start server: {:?}", e})
             .expect("Failed to start server");

@@ -15,6 +15,8 @@ pub enum Route {
         Dashboard {},
         #[route("/projects/new")]
         NewProjectPage {},
+        #[route("/subscription")]
+        SubscriptionPage {},
     #[end_layout]
     #[layout(ProjectShell)]
         #[route("/projects/:project_id")]

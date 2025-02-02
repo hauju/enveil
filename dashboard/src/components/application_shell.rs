@@ -133,7 +133,7 @@ pub fn ApplicationShell() -> Element {
             }
             li {
                 Link {
-                    to: Route::Home {},
+                    to: Route::SubscriptionPage {},
                     class: "flex items-center p-2 text-base font-medium rounded-lg btn-ghost group",
                     Icon { width: 22, height: 22, icon: BsCashCoin }
                     span { class: "ml-3", "Subscription" }
