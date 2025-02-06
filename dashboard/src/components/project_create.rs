@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 use pilax_core::domain::NewProject;
 
-use crate::app::Route;
+use crate::router::Route;
 
 #[component]
 pub fn CreateProject() -> Element {

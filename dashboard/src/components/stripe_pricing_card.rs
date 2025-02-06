@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Props, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StripeProductCardProps {
+    pub price_id: String,
     pub name: String,
     pub description: String,
-    pub price_id: String,
     pub price: f64,
     pub features: Vec<String>,
 }

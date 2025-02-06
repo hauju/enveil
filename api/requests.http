@@ -61,7 +61,6 @@ content-type: application/json
 ### Delete a project
 DELETE {{api_url}}/projects/66881e71bd293f03bff83586
 
-
 ### Get all files
 GET {{api_url}}/files?project_id=67967a39e230e524c85cec3f
 
@@ -80,8 +79,14 @@ content-type: application/json
     "extension": "Json"
 }
 
-### Get all secrets
+### Get all secrets for project
 GET {{api_url}}/secrets?project_id=67854496a0b2b91268834689
+
+### Get all secrets for file
+GET {{api_url}}/secrets/by_file?file_id=67a3e3a5075f4363b8097b24
+
+### Add secret to file
+POST {{api_url}}/secret/679811b6529ae54e4e51b747/to_file?file_id=67a3e3a5075f4363b8097b24
 
 ### Get secret
 GET {{api_url}}/secrets/679811b6529ae54e4e51b747
@@ -114,7 +119,7 @@ content-type: application/json
     "note": "Some description"
 }
 
-### Update secret
+### Update secret value
 PATCH {{api_url}}/secrets/679811b6529ae54e4e51b747/value
 content-type: application/json
 

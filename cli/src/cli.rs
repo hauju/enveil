@@ -1,6 +1,9 @@
-use crate::{create_json_file, create_toml_file, load_app_config, AppConfig, BackendClient};
+use crate::{
+    create_json_file, create_toml_file, get_git_repo_hash, load_app_config, AppConfig,
+    BackendClient,
+};
 use clap::{Args, Parser, Subcommand};
-use pilax_core::{files::FileExtension, Result};
+use pilax_core::{domain::FileExtension, Result};
 
 use crate::{create_env_file, Item};
 
@@ -13,7 +16,9 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Commands {
-    /// Initialize a new project
+    /// Create a new project
+    Create(CreateArgs),
+    /// Initialize an existing project
     Init(InitArgs),
     /// List synced files
     List,
@@ -38,9 +43,20 @@ pub enum Commands {
 
 #[derive(Debug, Args)]
 #[command(args_conflicts_with_subcommands = true)]
-pub struct InitArgs {
+pub struct CreateArgs {
     #[arg(short, long)]
     pub project_name: String,
+    #[arg(short, long, default_value = "http://localhost:3000")]
+    pub server_url: String,
+    // #[arg(short, long)]
+    // pub description: Option<String>,
+}
+
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct InitArgs {
+    #[arg(short, long)]
+    pub project_id: String,
     #[arg(short, long, default_value = "http://localhost:3000")]
     pub server_url: String,
     // #[arg(short, long)]
@@ -62,13 +78,16 @@ pub struct InitArgs {
 
 pub async fn list_config_files() -> Result<()> {
     // TODO: Add option to specify the config file
-    let app_config = load_app_config()?;
+    let Some(app_config) = load_app_config()? else {
+        println!("No config file found. Run `pilax init` to create a new project");
+        return Ok(());
+    };
     let server_url = app_config.server_url;
-    let project_name = app_config.project_name;
+    let project_id = app_config.project_id;
 
     let backend_client = BackendClient::new(server_url.into());
 
-    let files = backend_client.get_files(project_name.as_str()).await?;
+    let files = backend_client.get_files(project_id.as_str()).await?;
     if files.is_empty() {
         println!("No synced files found");
         return Ok(());
@@ -82,13 +101,16 @@ pub async fn list_config_files() -> Result<()> {
 }
 
 pub async fn push_files() -> Result<()> {
-    let app_config = load_app_config()?;
+    let Some(app_config) = load_app_config()? else {
+        println!("No config file found. Run `pilax init` to create a new project");
+        return Ok(());
+    };
     let server_url = app_config.server_url;
-    let project_name = app_config.project_name;
+    let project_id = app_config.project_id;
 
     let backend_client = BackendClient::new(server_url.into());
 
-    let files = backend_client.get_files(project_name.as_str()).await?;
+    let files = backend_client.get_files(project_id.as_str()).await?;
     if files.is_empty() {
         println!("No synced files found");
         return Ok(());
@@ -121,13 +143,16 @@ pub async fn push_files() -> Result<()> {
 }
 
 pub async fn pull_config_files() -> Result<()> {
-    let app_config = load_app_config()?;
+    let Some(app_config) = load_app_config()? else {
+        println!("No config file found. Run `pilax init` to create a new project");
+        return Ok(());
+    };
     let server_url = app_config.server_url;
-    let project_name = app_config.project_name;
+    let project_id = app_config.project_id;
 
     let backend_client = BackendClient::new(server_url.into());
 
-    let files = backend_client.get_files(project_name.as_str()).await?;
+    let files = backend_client.get_files(project_id.as_str()).await?;
     if files.is_empty() {
         println!("No synced files found");
         return Ok(());
@@ -139,7 +164,7 @@ pub async fn pull_config_files() -> Result<()> {
 
         // Get all items in the file
         let items = backend_client
-            .get_items(project_name.as_str(), file.name.as_str())
+            .get_items(project_id.as_str(), file.name.as_str())
             .await?;
         println!("Items: {:?}", items);
         let file_extension = FileExtension::try_from_path(file.path.as_str())?;
@@ -179,20 +204,43 @@ pub async fn add_config(config: Option<String>) -> Result<()> {
     Ok(())
 }
 
-pub async fn create_or_init_project(args: &InitArgs) -> Result<()> {
-    println!("Creating project...");
+pub async fn create_new_project(args: &CreateArgs) -> Result<()> {
+    let Some(_app_config) = load_app_config()? else {
+        println!("Project already initialized.");
+        return Ok(());
+    };
 
+    println!("Creating project...");
     let server_url = &args.server_url;
     let backend_client = BackendClient::new(server_url.into());
-
     let project_name = &args.project_name;
 
-    backend_client.add_project(project_name).await?;
-    println!("Project name: {:?}", project_name);
-    // TODO: Check for duplicate project name
+    let project_id = backend_client.add_project(project_name).await?;
+    println!("Project id: {:?}", project_id);
 
     // Save the app config
-    let app_config = AppConfig::new(project_name.into(), server_url.into());
+    let app_config = AppConfig::new(project_id.into(), server_url.into());
+    app_config.save()?;
+
+    Ok(())
+}
+
+pub async fn init_project(args: &InitArgs) -> Result<()> {
+    if let Some(_app_config) = load_app_config()? {
+        println!("Project already initialized.");
+        return Ok(());
+    };
+
+    println!("Initializing project...");
+    let server_url = &args.server_url;
+    let backend_client = BackendClient::new(server_url.into());
+    let project_id = &args.project_id;
+
+    let project = backend_client.get_project(project_id).await?;
+    let project_id = project.id;
+
+    // Save the app config
+    let app_config = AppConfig::new(project_id.into(), server_url.into());
     app_config.save()?;
 
     Ok(())

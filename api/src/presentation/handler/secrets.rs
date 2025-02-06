@@ -6,15 +6,12 @@ use axum::{
 };
 
 use crate::{domain::entities::SecretValueEntity, presentation::Result};
-use pilax_core::domain::{NewSecret, Secret, UpdatedSecret, UpdatedSecretValue};
-use serde::Deserialize;
+use pilax_core::{
+    domain::{NewSecret, Secret, UpdatedSecret, UpdatedSecretValue},
+    queries::{FileIdQuery, ProjectIdQuery},
+};
 
 use crate::domain::{entities::SecretEntity, AppState};
-
-#[derive(Debug, Deserialize)]
-pub struct SecretQuery {
-    pub project_id: String,
-}
 
 pub async fn create_secret(
     State(state): State<AppState>,
@@ -33,7 +30,7 @@ pub async fn create_secret(
 
 pub async fn list_secrets_for_project(
     State(state): State<AppState>,
-    Query(query): Query<SecretQuery>,
+    Query(query): Query<ProjectIdQuery>,
 ) -> Result<impl IntoResponse> {
     println!("Listing secrets for project: {}", query.project_id);
     let db = &state.db;
@@ -45,6 +42,43 @@ pub async fn list_secrets_for_project(
         .collect::<Vec<Secret>>();
 
     Ok((StatusCode::OK, Json(secrets)))
+}
+
+pub async fn list_secrets_for_file(
+    State(state): State<AppState>,
+    Query(query): Query<FileIdQuery>,
+) -> Result<impl IntoResponse> {
+    println!("Listing secrets for file: {}", query.file_id);
+    let db = &state.db;
+
+    let file = db.get_file(&query.file_id).await?;
+    let secret_ids = file.secret_ids;
+
+    // Get secrets for each secret id
+    let mut secrets = vec![];
+    for secret_id in secret_ids {
+        let entity = db.get_secret(&secret_id.to_string()).await?;
+        let secret = Secret::try_from(entity).unwrap();
+        secrets.push(secret);
+    }
+
+    Ok((StatusCode::OK, Json(secrets)))
+}
+
+// Add secret to file
+pub async fn add_secret_to_file(
+    State(state): State<AppState>,
+    Path(secret_id): Path<String>,
+    Query(query): Query<FileIdQuery>,
+) -> Result<impl IntoResponse> {
+    println!("Adding secret to file: {}", query.file_id);
+    let db = &state.db;
+
+    let mut file = db.get_file(&query.file_id).await?;
+    file.secret_ids.push(secret_id.clone());
+    db.update_file(&file).await?;
+
+    Ok(StatusCode::ACCEPTED)
 }
 
 pub async fn get_secret(

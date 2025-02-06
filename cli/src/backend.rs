@@ -1,8 +1,6 @@
-use pilax_api::domain::File;
-
 use pilax_core::{
-    domain::{NewProject, Project},
-    queries::{FileQuery, ProjectQuery},
+    domain::{File, NewProject, Project},
+    queries::{FileQuery, ProjectIdQuery},
     Result,
 };
 
@@ -21,7 +19,7 @@ impl BackendClient {
         }
     }
 
-    pub async fn add_project(&self, project_name: &str) -> Result<()> {
+    pub async fn add_project(&self, project_name: &str) -> Result<String> {
         let url = format!("{}/projects", self.base_url);
         println!("url: {}", url);
 
@@ -32,16 +30,9 @@ impl BackendClient {
 
         let response = self.client.post(&url).json(&body).send().await?;
 
-        match response.status() {
-            reqwest::StatusCode::CREATED => {
-                println!("Project created successfully");
-            }
-            _ => {
-                println!("Failed to create project");
-            }
-        }
+        let project_id = response.text().await?;
 
-        Ok(())
+        Ok(project_id)
     }
 
     pub async fn get_projects(&self) -> Result<Vec<Project>> {
@@ -53,10 +44,20 @@ impl BackendClient {
         Ok(projects)
     }
 
-    pub async fn get_files(&self, project_name: &str) -> Result<Vec<File>> {
+    pub async fn get_project(&self, project_id: &str) -> Result<Project> {
+        let base_url = &self.base_url;
+        let url = format!("{base_url}/projects/{project_id}");
+        let response = self.client.get(&url).send().await?;
+
+        let project = response.json::<Project>().await?;
+
+        Ok(project)
+    }
+
+    pub async fn get_files(&self, project_id: &str) -> Result<Vec<File>> {
         let url = format!("{}/files", self.base_url);
-        let query = ProjectQuery {
-            project_name: project_name.to_string(),
+        let query = ProjectIdQuery {
+            project_id: project_id.to_string(),
         };
         let response = self.client.get(&url).query(&query).send().await?;
 

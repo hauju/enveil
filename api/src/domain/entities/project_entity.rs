@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 pub struct ProjectEntity {
     #[serde(rename = "_id")]
     pub id: ObjectId,
+    /// The hash of git remote URL
+    pub hash: Option<String>,
     pub name: String,
     pub description: String,
     pub environment_ids: Vec<ObjectId>,
@@ -16,6 +18,7 @@ impl Default for ProjectEntity {
     fn default() -> Self {
         ProjectEntity {
             id: ObjectId::new(),
+            hash: None,
             name: "".to_string(),
             description: "".to_string(),
             environment_ids: vec![],

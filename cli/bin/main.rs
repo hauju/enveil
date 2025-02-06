@@ -5,11 +5,11 @@ use pilax_core::Result;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-
     let cli = Cli::parse();
 
     match &cli.command {
-        Commands::Init(args) => cli::create_or_init_project(args).await?,
+        Commands::Create(args) => cli::create_new_project(args).await?,
+        Commands::Init(args) => cli::init_project(args).await?,
         Commands::List => cli::list_config_files().await?,
         Commands::Pull => cli::pull_config_files().await?,
         // Commands::Config(config) => match config.command.as_ref() {
@@ -23,14 +23,12 @@ async fn main() -> Result<()> {
         // },
         Commands::Push => cli::push_files().await?,
         Commands::Add { file, key, value } => {
-            cli::add_item(
-                Item {
-                    key: key.clone(),
-                    value: value.clone(),
-                    // environment: vec!["dev".into()],
-                    // description: "".into(),
-                },
-            )
+            cli::add_item(Item {
+                key: key.clone(),
+                value: value.clone(),
+                // environment: vec!["dev".into()],
+                // description: "".into(),
+            })
             .await?
         }
     }

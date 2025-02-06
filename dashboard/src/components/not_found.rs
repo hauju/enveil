@@ -1,6 +1,6 @@
 use dioxus::prelude::*;
 
-use crate::app::Route;
+use crate::router::Route;
 
 #[component]
 pub fn NotFound(route: Vec<String>) -> Element {

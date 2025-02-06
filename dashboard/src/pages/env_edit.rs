@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 use pilax_core::domain::{Environment, UpdatedEnvironment};
 
-use crate::app::Route;
+use crate::router::Route;
 
 #[component]
 pub fn EditEnvironmentPage(project_id: String, environment_id: String) -> Element {

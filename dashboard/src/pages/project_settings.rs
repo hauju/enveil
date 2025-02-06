@@ -5,7 +5,7 @@ use dioxus_free_icons::{
 };
 use pilax_core::domain::{Environment, Project, UpdatedProject};
 
-use crate::app::Route;
+use crate::router::Route;
 
 #[component]
 pub fn DangerZone(project_id: Signal<String>) -> Element {

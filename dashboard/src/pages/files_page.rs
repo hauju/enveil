@@ -2,7 +2,7 @@ use dioxus::prelude::*;
 use dioxus_free_icons::{icons::bs_icons::BsFileEarmarkText, Icon};
 use pilax_core::domain::{File, FileExtension};
 
-use crate::app::Route;
+use crate::router::Route;
 
 #[component]
 pub fn FilesPage(project_id: String) -> Element {
@@ -24,7 +24,11 @@ pub fn FilesPage(project_id: String) -> Element {
             }
             ul { class: "list bg-base-100 rounded-box shadow-md",
                 for file in files_signal() {
-                    Link { to: Route::Home {},
+                    Link {
+                        to: Route::FilesDetailsPage {
+                            project_id: project_id(),
+                            file_id: file.id.clone(),
+                        },
                         li { class: "list-row hover:bg-gray-800",
                             div { class: "flex items-center",
                                 Icon { class: "size-7", icon: BsFileEarmarkText }

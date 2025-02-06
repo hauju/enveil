@@ -10,7 +10,13 @@ impl Database {
     /// Insert a new project
     pub async fn insert_project(&self, project: ProjectEntity) -> Result<String> {
         let result = self.projects.insert_one(project).await?;
-        Ok(result.inserted_id.to_string())
+
+        let project_id = result
+            .inserted_id
+            .as_object_id()
+            .unwrap_or_default()
+            .to_string();
+        Ok(project_id)
     }
 
     /// Get all projects

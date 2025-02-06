@@ -77,6 +77,8 @@ async fn main() -> Result<()> {
             "/secrets",
             post(create_secret).get(list_secrets_for_project),
         )
+        .route("/secrets/by_file", get(list_secrets_for_file))
+        .route("/secret/{id}/to_file", post(add_secret_to_file))
         .route("/secrets/{id}", get(get_secret).patch(update_secret))
         .route("/secrets/{id}/value", patch(update_secret_value))
         // .route("/secrets/:id", get(get_secret).put(update_secret))

@@ -5,7 +5,7 @@ use dioxus_free_icons::{
 };
 use pilax_core::domain::Project;
 
-use crate::app::Route;
+use crate::router::Route;
 
 #[component]
 pub fn ProjectList() -> Element {

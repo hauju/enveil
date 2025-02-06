@@ -1,113 +1,50 @@
-
-use futures::TryStreamExt;
-use mongodb::{bson::{self, doc}, Collection};
-use serde::{Deserialize, Serialize};
 use pilax_core::Result;
+use sha2::{Digest, Sha256};
 
+pub async fn get_git_repo_hash() -> Result<Option<String>> {
+    // Discover the repository starting from the current directory.
+    let repo = git2::Repository::discover(".")
+        .map_err(|e| format!("Could not find a git repository: {}", e))?;
 
-#[derive(Serialize, Deserialize, Debug)]
-pub struct FileConfig {
-    pub alias: String,
-    pub path: String,
-    pub extension: FileExtension,
-    pub items: Vec<Item>,
-    pub description: String,
-}
+    // Attempt to get the remote URL from the "origin" remote.
+    let remote_url = repo
+        .find_remote("origin")
+        .ok()
+        .and_then(|r| r.url().map(|s| s.to_owned()));
 
-
-
-pub async fn add_config(collection: &Collection<FileConfig>, config: FileConfig) -> Result<()> {
-    collection.insert_one(config).await?;
-    Ok(())
-}
-
-
-pub async fn add_item(collection: &Collection<FileConfig>, alias: &str, item: Item) -> Result<()> {
-    // Add the item to the file config
-    let filter = doc! { "alias": alias };
-    let update = doc! { "$push": { "items": bson::to_document(&item)? } };
-    collection
-        .update_one(filter, update)
-        .await?;
-    
-    Ok(())
-}
-
-// pub async fn list_items(collection: &Collection<FileConfig>, alias: &str) -> Result<Vec<Item>> {
-//     let filter = doc! { "alias": alias };
-//     let config = collection
-//         .find_one(filter)
-//         .await?;
-
-//     let Some(config) = config else {
-//         return Err(Error::new(kind));
-//     };
-    
-
-//     Ok(config.items);
-// }
-
-pub async fn get_item(collection: &Collection<FileConfig>, key: &str) -> Result<Option<FileConfig>> {
-    let filter = doc! { "items": { "key": key } };
-    collection.find_one(filter).await.map_err(Into::into)
-}
-
-pub async fn remove_item(collection: &Collection<FileConfig>, key: &str) -> Result<()> {
-    let filter = doc! { "items": { "key": key } };
-    collection.delete_one(filter).await?;
-    Ok(())
-}
-
-// pub async fn update_item(collection: &Collection<FileConfig>, key: &str, new_item: Item) -> Result<()> {
-//     let filter = doc! { "key": key };
-//     let update = doc! { "$set": bson::to_document(&new_item)? };
-//     collection.update_one(filter, update).await?;
-//     Ok(())
-// }
-
-pub async fn get_config_files(collection: &Collection<FileConfig>) -> Result<Vec<FileConfig>> {
-    let filter = doc! {};
-    let mut cursor = collection.find(filter).await?;
-    let mut files = Vec::new();
-    while let Some(file) = cursor.try_next().await? {
-        files.push(file);
+    if let Some(url) = remote_url {
+        if let Some(canonical) = canonicalize_remote_url(&url) {
+            println!("Canonical URL: {}", canonical);
+            let mut hasher = Sha256::new();
+            hasher.update(url.as_bytes());
+            let hash = format!("{:x}", hasher.finalize());
+            println!("Hash: {}", hash);
+            return Ok(Some(hash));
+        }
     }
-    Ok(files)
+    Ok(None)
 }
 
-// pub async fn get_files(collection: &Collection<FileConfig>) -> Result<Vec<FileConfig>> {
-//     let field_name = "path";
-//     let filter = doc! { };
-//     let distinct_values = collection.distinct(field_name, filter).await?;
-
-//     let mut files = Vec::new();
-//     for value in distinct_values {
-//         if let bson::Bson::String(file) = value {
-//             files.push(file);
-//         }
-//     }
-//     Ok(files)
-// }
-
-// pub async fn get_items_by_path(collection: &Collection<FileConfig>, path: &str) -> Result<Vec<FileConfig>> {
-//     let filter = doc! { "file": {
-//         "path": path
-
-//     } };
-//     let mut cursor = collection.find(filter).await?;
-//     let mut items = Vec::new();
-//     while let Some(item) = cursor.try_next().await? {
-//         items.push(item);
-//     }
-//     Ok(items)
-// }
-
-pub async fn get_items_by_name(collection: &Collection<FileConfig>, name: &str) -> Result<Vec<FileConfig>> {
-    let filter = doc! { "name": name };
-    let mut cursor = collection.find(filter).await?;
-    let mut items = Vec::new();
-    while let Some(item) = cursor.try_next().await? {
-        items.push(item);
+fn canonicalize_remote_url(url: &str) -> Option<String> {
+    if let Ok(parsed) = url::Url::parse(url) {
+        // For HTTPS URLs, use host and path.
+        let host = parsed.host_str()?;
+        let path = parsed.path();
+        return Some(format!("{}/{}", host, path.trim_start_matches('/')));
+    } else {
+        // For SSH URLs, e.g., "git@github.com:user/repo.git"
+        // Split the URL by '@' and ':' to extract host and path.
+        if url.contains('@') && url.contains(':') {
+            let parts: Vec<&str> = url.split('@').collect();
+            if parts.len() == 2 {
+                let host_and_path: Vec<&str> = parts[1].splitn(2, ':').collect();
+                if host_and_path.len() == 2 {
+                    let host = host_and_path[0];
+                    let path = host_and_path[1];
+                    return Some(format!("{}/{}", host, path));
+                }
+            }
+        }
     }
-    Ok(items)
+    None
 }

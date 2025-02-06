@@ -12,7 +12,7 @@ pub struct FileEntity {
     pub path: String,
     pub note: String,
     pub extension: FileExtension,
-    pub secrets: Vec<ObjectId>,
+    pub secret_ids: Vec<String>,
 }
 
 impl TryFrom<NewFile> for FileEntity {
@@ -26,7 +26,7 @@ impl TryFrom<NewFile> for FileEntity {
             path: new_file.path.unwrap_or_else(|| new_file.name),
             note: new_file.note.unwrap_or_else(|| "".to_string()),
             extension: new_file.extension.unwrap_or_else(|| FileExtension::Env),
-            secrets: vec![],
+            secret_ids: vec![],
         })
     }
 }

@@ -36,4 +36,12 @@ impl Database {
         };
         Ok(entity)
     }
+
+    /// Update a file
+    pub async fn update_file(&self, updated_entity: &FileEntity) -> Result<()> {
+        let filter = doc! { "_id" : updated_entity.id };
+        let update = doc! { "$set": mongodb::bson::to_bson(&updated_entity).unwrap() };
+        self.files.update_one(filter, update).await?;
+        Ok(())
+    }
 }

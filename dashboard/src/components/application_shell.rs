@@ -1,4 +1,5 @@
-use crate::app::{ActiveProject, Route};
+use crate::app::ActiveProject;
+use crate::router::Route;
 use dioxus::prelude::*;
 use dioxus_free_icons::{icons::bs_icons::*, Icon};
 
@@ -181,6 +182,7 @@ pub fn ProjectShell() -> Element {
             Route::EditEnvironmentPage { project_id, .. } => project_id,
             Route::SecretsPage { project_id } => project_id,
             Route::FilesPage { project_id } => project_id,
+            Route::FilesDetailsPage { project_id, .. } => project_id,
             _ => {
                 tracing::error!("No project ID found.");
                 String::new()

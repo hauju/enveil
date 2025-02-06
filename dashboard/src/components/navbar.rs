@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 use dioxus_free_icons::{icons::bs_icons::BsAppIndicator, Icon};
 
-use crate::app::Route;
+use crate::router::Route;
 
 #[component]
 pub fn Navbar() -> Element {

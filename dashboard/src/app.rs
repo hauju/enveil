@@ -1,40 +1,7 @@
 use crate::components::*;
-use crate::pages::*;
 use dioxus::prelude::*;
 
-#[derive(Debug, Clone, Routable, PartialEq)]
-#[rustfmt::skip]
-#[allow(clippy::empty_line_after_outer_attr)]
-pub enum Route {
-    #[layout(Navbar)]
-        #[route("/")]
-        Home {},
-    #[end_layout]
-    #[layout(ApplicationShell)]
-        #[route("/dashboard")]
-        Dashboard {},
-        #[route("/projects/new")]
-        NewProjectPage {},
-        #[route("/subscription")]
-        SubscriptionPage {},
-    #[end_layout]
-    #[layout(ProjectShell)]
-        #[route("/projects/:project_id")]
-        ProjectPage { project_id: String },
-        #[route("/projects/:project_id/settings")]
-        ProjectSettingsPage { project_id: String },
-        #[route("/projects/:project_id/envs/new")]
-        CreateEnvironmentPage { project_id: String },
-        #[route("/projects/:project_id/envs/:environment_id")]
-        EditEnvironmentPage { project_id: String, environment_id: String },
-        #[route("/projects/:project_id/secrets")]
-        SecretsPage { project_id: String },
-        #[route("/projects/:project_id/files")]
-        FilesPage { project_id: String },
-    #[end_layout]
-    #[route("/:..route")]
-    PageNotFound { route: Vec<String> },
-}
+use crate::router::Route;
 
 const FAVICON: Asset = asset!("/assets/favicon.ico");
 const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
@@ -56,7 +23,7 @@ pub fn App() -> Element {
 
 /// Home page
 #[component]
-fn Home() -> Element {
+pub fn Home() -> Element {
     rsx! {
         Hero {}
         section { class: "bg-base-100", id: "pricing",
@@ -113,7 +80,7 @@ fn Home() -> Element {
 
 /// Dashboard page
 #[component]
-fn Dashboard() -> Element {
+pub fn Dashboard() -> Element {
     rsx! {
         div { class: "mb-4 p-4",
             h2 { class: "text-2xl font-bold mb-4", "Projects" }
@@ -123,14 +90,14 @@ fn Dashboard() -> Element {
 }
 
 #[component]
-fn NewProjectPage() -> Element {
+pub fn NewProjectPage() -> Element {
     rsx! {
         CreateProject {}
     }
 }
 
 #[component]
-fn PageNotFound(route: Vec<String>) -> Element {
+pub fn PageNotFound(route: Vec<String>) -> Element {
     tracing::warn!("attemped to navigate to: {route:?}");
     rsx! {
         NotFound { route }
@@ -139,7 +106,7 @@ fn PageNotFound(route: Vec<String>) -> Element {
 
 /// Echo component that demonstrates fullstack server functions.
 #[component]
-fn Echo() -> Element {
+pub fn Echo() -> Element {
     let mut response = use_signal(|| String::new());
 
     rsx! {
