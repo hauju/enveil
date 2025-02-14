@@ -8,7 +8,7 @@ edition = "2021"
 
 [dependencies]
 dioxus = { version = "0.6.2", features = ["router", "fullstack"] }
-dioxus-cli-config = "=0.6.2"
+dioxus-cli-config = "0.6.2"
 dioxus-free-icons = { version = "0.9", features = ["bootstrap", "feather"] }
 tracing = "0.1.25"
 serde = { version = "1.0", features = ["derive"] }

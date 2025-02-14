@@ -7,6 +7,7 @@ use dioxus::prelude::*;
 #[rustfmt::skip]
 #[allow(clippy::empty_line_after_outer_attr)]
 pub enum Route {
+  
     #[layout(Navbar)]
         #[route("/")]
         Home {},

@@ -15,10 +15,10 @@ pub fn EditEnvironmentPage(project_id: String, environment_id: String) -> Elemen
         slug: String::new(),
     });
 
-    let fetch_env = use_resource(move || get_environment(env_id()));
-    use_effect(move || {
-        let fetch = &fetch_env();
-        if let Some(Ok(env)) = fetch {
+    let _fetch_environment = use_resource(move || async move {
+        let result = get_environment(env_id()).await;
+        tracing::info!("Fetching environments...");
+        if let Ok(env) = result {
             env_signal.set(Some(env.clone()));
             updated_environment.write().name = env.name.clone();
             updated_environment.write().slug = env.slug.clone();

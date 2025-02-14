@@ -36,19 +36,20 @@ fn MaskedField(props: MaskedFieldProps) -> Element {
 pub fn SecretsPage(project_id: String) -> Element {
     let project_id = use_signal(|| project_id);
     let mut environments_signal = use_signal(Vec::new);
-    let fetch_environments = use_resource(move || get_environments(project_id()));
-    use_effect(move || {
+    let mut secrets_signal = use_signal(Vec::new);
+
+    let _fetch_environments = use_resource(move || async move {
+        let result = get_environments(project_id()).await;
         tracing::info!("Fetching environments...");
-        if let Some(Ok(environmenets)) = fetch_environments() {
+        if let Ok(environmenets) = result {
             environments_signal.set(environmenets.clone());
         }
     });
 
-    let mut secrets_signal = use_signal(Vec::new);
-    let fetch_secrets = use_resource(move || get_secrets(project_id()));
-    use_effect(move || {
+    let _fetch_secrets = use_resource(move || async move {
+        let result = get_secrets(project_id()).await;
         tracing::info!("Fetching secrets...");
-        if let Some(Ok(secrets)) = fetch_secrets() {
+        if let Ok(secrets) = result {
             secrets_signal.set(secrets.clone());
         }
     });

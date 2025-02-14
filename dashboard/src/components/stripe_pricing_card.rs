@@ -19,10 +19,11 @@ fn StripeProductCard(props: StripeProductCardProps) -> Element {
     let mut subscription_id = use_signal(String::new);
     let mut is_active_signal = use_signal(|| false);
 
-    let mut subscription = use_resource(move || get_stripe_product());
-    use_effect(move || {
-        let (is_active, id) = match subscription() {
-            Some(Ok((is_active, subscription_id))) => (is_active, subscription_id),
+    let mut subscription = use_resource(move || async move {
+        let result = get_stripe_product().await;
+        tracing::info!("Fetching stripe product...");
+        let (is_active, id) = match result {
+            Ok((is_active, subscription_id)) => (is_active, subscription_id),
             _ => (false, "".to_string()),
         };
         subscription_id.set(id);
@@ -51,21 +52,22 @@ fn StripeProductCard(props: StripeProductCardProps) -> Element {
         }
     };
 
-    let subscribe_button = match subscription() {
-        Some(Ok((true, _))) => rsx! {
+    let subscribe_button = if is_active_signal() {
+        rsx! {
             button {
                 class: "btn btn-block btn-danger",
                 onclick: onclick_unsubscribe,
                 "Unsubscribe"
             }
-        },
-        _ => rsx! {
+        }
+    } else {
+        rsx! {
             button {
                 class: "btn btn-block btn-primary",
                 onclick: onclick_subscribe,
                 "Subscribe"
             }
-        },
+        }
     };
 
     rsx! {

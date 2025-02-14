@@ -60,10 +60,11 @@ pub fn DangerZone(project_id: Signal<String>) -> Element {
 #[component]
 pub fn EnvironmentSettings(project_id: Signal<String>) -> Element {
     let mut environments_signal = use_signal(Vec::new);
-    let mut fetch_environments = use_resource(move || get_environments(project_id()));
-    use_effect(move || {
+
+    let mut fetch_environments = use_resource(move || async move {
+        let result = get_environments(project_id()).await;
         tracing::info!("Fetching environments...");
-        if let Some(Ok(environmenets)) = fetch_environments() {
+        if let Ok(environmenets) = result {
             environments_signal.set(environmenets.clone());
         }
     });
@@ -141,11 +142,11 @@ pub fn ProjectSettingsPage(project_id: String) -> Element {
         description: None,
     });
 
-    let fetch_project = use_resource(move || get_project(project_id()));
-    use_effect(move || {
-        let fetch = &fetch_project();
-        if let Some(Ok(project)) = fetch {
-            project_signal.set(Some(project.clone()));
+    let _fetch_project = use_resource(move || async move {
+        let result = get_project(project_id()).await;
+        tracing::info!("Fetching environments...");
+        if let Ok(project) = result {
+            project_signal.set(Some(project));
         }
     });
 
@@ -176,10 +177,10 @@ pub fn ProjectSettingsPage(project_id: String) -> Element {
                     }
                     fieldset { class: "fieldset",
                         legend { class: "fieldset-legend", "Description" }
-                        input {
+                        textarea {
                             placeholder: "Project Description",
-                            r#type: "text",
-                            class: "input",
+                            // r#type: "text",
+                            class: "textarea",
                             value: "{project.description}",
                             oninput: move |evt| {
                                 updated_project.write().description = Some(evt.value());

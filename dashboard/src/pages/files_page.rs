@@ -9,11 +9,12 @@ pub fn FilesPage(project_id: String) -> Element {
     let project_id = use_signal(|| project_id);
 
     let mut files_signal = use_signal(Vec::new);
-    let fetch_files = use_resource(move || get_files(project_id()));
-    use_effect(move || {
+
+    let _fetch_files = use_resource(move || async move {
+        let result = get_files(project_id()).await;
         tracing::info!("Fetching files...");
-        if let Some(Ok(files)) = fetch_files() {
-            files_signal.set(files.clone());
+        if let Ok(files) = result {
+            files_signal.set(files);
         }
     });
 

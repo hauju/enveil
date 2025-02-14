@@ -8,7 +8,7 @@ Your new bare-bones project includes minimal organization with a single `main.rs
 3. Run the following command in the root of the project to start the Tailwind CSS compiler:
 
 ```bash
-bunx tailwindcss -i input.css -o ./assets/main.css 
+bunx @tailwindcss/cli -i input.css -o ./assets/tailwind.css --watch
 ```
 
 ### Serving Your App
