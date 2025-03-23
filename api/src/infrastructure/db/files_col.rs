@@ -2,7 +2,7 @@ use futures::TryStreamExt;
 use mongodb::bson::doc;
 use mongodb::bson::oid::ObjectId;
 
-use crate::infrastructure::{Error, Result};
+use crate::infrastructure::Result;
 
 use super::{Database, FileEntity};
 
@@ -29,11 +29,9 @@ impl Database {
     }
 
     /// Get file by id
-    pub async fn get_file(&self, id: &str) -> Result<FileEntity> {
-        let id = ObjectId::parse_str(id).unwrap();
-        let Some(entity) = self.files.find_one(doc! { "_id": id }).await? else {
-            return Err(Error::EntityNotFound("File".into()));
-        };
+    pub async fn get_file(&self, id: &str) -> Result<Option<FileEntity>> {
+        let id = ObjectId::parse_str(id)?;
+        let entity = self.files.find_one(doc! { "_id": id }).await?;
         Ok(entity)
     }
 

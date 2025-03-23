@@ -1,17 +1,23 @@
+use pilax_core::domain::FileId;
+use pilax_core::domain::FileToCreate;
+
+use crate::application::Error;
 use crate::application::Result;
-use crate::domain::{FileEntity, NewFile};
-use crate::infrastructure::Database;
+use crate::domain::entities::FileEntity;
+use crate::domain::AppState;
 
 /// Insert new file and add it to project
-pub async fn add_file_to_project(
-    db: &Database,
-    project_name: &str,
-    new_file: &NewFile,
-) -> Result<String> {
-    let file = FileEntity::from(new_file.clone());
-    let file_id = db.insert_file(file).await?;
+pub async fn add_file_to_project(state: AppState, req: FileToCreate) -> Result<FileId> {
+    // Check if project exists
+    let Ok(_project) = state.db.get_project_by_id(&req.project_id).await else {
+        return Err(Error::EntityNotFound("Project".into()));
+    };
 
-    db.add_file_to_project(project_name, file_id).await?;
+    // Insert new file
+    let entity = FileEntity::try_from(req)?;
+    let file_id = &state.db.insert_file(entity).await?;
 
-    Ok(file_id.to_string())
+    Ok(FileId {
+        file_id: file_id.to_string(),
+    })
 }

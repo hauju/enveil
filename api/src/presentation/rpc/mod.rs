@@ -138,6 +138,88 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
             to_value(response)?
         }
         // -- Files RPC methods.
+        "create_file" => {
+            debug!("CREATE_FILE");
+            let req = from_value(params)?;
+            let response = application::add_file_to_project(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("create_file".into()))?;
+            to_value(response)?
+        }
+        "get_files" => {
+            debug!("GET_FILES");
+            let req = from_value(params)?;
+            let response = application::get_files(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("get_files".into()))?;
+            to_value(response)?
+        }
+        "get_file" => {
+            debug!("GET_FILE");
+            let req = from_value(params)?;
+            let response = application::get_file(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("get_file".into()))?;
+            to_value(response)?
+        }
+
+        // -- Secrets RPC methods.
+        "create_secret" => {
+            debug!("CREATE_SECRET");
+            let req = from_value(params)?;
+            let response = application::create_secret(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("create_secret".into()))?;
+            to_value(response)?
+        }
+        "add_secret_to_file" => {
+            debug!("ADD_SECRET_TO_FILE");
+            let req = from_value(params)?;
+            let response = application::add_secret_to_file(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("add_secret_to_project".into()))?;
+            to_value(response)?
+        }
+        "get_secrets_of_project" => {
+            debug!("GET_SECRETS");
+            let req = from_value(params)?;
+            let response = application::get_secrets_of_project(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("get_secrets_of_project".into()))?;
+            to_value(response)?
+        }
+        "get_secrets_of_file" => {
+            debug!("GET_SECRETS");
+            let req = from_value(params)?;
+            let response = application::get_secrets_of_file(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("get_secrets_of_file".into()))?;
+            to_value(response)?
+        }
+        "get_secret" => {
+            debug!("GET_SECRET");
+            let req = from_value(params)?;
+            let response = application::get_secret(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("get_secret".into()))?;
+            to_value(response)?
+        }
+        "update_secret" => {
+            debug!("UPDATE_SECRET");
+            let req = from_value(params)?;
+            let response = application::update_secret(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("update_secret".into()))?;
+            to_value(response)?
+        }
+        // "delete_secret" => {
+        //     debug!("DELETE_SECRET");
+        //     let req = from_value(params)?;
+        //     let response = application::delete_secret(state, req)
+        //         .await
+        //         .map_err(|_| Error::RpcFailJsonParams("delete_secret".into()))?;
+        //     to_value(response)?
+        // }
 
         // -- Fallback as Err.
         _ => return Err(Error::RpcMethodUnknown(rpc_method)),

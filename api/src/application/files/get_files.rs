@@ -1,9 +1,11 @@
-use crate::domain::File;
-use crate::infrastructure::Database;
-use pilax_core::Result;
+use crate::domain::AppState;
+use pilax_core::{
+    domain::{File, ProjectId},
+    Result,
+};
 
-pub async fn get_files(db: &Database, project_name: &str) -> Result<Vec<File>> {
-    let entities = db.get_files_by_project(project_name).await?;
+pub async fn get_files(state: AppState, req: ProjectId) -> Result<Vec<File>> {
+    let entities = state.db.get_files_for_project(&req.project_id).await?;
 
     let files = entities
         .into_iter()

@@ -2,6 +2,11 @@ use crate::Result;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileId {
+    pub file_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct File {
     pub id: String,
     pub name: String,
@@ -11,7 +16,7 @@ pub struct File {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NewFile {
+pub struct FileToCreate {
     pub project_id: String,
     pub name: String,
     /// File path, default: <workspace>/file_name

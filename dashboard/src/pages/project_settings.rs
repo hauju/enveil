@@ -1,10 +1,10 @@
-use crate::{backend::commands, models::UpdatedProjectModel};
+use crate::{backend, models::UpdatedProjectModel};
 use dioxus::prelude::*;
 use dioxus_free_icons::{
     icons::bs_icons::{BsPencil, BsPlus, BsTrash},
     Icon,
 };
-use pilax_core::domain::{Environment, Project, UpdatedProject};
+use pilax_core::domain::Project;
 
 use crate::router::Route;
 
@@ -13,7 +13,7 @@ pub fn DangerZone(project_id: Signal<String>) -> Element {
     let navigator = use_navigator();
     let onclick_delete_project = move |_| async move {
         tracing::info!("Deleting project...");
-        if let Ok(()) = delete_project(project_id()).await {
+        if let Ok(()) = backend::delete_project(project_id()).await {
             tracing::info!("Project deleted");
             tracing::debug!("Add toast notification, that project was deleted");
             navigator.replace(Route::Dashboard {});
@@ -63,7 +63,7 @@ pub fn EnvironmentSettings(project_id: Signal<String>) -> Element {
     let mut environments_signal = use_signal(Vec::new);
 
     let mut fetch_environments = use_resource(move || async move {
-        let result = get_environments(project_id()).await;
+        let result = backend::get_environments(project_id()).await;
         tracing::info!("Fetching environments...");
         if let Ok(environmenets) = result {
             environments_signal.set(environmenets.clone());
@@ -114,7 +114,7 @@ pub fn EnvironmentSettings(project_id: Signal<String>) -> Element {
                                             tracing::info!("Deleting env id {}", environment.id);
                                             let env_id = environment.id.clone();
                                             async move {
-                                                if let Ok(()) = delete_environment(project_id(), env_id).await {
+                                                if let Ok(()) = backend::delete_environment(project_id(), env_id).await {
                                                     tracing::info!("Environment deleted");
                                                     tracing::debug!("Add toast notification, that environment was deleted");
                                                     fetch_environments.restart();
@@ -144,7 +144,7 @@ pub fn ProjectSettingsPage(project_id: String) -> Element {
     });
 
     let _fetch_project = use_resource(move || async move {
-        let result = commands::get_project(project_id()).await;
+        let result = backend::get_project(project_id()).await;
         tracing::info!("Fetching environments...");
         if let Ok(project) = result {
             project_signal.set(Some(project));
@@ -152,7 +152,8 @@ pub fn ProjectSettingsPage(project_id: String) -> Element {
     });
 
     let event_update_project = move |_| async move {
-        if let Ok(()) = update_project(project_id(), updated_project.read().clone()).await {
+        if let Ok(()) = backend::update_project(project_id(), updated_project.read().clone()).await
+        {
             tracing::info!("Project updated");
             tracing::debug!("Add toast notification, that project was updated");
         }
@@ -204,64 +205,4 @@ pub fn ProjectSettingsPage(project_id: String) -> Element {
         EnvironmentSettings { project_id }
         DangerZone { project_id }
     }
-}
-
-#[server(UpdateProject)]
-async fn update_project(
-    project_id: String,
-    updated_project: UpdatedProjectModel,
-) -> Result<(), ServerFnError> {
-    tracing::info!("Updating project...");
-    let url = format!("http://localhost:3000/projects/{}", &project_id);
-    let updated_project = UpdatedProject {
-        project_id,
-        name: updated_project.name,
-        description: updated_project.description,
-    };
-    let client = reqwest::Client::new();
-    let _result = client.patch(url).json(&updated_project).send().await?;
-
-    Ok(())
-}
-
-#[server(DeleteProject)]
-async fn delete_project(project_id: String) -> Result<(), ServerFnError> {
-    tracing::info!("Deleting project...");
-    let url = format!("http://localhost:3000/projects/{}", project_id);
-    let client = reqwest::Client::new();
-    let _result = client.delete(url).send().await?;
-
-    Ok(())
-}
-
-#[server(GetEnvironments)]
-pub async fn get_environments(project_id: String) -> Result<Vec<Environment>, ServerFnError> {
-    tracing::info!("Fetching environments...");
-    let url = format!(
-        "http://localhost:3000/environments?project_id={}",
-        project_id
-    );
-    let result = reqwest::get(url)
-        .await
-        .unwrap()
-        .json::<Vec<Environment>>()
-        .await?;
-
-    Ok(result)
-}
-
-#[server(DeleteEnvironment)]
-async fn delete_environment(
-    project_id: String,
-    environment_id: String,
-) -> Result<(), ServerFnError> {
-    tracing::info!("Deleting environment...");
-    let url = format!(
-        "http://localhost:3000/environments/{}?project_id={}",
-        environment_id, project_id
-    );
-    let client = reqwest::Client::new();
-    let _result = client.delete(url).send().await?;
-
-    Ok(())
 }

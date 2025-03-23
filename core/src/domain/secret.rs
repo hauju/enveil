@@ -1,6 +1,17 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecretId {
+    pub secret_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecretAddToFile {
+    pub secret_id: String,
+    pub file_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecretValue {
     pub environment_id: String,
     pub value: String,
@@ -16,7 +27,7 @@ pub struct Secret {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub struct NewSecret {
+pub struct SecretToCreate {
     pub project_id: String,
     pub key: String,
     pub note: Option<String>,
@@ -24,7 +35,8 @@ pub struct NewSecret {
 }
 
 #[derive(Deserialize)]
-pub struct UpdatedSecret {
+pub struct SecretToUpdate {
+    pub secret_id: String,
     pub key: Option<String>,
     pub note: Option<String>,
 }

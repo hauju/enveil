@@ -11,15 +11,15 @@ use super::Error;
 /// Add a new environment
 pub async fn add_environment_for_project(
     state: AppState,
-    request: EnvironmentToCreateForProject,
+    req: EnvironmentToCreateForProject,
 ) -> Result<EnvironmentId> {
     // Check if project exists
-    let Ok(mut project) = state.db.get_project_by_id(&request.project_id).await else {
+    let Ok(mut project) = state.db.get_project_by_id(&req.project_id).await else {
         return Err(Error::EntityNotFound("Project".into()));
     };
 
     // Insert new environment
-    let environment_id = &state.db.insert_environment(request.new_environment).await?;
+    let environment_id = &state.db.insert_environment(req.new_environment).await?;
 
     // Add environment to project
     project.environment_ids.push(*environment_id);
@@ -30,7 +30,7 @@ pub async fn add_environment_for_project(
     })
 }
 
-// Get all environments for a project
+/// Get all environments for a project
 pub async fn get_environments(state: AppState, req: ProjectId) -> Result<Vec<Environment>> {
     let project_id = req.project_id;
     info!("Get environments for project '{project_id}'");

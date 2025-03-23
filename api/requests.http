@@ -80,70 +80,134 @@ content-type: application/json
     }
 }
 
-### END RPC ----------------------------
-
-### Create environment
-POST {{api_url}}/environments?project_id=67854496a0b2b91268834689
+### Create file
+POST {{api_url}}/rpc
 content-type: application/json
 
 {
-    "name": "staging",
-    "slug": "stage"
+    "id": "42",
+    "method": "create_file",
+    "params": {
+        "project_id": "67854496a0b2b91268834689",
+        "name": "secrets",
+        "path": "workspace/secrets.json",
+        "note": "This file is for development.",
+        "extension": "Json" 
+    }
 }
 
-### Get environment
-GET {{api_url}}/environments/67854496a0b2b91268834687
-
-### Update environment
-PATCH {{api_url}}/environments/67854496a0b2b91268834687
+### Get files
+POST {{api_url}}/rpc
 content-type: application/json
 
 {
-    "name": "Development",
-    "slug": "dev"
+    "id": "42",
+    "method": "get_files",
+    "params": {
+        "project_id": "67967a39e230e524c85cec3f"
+    }
 }
-
-### Delete environment
-DELETE {{api_url}}/environments/67854496a0b2b9126883468a?project_id=67854496a0b2b91268834689
-
-### Get environments for project
-GET {{api_url}}/environments?project_id=67854496a0b2b91268834689
-
-### Get all projects
-GET {{api_url}}/projects
-content-type: application/json
-
-### Delete a project
-DELETE {{api_url}}/projects/678e0e204aec4a74499281f9
-
-### Get a project by id
-GET {{api_url}}/projects/678e09814aec4a74499281f5
-
-### Update a project
-PATCH {{api_url}}/projects/678e09814aec4a74499281f5
-content-type: application/json
-
-{
-    "name": "pilax"
-}
-
-### Create a new project
-POST {{api_url}}/projects
-content-type: application/json
-
-{
-    "name": "pilea",
-    "description": "This project.."
-}
-
-### Delete a project
-DELETE {{api_url}}/projects/66881e71bd293f03bff83586
-
-### Get all files
-GET {{api_url}}/files?project_id=67967a39e230e524c85cec3f
 
 ### Get file
-GET {{api_url}}/files/679aaaacf64c11d8133a1c99
+POST {{api_url}}/rpc
+content-type: application/json
+
+{
+    "id": "42",
+    "method": "get_file",
+    "params": {
+        "file_id": "67a3e3a5075f4363b8097b24"
+    }
+}
+
+### Create secret
+POST {{api_url}}/rpc
+content-type: application/json
+
+{
+    "id": "42",
+    "method": "create_secret",
+    "params": {
+        "project_id": "67967a39e230e524c85cec3f",
+        "key": "USERNAME",
+        "values": [
+            {
+                "environment_id": "67967a39e230e524c85cec3d",
+                "value": "root"
+            },
+            {
+                "environment_id": "67967a39e230e524c85cec3e",
+                "value": "admin"
+            }
+        ]
+    }
+}
+
+### Add secret to file
+POST {{api_url}}/rpc
+content-type: application/json
+
+{
+    "id": "42",
+    "method": "add_secret_to_file",
+    "params": {
+        "secret_id": "",
+        "file_id": ""
+    }
+}
+
+### Get secret
+POST {{api_url}}/rpc
+content-type: application/json
+
+{
+    "id": "42",
+    "method": "get_secret",
+    "params": {
+        "secret_id":
+    }
+}
+
+### Get secrets of project
+POST {{api_url}}/rpc
+content-type: application/json
+
+{
+    "id": "42",
+    "method": "get_secrets",
+    "params": {
+        "project_id": "67967a39e230e524c85cec3f"
+    }
+}
+
+### Get secrets of file
+POST {{api_url}}/rpc
+content-type: application/json
+
+{
+    "id": "42",
+    "method": "get_secrets_of_file",
+    "params": {
+        "file_id": "67a3e3a5075f4363b8097b24"
+    }
+}
+
+### Get secret for project
+POST {{api_url}}/rpc
+content-type: application/json
+
+{
+    "id": "42",
+    "method": "get_secrets_of_project",
+    "params": {
+        "secret_id": "679a82ece7f292b2ccbebccf"
+    }
+}
+
+### END RPC ----------------------------
+
+
+
 
 ### Add new file to project
 POST {{api_url}}/files

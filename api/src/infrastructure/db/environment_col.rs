@@ -9,7 +9,10 @@ use super::Database;
 
 impl Database {
     /// Insert a new environment
-    pub async fn insert_environment(&self, new_environment: EnvironmentToCreate) -> Result<ObjectId> {
+    pub async fn insert_environment(
+        &self,
+        new_environment: EnvironmentToCreate,
+    ) -> Result<ObjectId> {
         let environment = EnvironmentEntity::from(new_environment);
         let result = &self.environments.insert_one(environment).await?;
         let object_id = result
@@ -24,7 +27,7 @@ impl Database {
         &self,
         environment_id: &str,
     ) -> Result<Option<EnvironmentEntity>> {
-        let environment_id = ObjectId::parse_str(environment_id).unwrap();
+        let environment_id = ObjectId::parse_str(environment_id)?;
         let environment = self
             .environments
             .find_one(doc! { "_id": environment_id })

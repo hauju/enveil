@@ -1,6 +1,6 @@
 use crate::infrastructure::Result;
 use mongodb::bson::oid::ObjectId;
-use pilax_core::domain::{NewSecret, Secret, SecretValue};
+use pilax_core::domain::{Secret, SecretToCreate, SecretValue};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,9 +37,9 @@ impl From<SecretEntity> for Secret {
     }
 }
 
-impl TryFrom<NewSecret> for SecretEntity {
+impl TryFrom<SecretToCreate> for SecretEntity {
     type Error = crate::infrastructure::Error;
-    fn try_from(new_secret: NewSecret) -> Result<Self> {
+    fn try_from(new_secret: SecretToCreate) -> Result<Self> {
         let project_id = ObjectId::parse_str(&new_secret.project_id)?;
         let values = new_secret
             .values

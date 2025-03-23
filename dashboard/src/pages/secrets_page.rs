@@ -1,7 +1,6 @@
 use dioxus::prelude::*;
-use pilax_core::domain::Secret;
 
-use crate::pages::get_environments;
+use crate::backend;
 
 #[derive(Debug, Clone, Props, PartialEq)]
 struct MaskedFieldProps {
@@ -39,7 +38,7 @@ pub fn SecretsPage(project_id: String) -> Element {
     let mut secrets_signal = use_signal(Vec::new);
 
     let _fetch_environments = use_resource(move || async move {
-        let result = get_environments(project_id()).await;
+        let result = backend::get_environments(project_id()).await;
         tracing::info!("Fetching environments...");
         if let Ok(environmenets) = result {
             environments_signal.set(environmenets.clone());
@@ -47,7 +46,7 @@ pub fn SecretsPage(project_id: String) -> Element {
     });
 
     let _fetch_secrets = use_resource(move || async move {
-        let result = get_secrets(project_id()).await;
+        let result = backend::get_secrets(project_id()).await;
         tracing::info!("Fetching secrets...");
         if let Ok(secrets) = result {
             secrets_signal.set(secrets.clone());
@@ -93,18 +92,4 @@ pub fn SecretsPage(project_id: String) -> Element {
             }
         }
     }
-}
-
-#[server(GetSecrets)]
-pub async fn get_secrets(project_id: String) -> Result<Vec<Secret>, ServerFnError> {
-    tracing::info!("Fetching secrets...");
-
-    let url = format!("http://localhost:3000/secrets?project_id={}", project_id);
-    let result = reqwest::get(url)
-        .await
-        .unwrap()
-        .json::<Vec<Secret>>()
-        .await?;
-
-    Ok(result)
 }

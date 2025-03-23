@@ -1,6 +1,6 @@
 use crate::infrastructure::Result;
 use mongodb::bson::oid::ObjectId;
-use pilax_core::domain::{File, FileExtension, NewFile};
+use pilax_core::domain::{File, FileExtension, FileToCreate};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -15,9 +15,9 @@ pub struct FileEntity {
     pub secret_ids: Vec<String>,
 }
 
-impl TryFrom<NewFile> for FileEntity {
+impl TryFrom<FileToCreate> for FileEntity {
     type Error = crate::infrastructure::Error;
-    fn try_from(new_file: NewFile) -> Result<Self> {
+    fn try_from(new_file: FileToCreate) -> Result<Self> {
         let project_id = ObjectId::parse_str(&new_file.project_id)?;
         Ok(FileEntity {
             id: ObjectId::new(),

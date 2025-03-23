@@ -1,8 +1,8 @@
 use dioxus::prelude::*;
 use dioxus_free_icons::{icons::bs_icons::BsFileEarmarkText, Icon};
-use pilax_core::domain::{File, FileExtension};
+use pilax_core::domain::FileExtension;
 
-use crate::router::Route;
+use crate::{backend, router::Route};
 
 #[component]
 pub fn FilesPage(project_id: String) -> Element {
@@ -11,7 +11,7 @@ pub fn FilesPage(project_id: String) -> Element {
     let mut files_signal = use_signal(Vec::new);
 
     let _fetch_files = use_resource(move || async move {
-        let result = get_files(project_id()).await;
+        let result = backend::get_files(project_id()).await;
         tracing::info!("Fetching files...");
         if let Ok(files) = result {
             files_signal.set(files);
@@ -68,14 +68,4 @@ pub fn ExtensionBadge(extension: FileExtension) -> Element {
             div { class: "badge badge-neutral", "Toml" }
         },
     }
-}
-
-#[server(GetFiles)]
-pub async fn get_files(project_id: String) -> Result<Vec<File>, ServerFnError> {
-    tracing::info!("Fetching files...");
-
-    let url = format!("http://localhost:3000/files?project_id={}", project_id);
-    let result = reqwest::get(url).await.unwrap().json::<Vec<File>>().await?;
-
-    Ok(result)
 }

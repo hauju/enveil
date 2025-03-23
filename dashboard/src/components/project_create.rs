@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 use pilax_core::domain::NewProject;
 
-use crate::router::Route;
+use crate::{backend, router::Route};
 
 #[component]
 pub fn CreateProject() -> Element {
@@ -17,7 +17,7 @@ pub fn CreateProject() -> Element {
                     tracing::warn!("Event: {:?}", event);
                     let config = config();
                     async move {
-                        let result = create_new_project(config).await;
+                        let result = backend::create_new_project(config).await;
                         match result {
                             Ok(project_id) => {
                                 tracing::info!("Project created successfully");
@@ -71,22 +71,4 @@ fn ConfigEditor(mut config: Signal<NewProject>) -> Element {
             }
         }
     }
-}
-
-#[server(CreateNewProject)]
-async fn create_new_project(new_project: NewProject) -> Result<String, ServerFnError> {
-    tracing::info!("Create new project");
-    let url = format!("http://localhost:3000/projects");
-    let client = reqwest::Client::new();
-    let response = client
-        .post(url)
-        .header("Content-Type", "application/json")
-        .json(&new_project)
-        .send()
-        .await?;
-
-    let project_id = response.text().await?;
-    tracing::info!("Project created with id: {}", project_id);
-
-    Ok(project_id)
 }
