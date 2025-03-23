@@ -1,19 +1,25 @@
-use crate::application::commands;
-use crate::domain::{AppState, EnvironmentForCreate};
-
+use crate::domain::AppState;
+use crate::domain::NewEnvironmentForProject;
 use crate::presentation::Result;
+
 use tracing::debug;
 
 use super::params::ParamsForCreate;
 
 pub async fn create_environment(
     state: AppState,
-    params: ParamsForCreate<EnvironmentForCreate>,
+    params: NewEnvironmentForProject,
 ) -> Result<String> {
     debug!("CREATE_ENVIRONMENT");
+    println!("CREATE_ENVIRONMENT");
     let ParamsForCreate { data } = params;
-    println!(" Creating environment: {:?}", data);
+    debug!(" Creating environment: {:?}", data);
 
-    let env_id = commands::add_environment(&state.db).await?;
+    let env_id = crate::application::add_environment_for_project(
+        &state.db,
+        &data.project_id,
+        data.new_environment,
+    )
+    .await?;
     Ok(env_id)
 }

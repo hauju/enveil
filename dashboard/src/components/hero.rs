@@ -8,7 +8,9 @@ pub fn Hero() -> Element {
                 div { class: "grid lg:grid-cols-12 lg:gap-8 xl:gap-0",
                     div { class: "lg:col-span-7 place-self-center",
                         h1 { class: "text-4xl md:text-5xl xl:text-6xl font-extrabold mb-4 text-base-content",
-                            "Secret and Config management for developers"
+                            "Secret and Config management for"
+                            mark { class: "px-2 text-white bg-blue-600 rounded-sm", "control" }
+                            "developers"
                         }
                         p { class: "text-lg lg:text-xl mb-6 lg:mb-8 text-base-content/70",
                             "From checkout to global sales tax compliance, companies around the world use Flowbite to simplify their payment stack."

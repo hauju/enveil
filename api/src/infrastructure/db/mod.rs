@@ -4,7 +4,6 @@ mod projects_col;
 mod secrets_col;
 
 use crate::domain::entities::*;
-use crate::domain::*;
 use mongodb::Collection;
 
 #[derive(Clone)]

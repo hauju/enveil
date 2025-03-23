@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
-use pilax_core::domain::{Environment, UpdatedEnvironment};
+use pilax_core::domain::{Environment, EnvironmentToUpdate};
 
-use crate::router::Route;
+use crate::{models::UpdatedEnvironmentModel, router::Route};
 
 #[component]
 pub fn EditEnvironmentPage(project_id: String, environment_id: String) -> Element {
@@ -10,7 +10,7 @@ pub fn EditEnvironmentPage(project_id: String, environment_id: String) -> Elemen
     let env_id = use_signal(|| environment_id);
 
     let mut env_signal: Signal<Option<Environment>> = use_signal(|| None);
-    let mut updated_environment = use_signal(|| UpdatedEnvironment {
+    let mut updated_environment = use_signal(|| UpdatedEnvironmentModel {
         name: String::new(),
         slug: String::new(),
     });
@@ -110,12 +110,17 @@ async fn get_environment(environment_id: String) -> Result<Environment, ServerFn
 #[server(UpdateEnvironment)]
 async fn update_environment(
     environment_id: String,
-    updated_environment: UpdatedEnvironment,
+    updated_environment: UpdatedEnvironmentModel,
 ) -> Result<(), ServerFnError> {
     tracing::info!("Updating environment...");
-    let url = format!("http://localhost:3000/environments/{}", environment_id);
+    let url = format!("http://localhost:3000/environments/{}", &environment_id);
+    let req = EnvironmentToUpdate {
+        environment_id,
+        name: updated_environment.name,
+        slug: updated_environment.slug,
+    };
     let client = reqwest::Client::new();
-    let _result = client.patch(url).json(&updated_environment).send().await?;
+    let _result = client.patch(url).json(&req).send().await?;
 
     Ok(())
 }

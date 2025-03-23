@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use pilax_core::domain::NewEnvironment;
+use pilax_core::domain::EnvironmentToCreate;
 
 use crate::router::Route;
 
@@ -7,7 +7,7 @@ use crate::router::Route;
 pub fn CreateEnvironmentPage(project_id: String) -> Element {
     let navigator = use_navigator();
     let project_id = use_signal(|| project_id);
-    let mut config = use_signal(|| NewEnvironment {
+    let mut config = use_signal(|| EnvironmentToCreate {
         name: String::new(),
         slug: String::new(),
     });
@@ -61,7 +61,7 @@ pub fn CreateEnvironmentPage(project_id: String) -> Element {
                             },
                         }
                     }
-                
+
                 }
                 div { class: "flex mt-5 gap-4",
                     button { class: "btn btn-primary", r#type: "submit", "Create" }
@@ -81,7 +81,7 @@ pub fn CreateEnvironmentPage(project_id: String) -> Element {
 #[server(CreateEnvironmentForProject)]
 async fn create_environment_for(
     project_id: String,
-    new_environment: NewEnvironment,
+    new_environment: EnvironmentToCreate,
 ) -> Result<(), ServerFnError> {
     tracing::info!("Creating environment for project '{}'.", project_id);
     let url = format!(

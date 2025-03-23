@@ -4,6 +4,84 @@
 ### Hello
 GET {{api_url}}/hello
 
+### Create environment for project
+POST {{api_url}}/rpc
+content-type: application/json
+
+{
+    "id": "42",
+    "method": "create_environment",
+    "params": {
+        "project_id": "67854496a0b2b91268834689",
+        "new_environment": {
+            "name": "staging",
+            "slug": "stage"
+        }
+    }
+}
+
+### Get environments
+POST {{api_url}}/rpc
+content-type: application/json
+
+{
+    "id": "42",
+    "method": "get_environments",
+    "params": {
+        "project_id": "67854496a0b2b91268834689"
+    }
+}
+
+### Get projects
+POST {{api_url}}/rpc
+content-type: application/json
+
+{
+    "id": "42",
+    "method": "get_projects",
+    "params": {}
+}
+
+### Get project
+POST {{api_url}}/rpc
+content-type: application/json
+
+{
+    "id": "42",
+    "method": "get_project",
+    "params": {
+        "project_id": "67854496a0b2b91268834689"
+    }
+}
+
+### Update project
+POST {{api_url}}/rpc
+content-type: application/json
+
+{
+    "id": "42",
+    "method": "update_project",
+    "params": {
+        "project_id": "67967a39e230e524c85cec3f", 
+        "name": "pilax",
+        "description": "This project.." 
+    }
+}
+
+### Delete project
+POST {{api_url}}/rpc
+content-type: application/json
+
+{
+    "id": "42",
+    "method": "delete_project",
+    "params": {
+        "project_id": "67967a39e230e524c85cec3f"
+    }
+}
+
+### END RPC ----------------------------
+
 ### Create environment
 POST {{api_url}}/environments?project_id=67854496a0b2b91268834689
 content-type: application/json

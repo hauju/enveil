@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectId {
-    pub id: String,
+    pub project_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -13,6 +13,7 @@ pub struct NewProject {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdatedProject {
+    pub project_id: String,
     pub name: Option<String>,
     pub description: Option<String>,
 }

@@ -1,16 +1,15 @@
+use crate::domain::entities::EnvironmentEntity;
+use crate::infrastructure::{Error, Result};
 use mongodb::bson::doc;
 use mongodb::bson::oid::ObjectId;
 use mongodb::Cursor;
-use pilax_core::domain::NewEnvironment;
-
-use crate::domain::EnvironmentEntity;
-use crate::infrastructure::{Error, Result};
+use pilax_core::domain::EnvironmentToCreate;
 
 use super::Database;
 
 impl Database {
     /// Insert a new environment
-    pub async fn insert_environment(&self, new_environment: NewEnvironment) -> Result<ObjectId> {
+    pub async fn insert_environment(&self, new_environment: EnvironmentToCreate) -> Result<ObjectId> {
         let environment = EnvironmentEntity::from(new_environment);
         let result = &self.environments.insert_one(environment).await?;
         let object_id = result
@@ -35,13 +34,13 @@ impl Database {
 
     /// Create default environments
     pub async fn create_default_environments(&self) -> Result<Vec<ObjectId>> {
-        let dev_env = NewEnvironment {
+        let dev_env = EnvironmentToCreate {
             name: "Development".to_string(),
             slug: "dev".to_string(),
         };
         let dev_id = self.insert_environment(dev_env).await?;
 
-        let prod_env = NewEnvironment {
+        let prod_env = EnvironmentToCreate {
             name: "Production".to_string(),
             slug: "prod".to_string(),
         };

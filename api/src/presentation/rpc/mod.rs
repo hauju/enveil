@@ -1,24 +1,22 @@
+use std::sync::Arc;
+
 use axum::{
     extract::State,
     response::{IntoResponse, Response},
     routing::post,
     Json, Router,
 };
-use environments_rpc::create_environment;
+use pilax_core::domain::{EnvironmentId, EnvironmentToCreateForProject, ProjectId};
+// use environments_rpc::create_environment;
+use crate::application;
 use serde::Deserialize;
 use serde_json::{from_value, json, to_value, Value};
 use tracing::debug;
 
-mod environments_rpc;
-mod params;
-
-use crate::{
-    domain::AppState,
-    presentation::{Error, Result},
-};
+use crate::{domain::AppState, Error, Result};
 
 #[derive(Deserialize)]
-struct RpcRequest {
+struct Rpcreq {
     id: Option<Value>,
     method: String,
     params: Option<Value>,
@@ -30,12 +28,22 @@ pub fn routes(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn rpc_handler(State(state): State<AppState>, Json(rpc_req): Json<RpcRequest>) -> Response {
-    _rpc_handler(state, rpc_req).await.into_response()
+async fn rpc_handler(State(state): State<AppState>, Json(rpc_req): Json<Rpcreq>) -> Response {
+    // -- Create the RPC Info
+    let rpc_info = RpcInfo {
+        id: rpc_req.id.clone(),
+        method: rpc_req.method.clone(),
+    };
+
+    let mut res = _rpc_handler(state, rpc_req).await.into_response();
+    // Note: Here, add the capture RpcInfo (RPC ID and method) into the Axum response to be used
+    //       later in the `mw_res_map` for reqLineLogging, and eventual JSON-RPC error serialization.
+    res.extensions_mut().insert(Arc::new(rpc_info));
+    res
 }
 
-async fn _rpc_handler(state: AppState, rpc_req: RpcRequest) -> Result<Json<Value>> {
-    let RpcRequest {
+async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
+    let Rpcreq {
         id: rpc_id,
         method: rpc_method,
         params: rpc_params,
@@ -43,28 +51,133 @@ async fn _rpc_handler(state: AppState, rpc_req: RpcRequest) -> Result<Json<Value
 
     debug!("{:<12} - _rpc_handler - method: {rpc_method}", "HANDLER");
 
+    let Some(params) = rpc_params else {
+        return Err(Error::RpcMissingParams("create_environment".into()));
+    };
+
     let result_json: Value = match rpc_method.as_str() {
         // -- Environment RPC methods.
-        "create_environment" => {
-            let params = rpc_params.ok_or(Error::RpcMissingParams("create_environment".into()))?;
-            let params = from_value(params)
-                .map_err(|_| Error::RpcFailJsonParams("create_environment".into()))?;
-
-            create_environment(state, params)
+        "get_environments" => {
+            debug!("GET_ENVIRONMENTS");
+            let req: ProjectId = from_value(params)?;
+            let response = application::get_environments(state, req)
                 .await
-                .map(to_value)
-                .unwrap()
-                .unwrap()
+                .map_err(|_| Error::RpcFailJsonParams("get_environments".into()))?;
+            to_value(response)?
         }
+        "get_environment" => {
+            debug!("GET_ENVIRONMENT");
+            let req: EnvironmentId = from_value(params)?;
+            let response = application::get_environment(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("get_environment".into()))?;
+            to_value(response)?
+        }
+        "create_environment" => {
+            debug!("CREATE_ENVIRONMENT");
+            let req: EnvironmentToCreateForProject = from_value(params)?;
+            let response = application::add_environment_for_project(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("create_environment".into()))?;
+            to_value(response)?
+        }
+        "update_environment" => {
+            debug!("UPDATE_ENVIRONMENT");
+            let req = from_value(params)?;
+            let response = application::update_environment(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("update_environment".into()))?;
+            to_value(response)?
+        }
+        "delete_environment" => {
+            debug!("DELETE_ENVIRONMENT");
+            let req = from_value(params)?;
+            let response = application::delete_environment(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("delete_environment".into()))?;
+            to_value(response)?
+        }
+        // -- Projects RPC methods.
+        "get_projects" => {
+            debug!("GET_PROJECTS");
+            let response = application::get_projects(state)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("get_projects".into()))?;
+            to_value(response)?
+        }
+        "create_project" => {
+            debug!("CREATE_PROJECT");
+            let req = from_value(params)?;
+            let response = application::add_project(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("create_project".into()))?;
+            to_value(response)?
+        }
+        "get_project" => {
+            debug!("GET_PROJECT");
+            let req = from_value(params)?;
+            let response = application::get_project_by_id(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("get_project".into()))?;
+            to_value(response)?
+        }
+        "update_project" => {
+            debug!("UPDATE_PROJECT");
+            let req = from_value(params)?;
+            let response = application::update_project(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("update_project".into()))?;
+            to_value(response)?
+        }
+        "delete_project" => {
+            debug!("DELETE_PROJECT");
+            let req = from_value(params)?;
+            let response = application::delete_project(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("delete_project".into()))?;
+            to_value(response)?
+        }
+        // -- Files RPC methods.
 
         // -- Fallback as Err.
         _ => return Err(Error::RpcMethodUnknown(rpc_method)),
     };
 
     let body_response = json!({
-        "id": rpc_id,
-        "result": result_json
+        "jsonrpc": "2.0",
+        "method": rpc_method,
+        "result": result_json,
+        "id": rpc_id
     });
 
     Ok(Json(body_response))
+}
+
+// fn handle_rpc<T, F, Fut>(
+//     method: &str,
+//     params: Value,
+//     f: F,
+//     state: AppState,
+// ) -> impl std::future::Future<Output = Result<Value>> + Send
+// where
+//     T: serde::de::DeserializeOwned,
+//     F: FnOnce(AppState, T) -> Fut + Send,
+//     Fut: std::future::Future<
+//             Output = std::result::Result<impl serde::Serialize, impl std::fmt::Debug>,
+//         > + Send,
+// {
+//     async move {
+//         debug!("{}", method.to_uppercase());
+//         let req: T = from_value(params)?;
+//         let response = f(state, req)
+//             .await
+//             .map_err(|_| Error::RpcFailJsonParams(method.into()))?;
+//         to_value(response).map_err(Error::from)
+//     }
+// }
+
+#[derive(Debug)]
+pub struct RpcInfo {
+    pub id: Option<Value>,
+    pub method: String,
 }

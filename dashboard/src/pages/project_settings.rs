@@ -1,3 +1,4 @@
+use crate::{backend::commands, models::UpdatedProjectModel};
 use dioxus::prelude::*;
 use dioxus_free_icons::{
     icons::bs_icons::{BsPencil, BsPlus, BsTrash},
@@ -137,13 +138,13 @@ pub fn ProjectSettingsPage(project_id: String) -> Element {
     let project_id = use_signal(|| project_id);
 
     let mut project_signal: Signal<Option<Project>> = use_signal(|| None);
-    let mut updated_project = use_signal(|| UpdatedProject {
+    let mut updated_project = use_signal(|| UpdatedProjectModel {
         name: None,
         description: None,
     });
 
     let _fetch_project = use_resource(move || async move {
-        let result = get_project(project_id()).await;
+        let result = commands::get_project(project_id()).await;
         tracing::info!("Fetching environments...");
         if let Ok(project) = result {
             project_signal.set(Some(project));
@@ -205,22 +206,18 @@ pub fn ProjectSettingsPage(project_id: String) -> Element {
     }
 }
 
-#[server(GetProject)]
-async fn get_project(project_id: String) -> Result<Project, ServerFnError> {
-    tracing::info!("Fetching project...");
-    let url = format!("http://localhost:3000/projects/{}", project_id);
-    let result = reqwest::get(url).await.unwrap().json::<Project>().await?;
-
-    Ok(result)
-}
-
 #[server(UpdateProject)]
 async fn update_project(
     project_id: String,
-    updated_project: UpdatedProject,
+    updated_project: UpdatedProjectModel,
 ) -> Result<(), ServerFnError> {
     tracing::info!("Updating project...");
-    let url = format!("http://localhost:3000/projects/{}", project_id);
+    let url = format!("http://localhost:3000/projects/{}", &project_id);
+    let updated_project = UpdatedProject {
+        project_id,
+        name: updated_project.name,
+        description: updated_project.description,
+    };
     let client = reqwest::Client::new();
     let _result = client.patch(url).json(&updated_project).send().await?;
 

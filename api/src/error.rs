@@ -4,8 +4,6 @@ use axum::{
 };
 use tracing::debug;
 
-use crate::{application, infrastructure, presentation};
-
 pub type Result<T> = core::result::Result<T, Error>;
 
 #[derive(thiserror::Error)]
@@ -14,6 +12,17 @@ pub enum Error {
     #[error("Missing config environment variable '{0}'")]
     MissingConfigEnv(&'static str),
 
+    #[error("LoginFail")]
+    LoginFail,
+
+    // -- RPC
+    #[error("Rpc method unknown: {0}")]
+    RpcMethodUnknown(String),
+    #[error("Rpc missing params: {0}")]
+    RpcMissingParams(String),
+    #[error("Rpc fail json params: {0}")]
+    RpcFailJsonParams(String),
+
     // -- Auth errors
     #[error("Auth fail. No auth token cookie found.")]
     AuthFail,
@@ -21,14 +30,6 @@ pub enum Error {
     WrongTokenFormat,
     #[error("Auth fail. No context found in request.")]
     ContextNotInRequest,
-
-    // -- Modules
-    #[error("Presentation error")]
-    PresentationError(#[from] presentation::Error),
-    #[error("Application error")]
-    ApplicationError(#[from] application::Error),
-    #[error("Infrastructure error")]
-    InfrastructureError(#[from] infrastructure::Error),
 
     // -- External
     #[error("")]

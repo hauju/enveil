@@ -1,11 +1,11 @@
-use pilax_core::domain::Project;
+use pilax_core::domain::{Project, ProjectId};
 
 use crate::application::Result;
-use crate::infrastructure::Database;
+use crate::domain::AppState;
 
 /// Get project by name
-pub async fn get_project_by_name(db: &Database, project_name: &str) -> Result<Project> {
-    let entity = db.get_project_by_name(project_name).await?;
+pub async fn get_project_by_name(state: AppState, project_name: &str) -> Result<Project> {
+    let entity = state.db.get_project_by_name(project_name).await?;
 
     let project = Project::from(entity);
 
@@ -13,8 +13,8 @@ pub async fn get_project_by_name(db: &Database, project_name: &str) -> Result<Pr
 }
 
 /// Get project by ID
-pub async fn get_project_by_id(db: &Database, project_id: &str) -> Result<Project> {
-    let entity = db.get_project_by_id(project_id).await?;
+pub async fn get_project_by_id(state: AppState, req: ProjectId) -> Result<Project> {
+    let entity = state.db.get_project_by_id(&req.project_id).await?;
 
     let project = Project::from(entity);
 
