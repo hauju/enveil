@@ -1,9 +1,9 @@
-use crate::{
-    create_json_file, create_toml_file, get_git_repo_hash, load_app_config, AppConfig,
-    BackendClient,
-};
+use crate::{create_json_file, create_toml_file, load_app_config, AppConfig, BackendClient};
 use clap::{Args, Parser, Subcommand};
-use pilax_core::{domain::FileExtension, Result};
+use pilax_core::{
+    domain::{FileExtension, FileValue},
+    Result,
+};
 
 use crate::{create_env_file, Item};
 
@@ -18,6 +18,8 @@ pub struct Cli {
 pub enum Commands {
     /// Create a new project
     Create(CreateArgs),
+    /// Information about the project
+    Info,
     /// Initialize an existing project
     Init(InitArgs),
     /// List synced files
@@ -95,7 +97,7 @@ pub async fn list_config_files() -> Result<()> {
 
     println!("Synced files:");
     for file in files {
-        println!("- {} at {}", file.name, file.path);
+        println!("  - {} at {}", file.name, file.path);
     }
     Ok(())
 }
@@ -158,26 +160,28 @@ pub async fn pull_config_files() -> Result<()> {
         return Ok(());
     }
 
-    println!("Files to create: {:?}", files);
+    // println!("Files to create: {:?}", files);
     for file in files {
-        println!("Create file at at {}:", file.path);
+        println!("Create file at at {}", file.path);
 
-        // Get all items in the file
-        let items = backend_client
-            .get_items(project_id.as_str(), file.name.as_str())
-            .await?;
-        println!("Items: {:?}", items);
-        let file_extension = FileExtension::try_from_path(file.path.as_str())?;
+        // Create folder if it doesn't exist
+        let path = std::path::Path::new(&file.path);
+        if let Some(parent) = path.parent() {
+            if !parent.exists() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
 
-        match file_extension {
-            FileExtension::Env => {
-                create_env_file(&items, &file.path).await?;
+        let value = file.value;
+        match value {
+            FileValue::Env(data) => {
+                create_env_file(&data, &file.path).await?;
             }
-            FileExtension::Json => {
-                create_json_file(&items, &file.path).await?;
+            FileValue::Json(json) => {
+                create_json_file(&json, &file.path).await?;
             }
-            FileExtension::Toml => {
-                create_toml_file(&items, &file.path).await?;
+            FileValue::Toml(toml) => {
+                create_toml_file(&toml, &file.path).await?;
             }
         }
     }
@@ -221,6 +225,29 @@ pub async fn create_new_project(args: &CreateArgs) -> Result<()> {
     // Save the app config
     let app_config = AppConfig::new(project_id.into(), server_url.into());
     app_config.save()?;
+
+    Ok(())
+}
+
+pub async fn get_project_info() -> Result<()> {
+    let Some(app_config) = load_app_config()? else {
+        println!("No config file found. Run `pilax init` to initalize a project or create a new one with `pilax create`.");
+        return Ok(());
+    };
+    let server_url = app_config.server_url;
+    let project_id = app_config.project_id;
+
+    println!("Config:");
+    println!("  Project id: {:?}", project_id);
+    println!("  Server url: {:?}", server_url);
+    println!("");
+
+    let backend_client = BackendClient::new(server_url.into());
+    let project = backend_client.get_project(project_id.as_str()).await?;
+    println!("Project:");
+    println!("  Name: {:?}", project.name);
+    println!("  Description: {:?}", project.description);
+    println!("");
 
     Ok(())
 }

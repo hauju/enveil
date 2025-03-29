@@ -1,8 +1,7 @@
-
-use std::fs::File;
-use std::io::{BufRead, Write};
 use pilax_core::Result;
 use serde_json;
+use std::fs::File;
+use std::io::{BufRead, Write};
 use toml;
 
 use crate::Item;
@@ -29,26 +28,21 @@ pub async fn load_env_file(file_path: &str) -> Result<Vec<Item>> {
     Ok(items)
 }
 
-pub async fn create_env_file(items: &Vec::<Item>, file_path: &str) -> Result<()> {
-
-    let mut file = File::create(file_path)?;
-    
-    for item in items {
-        let key = item.key.to_ascii_uppercase();
-        writeln!(file, "{}={}", key, item.value)?;
-    }
+pub async fn create_env_file(data: &str, file_path: &str) -> Result<()> {
+    // let mut file = File::create(file_path)?;
+    std::fs::write(file_path, data)?;
     Ok(())
 }
 
-pub async fn create_json_file(items: &Vec::<Item>, file_path: &str) -> Result<()> {
-    let json_string = serde_json::to_string_pretty(&items).unwrap();
+pub async fn create_json_file(json: &serde_json::Value, file_path: &str) -> Result<()> {
+    let json_string = serde_json::to_string_pretty(json).unwrap();
     let mut file = File::create(file_path)?;
     file.write_all(json_string.as_bytes())?;
     Ok(())
 }
 
-pub async fn create_toml_file(items: &Vec::<Item>, file_path: &str) -> Result<()> {
-    let toml_string = toml::to_string(&items)?;
+pub async fn create_toml_file(toml: &toml::Value, file_path: &str) -> Result<()> {
+    let toml_string = toml::to_string(toml)?;
     let mut file = File::create(file_path)?;
     file.write_all(toml_string.as_bytes())?;
     Ok(())

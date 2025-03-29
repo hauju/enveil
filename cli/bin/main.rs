@@ -9,6 +9,7 @@ async fn main() -> Result<()> {
 
     match &cli.command {
         Commands::Create(args) => cli::create_new_project(args).await?,
+        Commands::Info => cli::get_project_info().await?,
         Commands::Init(args) => cli::init_project(args).await?,
         Commands::List => cli::list_config_files().await?,
         Commands::Pull => cli::pull_config_files().await?,

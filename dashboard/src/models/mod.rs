@@ -22,7 +22,7 @@ impl From<File> for FileModel {
                 FileValue::Json(json) => serde_json::to_string_pretty(&json)
                     .unwrap_or_else(|_| "Invalid JSON".to_string()),
                 FileValue::Toml(toml) => {
-                    toml::to_string_pretty(&toml).unwrap_or_else(|_| "Invalid TOML".to_string())
+                    toml::to_string(&toml).unwrap_or_else(|_| "Invalid TOML".to_string())
                 }
             },
         }
