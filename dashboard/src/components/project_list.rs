@@ -1,16 +1,16 @@
+use crate::backend;
 use dioxus::prelude::*;
 use dioxus_free_icons::{
     icons::bs_icons::{BsJournal, BsPlus, BsSearch, BsStar},
     Icon,
 };
-use pilax_core::domain::Project;
 
 use crate::router::Route;
 
 #[component]
 pub fn ProjectList() -> Element {
     let projects = use_resource(|| async move {
-        let response = get_projects().await;
+        let response = backend::get_projects().await;
         response
     });
     match &*projects.read_unchecked() {
@@ -74,16 +74,4 @@ pub fn ProjectList() -> Element {
             div { "Loading projects..." }
         },
     }
-}
-
-#[server(GetProjects)]
-async fn get_projects() -> Result<Vec<Project>, ServerFnError> {
-    tracing::info!("Fetching projects...");
-    let result = reqwest::get("http://localhost:3000/projects")
-        .await
-        .unwrap()
-        .json::<Vec<Project>>()
-        .await?;
-
-    Ok(result)
 }

@@ -1,31 +1,39 @@
 use dioxus::prelude::*;
-use pilax_core::domain::{NewProject, Project, UpdatedProject};
+use pilax_core::domain::{
+    Project, ProjectId, ProjectToCreate, ProjectToUpdate
+};
+use serde_json::to_value;
 
-use crate::models::UpdatedProjectModel;
+use crate::{backend::send_request, models::UpdatedProjectModel};
 
 #[server(CreateNewProject)]
-pub async fn create_new_project(new_project: NewProject) -> Result<String, ServerFnError> {
+pub async fn create_new_project(new_project: ProjectToCreate) -> Result<String, ServerFnError> {
     tracing::info!("Create new project");
-    let url = format!("http://localhost:3000/projects");
-    let client = reqwest::Client::new();
-    let response = client
-        .post(url)
-        .header("Content-Type", "application/json")
-        .json(&new_project)
-        .send()
-        .await?;
 
-    let project_id = response.text().await?;
-    tracing::info!("Project created with id: {}", project_id);
+    let params = Some(to_value(ProjectToCreate {
+        name: new_project.name,
+        description: new_project.description,
+    })?);
+    let result = send_request::<ProjectId>("create_project", params).await?;
+    tracing::info!("Project created with id: {}", result.project_id);
 
-    Ok(project_id)
+    Ok(result.project_id)
+}
+
+#[server(GetProjects)]
+pub async fn get_projects() -> Result<Vec<Project>, ServerFnError> {
+    tracing::info!("Fetching projects...");
+    let result = send_request::<Vec<Project>>("get_projects", None).await?;
+    Ok(result)
 }
 
 #[server(GetProject)]
 pub async fn get_project(project_id: String) -> Result<Project, ServerFnError> {
     tracing::info!("Fetching project...");
-    let url = format!("http://localhost:3000/projects/{}", project_id);
-    let result = reqwest::get(url).await.unwrap().json::<Project>().await?;
+    let params = Some(to_value(ProjectId {
+        project_id: project_id.clone(),
+    })?);
+    let result = send_request::<Project>("get_project", params).await?;
 
     Ok(result)
 }
@@ -36,14 +44,12 @@ pub async fn update_project(
     updated_project: UpdatedProjectModel,
 ) -> Result<(), ServerFnError> {
     tracing::info!("Updating project...");
-    let url = format!("http://localhost:3000/projects/{}", &project_id);
-    let updated_project = UpdatedProject {
-        project_id,
+    let params = Some(to_value(ProjectToUpdate {
+        project_id: project_id.clone(),
         name: updated_project.name,
         description: updated_project.description,
-    };
-    let client = reqwest::Client::new();
-    let _result = client.patch(url).json(&updated_project).send().await?;
+    })?);
+    send_request::<()>("update_project", params).await?;
 
     Ok(())
 }
@@ -51,9 +57,10 @@ pub async fn update_project(
 #[server(DeleteProject)]
 pub async fn delete_project(project_id: String) -> Result<(), ServerFnError> {
     tracing::info!("Deleting project...");
-    let url = format!("http://localhost:3000/projects/{}", project_id);
-    let client = reqwest::Client::new();
-    let _result = client.delete(url).send().await?;
+    let params = Some(to_value(ProjectId {
+        project_id: project_id.clone(),
+    })?);
+    send_request::<()>("get_project", params).await?;
 
     Ok(())
 }

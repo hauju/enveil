@@ -18,8 +18,8 @@ pub enum Error {
     // -- RPC
     #[error("Rpc method unknown: {0}")]
     RpcMethodUnknown(String),
-    #[error("Rpc missing params: {0}")]
-    RpcMissingParams(String),
+    #[error("Rpc missing params")]
+    RpcMissingParams,
     #[error("Rpc fail json params: {0}")]
     RpcFailJsonParams(String),
 

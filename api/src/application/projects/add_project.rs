@@ -1,11 +1,11 @@
-use pilax_core::domain::{EnvironmentToCreate, NewProject};
+use pilax_core::domain::{EnvironmentToCreate, ProjectId, ProjectToCreate};
 
 use crate::application::Result;
 use crate::domain::entities::ProjectEntity;
 use crate::domain::AppState;
 
 /// Add a new project
-pub async fn add_project(state: AppState, new_project: NewProject) -> Result<String> {
+pub async fn add_project(state: AppState, new_project: ProjectToCreate) -> Result<ProjectId> {
     // Create default environments
     let environment_ids = state.db.create_default_environments().await?;
 
@@ -31,5 +31,8 @@ pub async fn add_project(state: AppState, new_project: NewProject) -> Result<Str
     };
 
     let project_id = state.db.insert_project(project).await?;
-    Ok(project_id)
+
+    Ok(ProjectId {
+        project_id: project_id.clone(),
+    })
 }

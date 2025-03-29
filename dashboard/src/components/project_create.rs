@@ -1,11 +1,11 @@
 use dioxus::prelude::*;
-use pilax_core::domain::NewProject;
+use pilax_core::domain::ProjectToCreate;
 
 use crate::{backend, router::Route};
 
 #[component]
 pub fn CreateProject() -> Element {
-    let config = use_signal(|| NewProject {
+    let config = use_signal(|| ProjectToCreate {
         name: String::new(),
         description: None,
     });
@@ -48,7 +48,7 @@ pub fn CreateProject() -> Element {
 }
 
 #[component]
-fn ConfigEditor(mut config: Signal<NewProject>) -> Element {
+fn ConfigEditor(mut config: Signal<ProjectToCreate>) -> Element {
     let current_config = &*config.read();
 
     rsx! {

@@ -42,7 +42,8 @@ pub struct SecretToUpdate {
 }
 
 #[derive(Deserialize)]
-pub struct UpdatedSecretValue {
+pub struct SecretValueToUpdate {
+    pub secret_id: String,
     pub environment_id: String,
     pub value: String,
 }

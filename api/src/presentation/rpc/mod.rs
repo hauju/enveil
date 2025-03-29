@@ -49,16 +49,11 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
         params: rpc_params,
     } = rpc_req;
 
-    debug!("{:<12} - _rpc_handler - method: {rpc_method}", "HANDLER");
-
-    let Some(params) = rpc_params else {
-        return Err(Error::RpcMissingParams("create_environment".into()));
-    };
-
     let result_json: Value = match rpc_method.as_str() {
         // -- Environment RPC methods.
         "get_environments" => {
             debug!("GET_ENVIRONMENTS");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
             let req: ProjectId = from_value(params)?;
             let response = application::get_environments(state, req)
                 .await
@@ -67,6 +62,7 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
         }
         "get_environment" => {
             debug!("GET_ENVIRONMENT");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
             let req: EnvironmentId = from_value(params)?;
             let response = application::get_environment(state, req)
                 .await
@@ -75,6 +71,7 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
         }
         "create_environment" => {
             debug!("CREATE_ENVIRONMENT");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
             let req: EnvironmentToCreateForProject = from_value(params)?;
             let response = application::add_environment_for_project(state, req)
                 .await
@@ -83,6 +80,7 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
         }
         "update_environment" => {
             debug!("UPDATE_ENVIRONMENT");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
             let req = from_value(params)?;
             let response = application::update_environment(state, req)
                 .await
@@ -90,6 +88,7 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
             to_value(response)?
         }
         "delete_environment" => {
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
             debug!("DELETE_ENVIRONMENT");
             let req = from_value(params)?;
             let response = application::delete_environment(state, req)
@@ -98,6 +97,15 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
             to_value(response)?
         }
         // -- Projects RPC methods.
+        "create_project" => {
+            debug!("CREATE_PROJECT");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
+            let req = from_value(params)?;
+            let response = application::add_project(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("create_project".into()))?;
+            to_value(response)?
+        }
         "get_projects" => {
             debug!("GET_PROJECTS");
             let response = application::get_projects(state)
@@ -105,16 +113,9 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
                 .map_err(|_| Error::RpcFailJsonParams("get_projects".into()))?;
             to_value(response)?
         }
-        "create_project" => {
-            debug!("CREATE_PROJECT");
-            let req = from_value(params)?;
-            let response = application::add_project(state, req)
-                .await
-                .map_err(|_| Error::RpcFailJsonParams("create_project".into()))?;
-            to_value(response)?
-        }
         "get_project" => {
             debug!("GET_PROJECT");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
             let req = from_value(params)?;
             let response = application::get_project_by_id(state, req)
                 .await
@@ -123,6 +124,7 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
         }
         "update_project" => {
             debug!("UPDATE_PROJECT");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
             let req = from_value(params)?;
             let response = application::update_project(state, req)
                 .await
@@ -131,6 +133,7 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
         }
         "delete_project" => {
             debug!("DELETE_PROJECT");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
             let req = from_value(params)?;
             let response = application::delete_project(state, req)
                 .await
@@ -140,6 +143,7 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
         // -- Files RPC methods.
         "create_file" => {
             debug!("CREATE_FILE");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
             let req = from_value(params)?;
             let response = application::add_file_to_project(state, req)
                 .await
@@ -148,6 +152,7 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
         }
         "get_files" => {
             debug!("GET_FILES");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
             let req = from_value(params)?;
             let response = application::get_files(state, req)
                 .await
@@ -156,6 +161,7 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
         }
         "get_file" => {
             debug!("GET_FILE");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
             let req = from_value(params)?;
             let response = application::get_file(state, req)
                 .await
@@ -166,6 +172,7 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
         // -- Secrets RPC methods.
         "create_secret" => {
             debug!("CREATE_SECRET");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
             let req = from_value(params)?;
             let response = application::create_secret(state, req)
                 .await
@@ -174,6 +181,7 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
         }
         "add_secret_to_file" => {
             debug!("ADD_SECRET_TO_FILE");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
             let req = from_value(params)?;
             let response = application::add_secret_to_file(state, req)
                 .await
@@ -182,6 +190,7 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
         }
         "get_secrets_of_project" => {
             debug!("GET_SECRETS");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
             let req = from_value(params)?;
             let response = application::get_secrets_of_project(state, req)
                 .await
@@ -190,6 +199,7 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
         }
         "get_secrets_of_file" => {
             debug!("GET_SECRETS");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
             let req = from_value(params)?;
             let response = application::get_secrets_of_file(state, req)
                 .await
@@ -198,6 +208,7 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
         }
         "get_secret" => {
             debug!("GET_SECRET");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
             let req = from_value(params)?;
             let response = application::get_secret(state, req)
                 .await
@@ -206,10 +217,20 @@ async fn _rpc_handler(state: AppState, rpc_req: Rpcreq) -> Result<Json<Value>> {
         }
         "update_secret" => {
             debug!("UPDATE_SECRET");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
             let req = from_value(params)?;
             let response = application::update_secret(state, req)
                 .await
                 .map_err(|_| Error::RpcFailJsonParams("update_secret".into()))?;
+            to_value(response)?
+        }
+        "update_secret_value" => {
+            debug!("UPDATE_SECRET_VALUE");
+            let params = rpc_params.ok_or(Error::RpcMissingParams)?;
+            let req = from_value(params)?;
+            let response = application::update_secret_value(state, req)
+                .await
+                .map_err(|_| Error::RpcFailJsonParams("update_secret_value".into()))?;
             to_value(response)?
         }
         // "delete_secret" => {

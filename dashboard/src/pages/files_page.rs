@@ -42,7 +42,7 @@ pub fn FilesPage(project_id: String) -> Element {
                             }
 
                             div { class: "flex items-center",
-                                ExtensionBadge { extension: file.extension }
+                                ExtensionBadge { extension: file.value.extension() }
                             }
                         }
                     }

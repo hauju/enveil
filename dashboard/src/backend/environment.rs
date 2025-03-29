@@ -1,18 +1,14 @@
 use dioxus::prelude::*;
-use pilax_core::domain::Environment;
+use pilax_core::domain::{Environment, EnvironmentToDelete, ProjectId};
+use serde_json::to_value;
+
+use crate::backend::send_request;
 
 #[server(GetEnvironments)]
 pub async fn get_environments(project_id: String) -> Result<Vec<Environment>, ServerFnError> {
     tracing::info!("Fetching environments...");
-    let url = format!(
-        "http://localhost:3000/environments?project_id={}",
-        project_id
-    );
-    let result = reqwest::get(url)
-        .await
-        .unwrap()
-        .json::<Vec<Environment>>()
-        .await?;
+    let params = Some(to_value(ProjectId { project_id })?);
+    let result = send_request::<Vec<Environment>>("get_environments", params).await?;
 
     Ok(result)
 }
@@ -23,12 +19,11 @@ pub async fn delete_environment(
     environment_id: String,
 ) -> Result<(), ServerFnError> {
     tracing::info!("Deleting environment...");
-    let url = format!(
-        "http://localhost:3000/environments/{}?project_id={}",
-        environment_id, project_id
-    );
-    let client = reqwest::Client::new();
-    let _result = client.delete(url).send().await?;
+    let params = Some(to_value(EnvironmentToDelete {
+        project_id,
+        environment_id,
+    })?);
+    send_request::<()>("delete_environment", params).await?;
 
     Ok(())
 }

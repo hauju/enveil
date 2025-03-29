@@ -1,5 +1,5 @@
 use pilax_core::{
-    domain::{File, NewProject, Project},
+    domain::{File, ProjectToCreate, Project},
     queries::{FileQuery, ProjectIdQuery},
     Result,
 };
@@ -23,7 +23,7 @@ impl BackendClient {
         let url = format!("{}/projects", self.base_url);
         println!("url: {}", url);
 
-        let body = NewProject {
+        let body = ProjectToCreate {
             name: project_name.to_string(),
             description: None,
         };

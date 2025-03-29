@@ -25,13 +25,13 @@ pub struct EnvironmentToUpdate {
     pub slug: String,
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvironmentToCreateForProject {
     pub project_id: String,
     pub new_environment: EnvironmentToCreate,
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvironmentToDelete {
     pub project_id: String,
     pub environment_id: String,

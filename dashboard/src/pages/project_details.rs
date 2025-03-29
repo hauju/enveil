@@ -1,9 +1,10 @@
 use dioxus::prelude::*;
-use pilax_core::domain::Project;
+
+use crate::backend;
 
 #[component]
 pub fn ProjectPage(project_id: String) -> Element {
-    let fetch_project = use_resource(move || get_project(project_id.clone()));
+    let fetch_project = use_resource(move || backend::get_project(project_id.clone()));
 
     let details = match &*fetch_project.read_unchecked() {
         Some(Ok(project)) => rsx! {
@@ -29,13 +30,4 @@ pub fn ProjectPage(project_id: String) -> Element {
         h1 { class: "text-2xl font-bold", "Project Details" }
         {details}
     }
-}
-
-#[server(GetProject)]
-async fn get_project(project_id: String) -> Result<Project, ServerFnError> {
-    tracing::info!("Fetching project...");
-    let url = format!("http://localhost:3000/projects/{}", project_id);
-    let result = reqwest::get(url).await.unwrap().json::<Project>().await?;
-
-    Ok(result)
 }

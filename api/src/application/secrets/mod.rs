@@ -5,6 +5,8 @@ pub use create_secret::*;
 mod add_secret_to_file;
 mod get_secret;
 mod get_secrets;
+mod update_secret_value;
 pub use add_secret_to_file::*;
 pub use get_secret::*;
 pub use get_secrets::*;
+pub use update_secret_value::*;

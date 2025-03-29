@@ -24,9 +24,9 @@ async fn main() -> Result<()> {
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "example_error_handling=debug,tower_http=debug".into()),
+                .unwrap_or_else(|_| "pilax_api=debug,tower_http=debug".into()),
         )
-        .with(tracing_subscriber::fmt::layer().json())
+        .with(tracing_subscriber::fmt::layer()) //.json()
         .init();
     info!("Starting server...");
 
@@ -48,23 +48,6 @@ async fn main() -> Result<()> {
         .route("/hello", get(handle_hello))
         .merge(routes_rpc)
         .layer(middleware::map_response(main_response_mapper));
-
-    // let app = Router::new()
-
-    //     // .route("/projects/:name", get(get_project)) //.delete(delete_project))
-    //     .route("/files", get(list_files).post(create_file))
-    //     .route("/files/{id}", get(get_file))
-    //     .route(
-    //         "/secrets",
-    //         post(create_secret).get(list_secrets_for_project),
-    //     )
-    //     .route("/secrets/by_file", get(list_secrets_for_file))
-    //     .route("/secret/{id}/to_file", post(add_secret_to_file))
-    //     .route("/secrets/{id}", get(get_secret).patch(update_secret))
-    //     .route("/secrets/{id}/value", patch(update_secret_value))
-    //     // .route("/secrets/:id", get(get_secret).put(update_secret))
-    //     .layer(middleware::map_response(main_response_mapper))
-    //     .with_state(state);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
     // tracing::debug!("listening on {}", listener.local_addr().unwrap());

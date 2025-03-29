@@ -1,5 +1,5 @@
 use mongodb::options::ClientOptions;
-use pilax_core::domain::NewProject;
+use pilax_core::domain::ProjectToCreate;
 use reqwest::Client;
 
 const DB_NAME: &str = "oxconf";
@@ -35,7 +35,7 @@ async fn main() -> Result<()> {
 
     // let db = Database::new(projects, environments, files, secrets);
 
-    let request_body = NewProject {
+    let request_body = ProjectToCreate {
         name: "My Project".to_string(),
         description: Some("My Project Description".to_string()),
     };

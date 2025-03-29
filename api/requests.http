@@ -38,8 +38,7 @@ content-type: application/json
 
 {
     "id": "42",
-    "method": "get_projects",
-    "params": {}
+    "method": "get_projects"
 }
 
 ### Get project
@@ -89,10 +88,37 @@ content-type: application/json
     "method": "create_file",
     "params": {
         "project_id": "67854496a0b2b91268834689",
-        "name": "secrets",
-        "path": "workspace/secrets.json",
+        "name": "config",
+        "path": "workspace/Config.toml",
         "note": "This file is for development.",
-        "extension": "Json" 
+        "value": {
+            "Toml": {
+                "title": "TOML Example",
+                "owner": {
+                    "name": "Tom Preston-Werner",
+                    "dob": "1979-05-27T07:32:00-08:00"
+                },
+                "database": {
+                    "enabled": true,
+                    "ports": [8000, 8001, 8002],
+                    "data": [["delta", "phi"], [3.14]],
+                    "temp_targets": {
+                    "cpu": 79.5,
+                    "case": 72.0
+                    }
+                },
+                "servers": {
+                    "alpha": {
+                    "ip": "10.0.0.1",
+                    "role": "frontend"
+                    },
+                    "beta": {
+                    "ip": "10.0.0.2",
+                    "role": "backend"
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -104,7 +130,7 @@ content-type: application/json
     "id": "42",
     "method": "get_files",
     "params": {
-        "project_id": "67967a39e230e524c85cec3f"
+        "project_id": "67854496a0b2b91268834689"
     }
 }
 
@@ -116,7 +142,7 @@ content-type: application/json
     "id": "42",
     "method": "get_file",
     "params": {
-        "file_id": "67a3e3a5075f4363b8097b24"
+        "file_id": "67e849f0ca38c2ccae784911"
     }
 }
 
@@ -164,7 +190,7 @@ content-type: application/json
     "id": "42",
     "method": "get_secret",
     "params": {
-        "secret_id":
+        "secret_id": "679a82ece7f292b2ccbebccf"
     }
 }
 
@@ -174,7 +200,7 @@ content-type: application/json
 
 {
     "id": "42",
-    "method": "get_secrets",
+    "method": "get_secrets_of_project",
     "params": {
         "project_id": "67967a39e230e524c85cec3f"
     }
@@ -192,7 +218,7 @@ content-type: application/json
     }
 }
 
-### Get secret for project
+### Get secret of project
 POST {{api_url}}/rpc
 content-type: application/json
 
@@ -200,72 +226,36 @@ content-type: application/json
     "id": "42",
     "method": "get_secrets_of_project",
     "params": {
-        "secret_id": "679a82ece7f292b2ccbebccf"
+        "project_id": "679a82ece7f292b2ccbebccf"
     }
 }
 
-### END RPC ----------------------------
-
-
-
-
-### Add new file to project
-POST {{api_url}}/files
-content-type: application/json
-
-{
-    "project_id": "67967a39e230e524c85cec3f",
-    "name": "secrets",
-    "path": "workspace/secrets.json",
-    "note": "This file is for development.",
-    "extension": "Json"
-}
-
-### Get all secrets for project
-GET {{api_url}}/secrets?project_id=67854496a0b2b91268834689
-
-### Get all secrets for file
-GET {{api_url}}/secrets/by_file?file_id=67a3e3a5075f4363b8097b24
-
-### Add secret to file
-POST {{api_url}}/secret/679811b6529ae54e4e51b747/to_file?file_id=67a3e3a5075f4363b8097b24
-
-### Get secret
-GET {{api_url}}/secrets/679811b6529ae54e4e51b747
-
-### Add new secret to project
-POST {{api_url}}/secrets
-content-type: application/json
-
-{
-    "project_id": "67967a39e230e524c85cec3f",
-    "key": "USERNAME",
-    "values": [
-        {
-            "environment_id": "67967a39e230e524c85cec3d",
-            "value": "root"
-        },
-        {
-            "environment_id": "67967a39e230e524c85cec3e",
-            "value": "admin"
-        }
-    ]
-}
-
-
 ### Update secret
-PATCH {{api_url}}/secrets/679811b6529ae54e4e51b747
+POST {{api_url}}/rpc
 content-type: application/json
 
 {
-    "note": "Some description"
+    "id": "42",
+    "method": "update_secret",
+    "params": {
+        "secret_id": "679a82ece7f292b2ccbebccf",
+        "note": "Some description"
+    }
 }
 
 ### Update secret value
-PATCH {{api_url}}/secrets/679811b6529ae54e4e51b747/value
+POST {{api_url}}/rpc
 content-type: application/json
 
 {
-    "environment_id": "67967a39e230e524c85cec3d",
-    "value": "hauju"
+    "id": "42",
+    "method": "update_secret_value",
+    "params": {
+        "secret_id": "679a82ece7f292b2ccbebccf",
+        "environment_id": "67967a39e230e524c85cec3e",
+        "value": "hauju"
+    }
 }
+
+
+

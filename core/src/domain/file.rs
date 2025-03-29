@@ -12,7 +12,7 @@ pub struct File {
     pub name: String,
     pub path: String,
     pub note: String,
-    pub extension: FileExtension,
+    pub value: FileValue,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,8 +23,25 @@ pub struct FileToCreate {
     pub path: Option<String>,
     /// Note, default: ""
     pub note: Option<String>,
-    /// File extension, default: FileExtension::Env
-    pub extension: Option<FileExtension>,
+    /// File value, default: FileValue::Env
+    pub value: FileValue,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub enum FileValue {
+    Env(String),
+    Json(serde_json::Value),
+    Toml(toml::Value),
+}
+
+impl FileValue {
+    pub fn extension(&self) -> FileExtension {
+        match self {
+            FileValue::Env(_) => FileExtension::Env,
+            FileValue::Json(_) => FileExtension::Json,
+            FileValue::Toml(_) => FileExtension::Toml,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

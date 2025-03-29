@@ -6,13 +6,13 @@ pub struct ProjectId {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NewProject {
+pub struct ProjectToCreate {
     pub name: String,
     pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UpdatedProject {
+pub struct ProjectToUpdate {
     pub project_id: String,
     pub name: Option<String>,
     pub description: Option<String>,
