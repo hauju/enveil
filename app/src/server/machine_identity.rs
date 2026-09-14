@@ -11,13 +11,16 @@
 //! Neither check subsumes the other, so both run.
 
 use chrono::{DateTime, Utc};
-use oxconf_core::identity::{Capability, MACHINE_TOKEN_PREFIX, MachineIdentity, Scope};
+use oxconf_core::identity::{
+    Capability, LimitWindow, MACHINE_TOKEN_PREFIX, MachineIdentity, ReadLimits, Scope,
+};
 use uuid::Uuid;
 
 use crate::models::AppError;
 use crate::models::org::Role;
 use crate::server::db::Database;
 use crate::server::org_context::OrgContext;
+use crate::server::rate_limit::SharedRateLimiter;
 
 type Ts = DateTime<Utc>;
 
@@ -56,6 +59,9 @@ pub async fn create(
     name: &str,
     scopes: &[Scope],
     ttl_seconds: Option<f64>,
+    // `None` on either limit leaves the identity on the deployment defaults.
+    max_reads_per_minute: Option<i32>,
+    max_reads_per_hour: Option<i32>,
 ) -> Result<NewMachineIdentity, AppError> {
     ctx.require_role(Role::Admin)?;
 
@@ -84,8 +90,10 @@ pub async fn create(
 
     // A NULL ttl makes the interval NULL and the identity permanent.
     let row = sqlx::query!(
-        r#"INSERT INTO machine_identities (org_id, name, prefix, token_hash, created_by, expires_at)
-           VALUES ($1, $2, $3, $4, $5, NOW() + make_interval(secs => $6))
+        r#"INSERT INTO machine_identities
+             (org_id, name, prefix, token_hash, created_by, expires_at,
+              max_reads_per_minute, max_reads_per_hour)
+           VALUES ($1, $2, $3, $4, $5, NOW() + make_interval(secs => $6), $7, $8)
            RETURNING id,
                      created_at as "created_at: Ts",
                      expires_at as "expires_at: Ts""#,
@@ -95,6 +103,8 @@ pub async fn create(
         token_hash,
         ctx.user_id(),
         ttl_seconds,
+        max_reads_per_minute,
+        max_reads_per_hour,
     )
     .fetch_one(&mut *tx)
     .await?;
@@ -156,6 +166,8 @@ pub async fn create(
             expires_at: row.expires_at,
             last_used_at: None,
             revoked_at: None,
+            max_reads_per_minute,
+            max_reads_per_hour,
         },
     })
 }
@@ -177,7 +189,8 @@ pub async fn authenticate(
                   created_at as "created_at: Ts",
                   expires_at as "expires_at: Ts",
                   last_used_at as "last_used_at: Ts",
-                  revoked_at as "revoked_at: Ts"
+                  revoked_at as "revoked_at: Ts",
+                  max_reads_per_minute, max_reads_per_hour
            FROM machine_identities WHERE token_hash = $1"#,
         token_hash
     )
@@ -198,6 +211,8 @@ pub async fn authenticate(
         expires_at: row.expires_at,
         last_used_at: row.last_used_at,
         revoked_at: row.revoked_at,
+        max_reads_per_minute: row.max_reads_per_minute,
+        max_reads_per_hour: row.max_reads_per_hour,
     };
 
     if !identity.is_active(Utc::now()) {
@@ -224,13 +239,79 @@ pub async fn authenticate(
     Ok((identity, ctx))
 }
 
+/// Charge `secrets` against an identity's read budget.
+///
+/// Returns `LimitExceeded` when the identity has just gone over, and the caller
+/// must not disclose anything. The units are counted even when the call is
+/// refused: a caller hammering the endpoint should stay refused rather than
+/// getting a fresh allowance for every rejected attempt.
+///
+/// Fails **closed**, unlike the auth limiter next door, which fails open. The
+/// reasoning differs because the stakes do: auth rate limiting blunts guessing,
+/// and denying logins during a database blip would be the larger harm. Here the
+/// budget is the only thing bounding how much an agent can take, a refused read
+/// is recoverable, and an unbounded drain is not. The read itself needs the same
+/// database anyway, so failing closed adds almost no new outage surface.
+pub async fn consume_read_budget(
+    db: &Database,
+    identity_id: Uuid,
+    secrets: i32,
+) -> Result<(), AppError> {
+    if secrets <= 0 {
+        return Ok(());
+    }
+
+    let row = sqlx::query!(
+        "SELECT max_reads_per_minute, max_reads_per_hour FROM machine_identities WHERE id = $1",
+        identity_id
+    )
+    .fetch_optional(&db.pool)
+    .await?
+    .ok_or(AppError::Unauthorized)?;
+
+    let limits = ReadLimits::resolve(row.max_reads_per_minute, row.max_reads_per_hour);
+    let key = identity_id.to_string();
+
+    let minute = SharedRateLimiter::counter(db.pool.clone(), "identity-reads-minute", 60.0);
+    let hour = SharedRateLimiter::counter(db.pool.clone(), "identity-reads-hour", 3600.0);
+
+    // Both windows are charged even when the first is already blown, so the
+    // hour counter stays a true account of what was attempted.
+    let (_, minute_count) = minute.consume(&key, secrets).await?;
+    let (_, hour_count) = hour.consume(&key, secrets).await?;
+
+    match limits.exceeded(minute_count, hour_count) {
+        None => Ok(()),
+        Some(window) => {
+            let (count, cap) = match window {
+                LimitWindow::Minute => (minute_count, limits.per_minute),
+                LimitWindow::Hour => (hour_count, limits.per_hour),
+            };
+            // At `warn`, not `info`: this is the signal that an agent is
+            // looping, and it should be reachable from an alert rule.
+            tracing::warn!(
+                identity = %identity_id,
+                window = window.label(),
+                count,
+                cap,
+                "machine identity is over its read budget; refusing"
+            );
+            Err(AppError::LimitExceeded(format!(
+                "This identity has read {count} secrets in the last {}, over its limit of {cap}.                  It is being throttled; an organization admin can raise the limit or revoke it.",
+                window.label()
+            )))
+        }
+    }
+}
+
 pub async fn list(db: &Database, ctx: &OrgContext) -> Result<Vec<MachineIdentity>, AppError> {
     let rows = sqlx::query!(
         r#"SELECT id, org_id, name, prefix, created_by,
                   created_at as "created_at: Ts",
                   expires_at as "expires_at: Ts",
                   last_used_at as "last_used_at: Ts",
-                  revoked_at as "revoked_at: Ts"
+                  revoked_at as "revoked_at: Ts",
+                  max_reads_per_minute, max_reads_per_hour
            FROM machine_identities
            WHERE org_id = $1
            ORDER BY created_at DESC"#,
@@ -253,6 +334,8 @@ pub async fn list(db: &Database, ctx: &OrgContext) -> Result<Vec<MachineIdentity
             expires_at: row.expires_at,
             last_used_at: row.last_used_at,
             revoked_at: row.revoked_at,
+            max_reads_per_minute: row.max_reads_per_minute,
+            max_reads_per_hour: row.max_reads_per_hour,
         });
     }
     Ok(out)
@@ -360,6 +443,8 @@ mod tests {
             "claude-code",
             &[scope(project, Some(dev), Capability::Read)],
             None,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -382,6 +467,8 @@ mod tests {
             &ctx,
             "agent",
             &[scope(project, Some(dev), Capability::Read)],
+            None,
+            None,
             None,
         )
         .await
@@ -406,6 +493,8 @@ mod tests {
             "agent",
             &[scope(project, Some(dev), Capability::Read)],
             None,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -423,6 +512,8 @@ mod tests {
             &ctx,
             "agent",
             &[scope(project, Some(dev), Capability::Write)],
+            None,
+            None,
             None,
         )
         .await
@@ -459,6 +550,8 @@ mod tests {
             "short-lived",
             &[scope(project, Some(dev), Capability::Read)],
             Some(-1.0),
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -488,6 +581,8 @@ mod tests {
             "cross-tenant",
             &[scope(foreign_project, Some(foreign_dev), Capability::Read)],
             None,
+            None,
+            None,
         )
         .await
         .unwrap_err();
@@ -516,6 +611,8 @@ mod tests {
             "mismatched",
             &[scope(project, Some(other_dev), Capability::Read)],
             None,
+            None,
+            None,
         )
         .await
         .unwrap_err();
@@ -527,7 +624,9 @@ mod tests {
         let db = Database::from_pool(pool);
         let (ctx, _project, _dev, _prod) = fixture(&db).await;
 
-        let err = create(&db, &ctx, "useless", &[], None).await.unwrap_err();
+        let err = create(&db, &ctx, "useless", &[], None, None, None)
+            .await
+            .unwrap_err();
         assert!(matches!(err, AppError::Validation(_)));
     }
 
@@ -552,6 +651,8 @@ mod tests {
             "agent",
             &[scope(project.id, None, Capability::Read)],
             None,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -563,6 +664,8 @@ mod tests {
                 &member_ctx,
                 "sneaky",
                 &[scope(project.id, None, Capability::Write)],
+                None,
+                None,
                 None
             )
             .await,
@@ -597,6 +700,8 @@ mod tests {
             "admins-agent",
             &[scope(project.id, None, Capability::Read)],
             None,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -620,6 +725,8 @@ mod tests {
             &ctx,
             "ours",
             &[scope(project, Some(dev), Capability::Read)],
+            None,
+            None,
             None,
         )
         .await
@@ -645,6 +752,8 @@ mod tests {
             "agent",
             &[scope(project, Some(dev), Capability::Read)],
             None,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -655,5 +764,236 @@ mod tests {
         // An unused credential is one an operator can revoke without asking.
         let listed = list(&db, &ctx).await.unwrap();
         assert!(listed[0].last_used_at.is_some());
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use crate::server::{org, project, secret, test_support::seed_user};
+    use oxconf_core::audit::AuditAction;
+    use oxconf_core::identity::Principal;
+    use sqlx::PgPool;
+
+    /// An org with a project, `count` secrets in dev, and an identity whose
+    /// read budget is `per_minute`.
+    async fn budgeted(
+        db: &Database,
+        count: usize,
+        per_minute: Option<i32>,
+    ) -> (OrgContext, Uuid, Uuid, Uuid, [u8; 32]) {
+        let user = seed_user(db, "owner").await;
+        let organization = org::create_personal(db, user, "owner@example.test")
+            .await
+            .unwrap();
+        let ctx = OrgContext::resolve(db, user, organization.id)
+            .await
+            .unwrap();
+        let master = crypto::encryption::generate_key();
+        let project = project::create(db, &ctx, "Acme API", None, &master)
+            .await
+            .unwrap();
+        let dev = project::environments(db, &ctx, project.id).await.unwrap()[0].id;
+
+        for i in 0..count {
+            secret::set(
+                db,
+                &ctx,
+                Principal::User(user),
+                project.id,
+                dev,
+                &format!("KEY_{i}"),
+                "value",
+                &master,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+
+        let minted = create(
+            db,
+            &ctx,
+            "agent",
+            &[Scope {
+                project_id: project.id,
+                environment_id: Some(dev),
+                capability: Capability::Read,
+            }],
+            None,
+            per_minute,
+            None,
+        )
+        .await
+        .unwrap();
+
+        (ctx, project.id, dev, minted.identity.id, master)
+    }
+
+    #[sqlx::test]
+    async fn a_looping_agent_is_cut_off(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let (ctx, project, dev, identity, master) = budgeted(&db, 1, Some(3)).await;
+        let actor = Principal::Machine(identity);
+
+        for i in 1..=3 {
+            secret::get(&db, &ctx, actor, project, dev, "KEY_0", &master, None)
+                .await
+                .unwrap_or_else(|e| panic!("read {i} is within budget: {e}"));
+        }
+
+        let err = secret::get(&db, &ctx, actor, project, dev, "KEY_0", &master, None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AppError::LimitExceeded(_)),
+            "the 4th read exceeds a budget of 3, got {err:?}"
+        );
+    }
+
+    #[sqlx::test]
+    async fn an_export_is_charged_per_secret_not_per_call(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        // Ten secrets, a budget of five: one export must not slip through as a
+        // single unit.
+        let (ctx, project, dev, identity, master) = budgeted(&db, 10, Some(5)).await;
+        let actor = Principal::Machine(identity);
+
+        let err = secret::export(&db, &ctx, actor, project, dev, &master, None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AppError::LimitExceeded(_)),
+            "exporting 10 secrets on a budget of 5 must be refused, got {err:?}"
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_refused_export_discloses_nothing(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let (ctx, project, dev, identity, master) = budgeted(&db, 10, Some(5)).await;
+        let actor = Principal::Machine(identity);
+
+        assert!(
+            secret::export(&db, &ctx, actor, project, dev, &master, None)
+                .await
+                .is_err()
+        );
+
+        // The refusal is recorded, and no export event is: the budget is
+        // charged before anything is decrypted.
+        let events = crate::server::audit::list(&db, &ctx, 100).await.unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.action == AuditAction::IdentityThrottled),
+            "a throttled agent must leave a trace, or nobody learns it happened"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.action == AuditAction::EnvironmentExported),
+            "a refused export must not be recorded as a disclosure"
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_person_is_not_metered(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let (ctx, project, dev, _identity, master) = budgeted(&db, 1, Some(1)).await;
+        let actor = Principal::User(ctx.user_id());
+
+        // A human clicking Reveal is bounded by being a human; the tight budget
+        // above belongs to the identity, not to the organization.
+        for _ in 0..5 {
+            secret::get(&db, &ctx, actor, project, dev, "KEY_0", &master, None)
+                .await
+                .unwrap();
+        }
+    }
+
+    #[sqlx::test]
+    async fn identities_do_not_share_a_budget(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let (ctx, project, dev, first, master) = budgeted(&db, 1, Some(1)).await;
+
+        let second = create(
+            &db,
+            &ctx,
+            "second-agent",
+            &[Scope {
+                project_id: project,
+                environment_id: Some(dev),
+                capability: Capability::Read,
+            }],
+            None,
+            Some(1),
+            None,
+        )
+        .await
+        .unwrap();
+
+        secret::get(
+            &db,
+            &ctx,
+            Principal::Machine(first),
+            project,
+            dev,
+            "KEY_0",
+            &master,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            secret::get(
+                &db,
+                &ctx,
+                Principal::Machine(first),
+                project,
+                dev,
+                "KEY_0",
+                &master,
+                None
+            )
+            .await
+            .is_err(),
+            "the first identity is exhausted"
+        );
+
+        // One runaway agent must not deny service to every other one.
+        secret::get(
+            &db,
+            &ctx,
+            Principal::Machine(second.identity.id),
+            project,
+            dev,
+            "KEY_0",
+            &master,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[sqlx::test]
+    async fn the_default_budget_allows_a_full_export(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        // No override: a legitimate caller pulling a whole environment must not
+        // be refused by a default nobody tuned.
+        let (ctx, project, dev, identity, master) = budgeted(&db, 50, None).await;
+
+        let exported = secret::export(
+            &db,
+            &ctx,
+            Principal::Machine(identity),
+            project,
+            dev,
+            &master,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(exported.len(), 50);
     }
 }

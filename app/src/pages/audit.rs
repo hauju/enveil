@@ -146,6 +146,7 @@ fn humanize(action: &str) -> String {
         "environment_deleted" => "deleted environment",
         "identity_created" => "created identity",
         "identity_revoked" => "revoked identity",
+        "identity_throttled" => "throttled — over read budget",
         other => other,
     }
     .to_string()

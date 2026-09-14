@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO rate_limits (key, window_start, count) VALUES ($1, to_timestamp(floor(extract(epoch from now()) / $2::float8) * $2::float8), $3) ON CONFLICT (key, window_start) DO UPDATE SET count = rate_limits.count + $3 RETURNING count",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Float8",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e4488f7c17c5a26c29471a59e899431efd84a5afea8f08eb13966e8e50e315d5"
+}

@@ -11,6 +11,7 @@ use crate::secrets::{
     EnvironmentInfo, IdentityInfo, ProjectInfo, ScopeInput, create_identity, list_environments,
     list_identities, list_projects, revoke_identity,
 };
+use oxconf_core::identity::{DEFAULT_MAX_READS_PER_HOUR, DEFAULT_MAX_READS_PER_MINUTE};
 
 /// TTL choices. "Never" is last and not the default: an agent credential that
 /// outlives the task it was minted for is the one that turns up in a leak.
@@ -63,6 +64,7 @@ pub fn Identities() -> Element {
                                     th { {crate::i18n::tr("Name")} }
                                     th { {crate::i18n::tr("Token")} }
                                     th { {crate::i18n::tr("Scopes")} }
+                                    th { {crate::i18n::tr("Budget")} }
                                     th { {crate::i18n::tr("Last used")} }
                                     th { {crate::i18n::tr("Expires")} }
                                     th {}
@@ -95,6 +97,8 @@ fn MintForm(projects: Vec<ProjectInfo>, on_created: EventHandler<()>) -> Element
     let mut environment_id = use_signal(String::new);
     let mut capability = use_signal(|| "read".to_string());
     let mut ttl_label = use_signal(|| "30 days".to_string());
+    let mut reads_per_minute = use_signal(String::new);
+    let mut reads_per_hour = use_signal(String::new);
     let mut minting = use_signal(|| false);
     let mut minted = use_signal(|| None::<String>);
     let mut error = use_signal(|| None::<String>);
@@ -138,6 +142,10 @@ fn MintForm(projects: Vec<ProjectInfo>, on_created: EventHandler<()>) -> Element
             .iter()
             .find(|(label, _)| *label == ttl_label.peek().as_str())
             .and_then(|(_, seconds)| *seconds);
+        // Blank means "leave it on the default", which is why these are
+        // parsed leniently rather than validated into an error.
+        let per_minute = reads_per_minute.peek().trim().parse::<i32>().ok();
+        let per_hour = reads_per_hour.peek().trim().parse::<i32>().ok();
 
         minting.set(true);
         error.set(None);
@@ -148,7 +156,7 @@ fn MintForm(projects: Vec<ProjectInfo>, on_created: EventHandler<()>) -> Element
                 environment_id: (!environment.is_empty()).then_some(environment),
                 capability,
             };
-            match create_identity(None, label, vec![scope], ttl).await {
+            match create_identity(None, label, vec![scope], ttl, per_minute, per_hour).await {
                 Ok(created) => {
                     minted.set(Some(created.token));
                     name.set(String::new());
@@ -224,6 +232,26 @@ fn MintForm(projects: Vec<ProjectInfo>, on_created: EventHandler<()>) -> Element
                             }
                         }
                     }
+                    label { class: "form-control",
+                        span { class: "label-text mb-1", {crate::i18n::tr("Secrets per minute")} }
+                        input {
+                            r#type: "number",
+                            class: "input input-bordered",
+                            placeholder: "{DEFAULT_MAX_READS_PER_MINUTE}",
+                            value: "{reads_per_minute}",
+                            oninput: move |e| reads_per_minute.set(e.value()),
+                        }
+                    }
+                    label { class: "form-control",
+                        span { class: "label-text mb-1", {crate::i18n::tr("Secrets per hour")} }
+                        input {
+                            r#type: "number",
+                            class: "input input-bordered",
+                            placeholder: "{DEFAULT_MAX_READS_PER_HOUR}",
+                            value: "{reads_per_hour}",
+                            oninput: move |e| reads_per_hour.set(e.value()),
+                        }
+                    }
                     div { class: "form-control justify-end",
                         button {
                             class: "btn btn-primary",
@@ -232,6 +260,10 @@ fn MintForm(projects: Vec<ProjectInfo>, on_created: EventHandler<()>) -> Element
                             if minting() { {crate::i18n::tr("Creating…")} } else { {crate::i18n::tr("Create identity")} }
                         }
                     }
+                }
+
+                p { class: "text-xs text-base-content/60 mt-3",
+                    {crate::i18n::tr("The read budget bounds repeated mass reads and makes a runaway agent visible. It does not prevent one authorised export of what is already in scope — that is what the scope above is for.")}
                 }
 
                 if let Some(token) = minted() {
@@ -306,6 +338,9 @@ fn IdentityRow(
             }
             td { code { class: "font-mono text-xs", "{identity.prefix}…" } }
             td { class: "text-xs", "{scopes}" }
+            td { class: "text-xs whitespace-nowrap",
+                "{identity.max_reads_per_minute}/min · {identity.max_reads_per_hour}/h"
+            }
             td { class: "text-xs",
                 match identity.last_used_at.clone() {
                     Some(at) => rsx! { {crate::i18n::date(&at)} },

@@ -29,6 +29,8 @@ pub enum AuditAction {
     EnvironmentDeleted,
     IdentityCreated,
     IdentityRevoked,
+    /// An identity was refused a read because it was over its budget.
+    IdentityThrottled,
 }
 
 impl AuditAction {
@@ -46,6 +48,7 @@ impl AuditAction {
             Self::EnvironmentDeleted => "environment_deleted",
             Self::IdentityCreated => "identity_created",
             Self::IdentityRevoked => "identity_revoked",
+            Self::IdentityThrottled => "identity_throttled",
         }
     }
 
@@ -62,6 +65,7 @@ impl AuditAction {
             "environment_deleted" => Self::EnvironmentDeleted,
             "identity_created" => Self::IdentityCreated,
             "identity_revoked" => Self::IdentityRevoked,
+            "identity_throttled" => Self::IdentityThrottled,
             _ => return None,
         })
     }
@@ -110,6 +114,7 @@ mod tests {
             AuditAction::EnvironmentDeleted,
             AuditAction::IdentityCreated,
             AuditAction::IdentityRevoked,
+            AuditAction::IdentityThrottled,
         ] {
             assert_eq!(AuditAction::from_db_str(action.as_db_str()), Some(action));
         }

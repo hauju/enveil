@@ -374,6 +374,10 @@ pub struct IdentityInfo {
     pub expires_at: Option<String>,
     pub last_used_at: Option<String>,
     pub revoked_at: Option<String>,
+    /// Effective read budget, defaults already resolved, so the UI shows what
+    /// the identity is actually held to rather than a blank meaning "default".
+    pub max_reads_per_minute: i32,
+    pub max_reads_per_hour: i32,
 }
 
 /// Returned once, at creation. `token` is not recoverable afterwards.
@@ -385,6 +389,7 @@ pub struct NewIdentity {
 
 #[cfg(feature = "server")]
 fn to_identity_info(identity: oxconf_core::identity::MachineIdentity) -> IdentityInfo {
+    let limits = identity.read_limits();
     IdentityInfo {
         id: identity.id.to_string(),
         name: identity.name,
@@ -405,6 +410,8 @@ fn to_identity_info(identity: oxconf_core::identity::MachineIdentity) -> Identit
         expires_at: identity.expires_at.map(|t| t.to_rfc3339()),
         last_used_at: identity.last_used_at.map(|t| t.to_rfc3339()),
         revoked_at: identity.revoked_at.map(|t| t.to_rfc3339()),
+        max_reads_per_minute: limits.per_minute,
+        max_reads_per_hour: limits.per_hour,
     }
 }
 
@@ -437,6 +444,8 @@ pub async fn create_identity(
     name: String,
     scopes: Vec<ScopeInput>,
     ttl_seconds: Option<f64>,
+    max_reads_per_minute: Option<i32>,
+    max_reads_per_hour: Option<i32>,
 ) -> Result<NewIdentity, ServerFnError> {
     let (state, ctx) = caller_org(session, org_id).await?;
     let parsed = scopes
@@ -444,9 +453,16 @@ pub async fn create_identity(
         .map(to_scope)
         .collect::<Result<Vec<_>, ServerFnError>>()?;
 
-    let minted =
-        crate::server::machine_identity::create(&state.db, &ctx, &name, &parsed, ttl_seconds)
-            .await?;
+    let minted = crate::server::machine_identity::create(
+        &state.db,
+        &ctx,
+        &name,
+        &parsed,
+        ttl_seconds,
+        max_reads_per_minute,
+        max_reads_per_hour,
+    )
+    .await?;
 
     crate::server::audit::record(
         &state.db,

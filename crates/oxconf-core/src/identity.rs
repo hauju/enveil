@@ -18,6 +18,79 @@ use uuid::Uuid;
 /// so a leaked token is identifiable on sight and in log scanners.
 pub const MACHINE_TOKEN_PREFIX: &str = "oxm_";
 
+/// Secrets an identity may have disclosed to it per minute, unless its own row
+/// says otherwise.
+///
+/// Generous on purpose: a legitimate caller exporting a large environment
+/// pulls a few hundred secrets in one call, and a default that refused that
+/// would be turned off rather than tuned. The minute window is there to stop a
+/// runaway loop, not to ration ordinary use.
+pub const DEFAULT_MAX_READS_PER_MINUTE: i32 = 600;
+
+/// Secrets per hour. This is the window that bounds a sustained drain.
+pub const DEFAULT_MAX_READS_PER_HOUR: i32 = 5_000;
+
+/// How many secrets an identity may have disclosed to it, per window.
+///
+/// What this bounds is worth being precise about: it limits *repeated* mass
+/// reads and slow enumeration, and it makes a runaway agent visible and
+/// stoppable. It cannot prevent one authorised export of everything already in
+/// scope — that is what the scope list is for. The two mechanisms answer
+/// different questions and neither substitutes for the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadLimits {
+    pub per_minute: i32,
+    pub per_hour: i32,
+}
+
+/// Which window an identity ran out of budget in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitWindow {
+    Minute,
+    Hour,
+}
+
+impl LimitWindow {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Minute => "minute",
+            Self::Hour => "hour",
+        }
+    }
+}
+
+impl ReadLimits {
+    /// Resolve an identity's overrides against the defaults.
+    ///
+    /// A non-positive override is treated as absent rather than as "deny
+    /// everything": a zero arriving from a form or a migration should not
+    /// silently brick an agent, and an explicit block is what revocation is.
+    pub fn resolve(per_minute: Option<i32>, per_hour: Option<i32>) -> Self {
+        Self {
+            per_minute: per_minute
+                .filter(|value| *value > 0)
+                .unwrap_or(DEFAULT_MAX_READS_PER_MINUTE),
+            per_hour: per_hour
+                .filter(|value| *value > 0)
+                .unwrap_or(DEFAULT_MAX_READS_PER_HOUR),
+        }
+    }
+
+    /// Whether the counts just recorded put the identity over budget.
+    ///
+    /// The minute window is reported first: it is the tighter signal and the
+    /// one an operator can act on immediately.
+    pub fn exceeded(&self, minute_count: i32, hour_count: i32) -> Option<LimitWindow> {
+        if minute_count > self.per_minute {
+            Some(LimitWindow::Minute)
+        } else if hour_count > self.per_hour {
+            Some(LimitWindow::Hour)
+        } else {
+            None
+        }
+    }
+}
+
 /// What a scope allows. `Write` implies `Read`: an identity that may rotate a
 /// secret can necessarily see whether the rotation took.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -74,6 +147,10 @@ pub struct MachineIdentity {
     pub expires_at: Option<DateTime<Utc>>,
     pub last_used_at: Option<DateTime<Utc>>,
     pub revoked_at: Option<DateTime<Utc>>,
+    /// Per-identity override of [`DEFAULT_MAX_READS_PER_MINUTE`].
+    pub max_reads_per_minute: Option<i32>,
+    /// Per-identity override of [`DEFAULT_MAX_READS_PER_HOUR`].
+    pub max_reads_per_hour: Option<i32>,
 }
 
 impl MachineIdentity {
@@ -84,6 +161,11 @@ impl MachineIdentity {
             return false;
         }
         self.expires_at.is_none_or(|expiry| expiry > now)
+    }
+
+    /// The read budget this identity is held to.
+    pub fn read_limits(&self) -> ReadLimits {
+        ReadLimits::resolve(self.max_reads_per_minute, self.max_reads_per_hour)
     }
 
     /// Whether this identity may perform `capability` on the given environment.
@@ -159,6 +241,8 @@ mod tests {
             expires_at: None,
             last_used_at: None,
             revoked_at: None,
+            max_reads_per_minute: None,
+            max_reads_per_hour: None,
         }
     }
 
@@ -172,6 +256,45 @@ mod tests {
             );
         }
         assert_eq!(Principal::from_db("other", Uuid::new_v4()), None);
+    }
+
+    #[test]
+    fn limits_fall_back_to_the_defaults() {
+        let limits = ReadLimits::resolve(None, None);
+        assert_eq!(limits.per_minute, DEFAULT_MAX_READS_PER_MINUTE);
+        assert_eq!(limits.per_hour, DEFAULT_MAX_READS_PER_HOUR);
+
+        let tightened = ReadLimits::resolve(Some(10), Some(100));
+        assert_eq!(tightened.per_minute, 10);
+        assert_eq!(tightened.per_hour, 100);
+    }
+
+    #[test]
+    fn a_nonsense_override_does_not_brick_an_identity() {
+        // A zero arriving from a form or a backfill should not silently deny
+        // everything; refusing outright is what revocation is for.
+        let limits = ReadLimits::resolve(Some(0), Some(-5));
+        assert_eq!(limits.per_minute, DEFAULT_MAX_READS_PER_MINUTE);
+        assert_eq!(limits.per_hour, DEFAULT_MAX_READS_PER_HOUR);
+    }
+
+    #[test]
+    fn the_budget_is_spent_only_once_it_is_passed() {
+        let limits = ReadLimits::resolve(Some(10), Some(100));
+        assert_eq!(limits.exceeded(10, 10), None, "exactly at the cap is fine");
+        assert_eq!(limits.exceeded(11, 11), Some(LimitWindow::Minute));
+        // The hour window catches a drain paced to stay under the minute cap.
+        assert_eq!(limits.exceeded(1, 101), Some(LimitWindow::Hour));
+        // The tighter window is the one reported when both are blown.
+        assert_eq!(limits.exceeded(50, 500), Some(LimitWindow::Minute));
+    }
+
+    #[test]
+    fn an_identity_reports_the_budget_it_is_held_to() {
+        let mut id = identity(vec![]);
+        assert_eq!(id.read_limits().per_minute, DEFAULT_MAX_READS_PER_MINUTE);
+        id.max_reads_per_minute = Some(5);
+        assert_eq!(id.read_limits().per_minute, 5);
     }
 
     #[test]

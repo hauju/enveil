@@ -10,6 +10,10 @@
 //! Writes append. A new value archives the one it replaces into
 //! `secret_versions` and advances the version counter, so a rotation that broke
 //! production can be read back and the audit row has a specific version to name.
+//!
+//! Reads also meter themselves, for the same reason they audit themselves: the
+//! budget that stops a runaway agent belongs next to the decrypt, not in each
+//! front end that might forget it.
 
 use std::collections::BTreeMap;
 
@@ -24,7 +28,32 @@ use crate::server::audit::{self, Record};
 use crate::server::db::Database;
 use crate::server::envelope::{decrypt_value, encrypt_value};
 use crate::server::org_context::OrgContext;
-use crate::server::project;
+use crate::server::{machine_identity, project};
+
+/// Charge a machine identity's read budget before anything is disclosed, and
+/// record the refusal if it is over.
+///
+/// A person's credential is not metered here: a human clicking Reveal is
+/// bounded by being a human, and the organization role already governs what
+/// they may reach.
+/// `refusal` is the audit row to write if the budget is blown; it carries the
+/// actor, so there is no separate principal argument to get out of step with it.
+async fn meter(db: &Database, secrets: i32, refusal: Record<'_>) -> Result<(), AppError> {
+    let Principal::Machine(identity_id) = refusal.actor else {
+        return Ok(());
+    };
+
+    match machine_identity::consume_read_budget(db, identity_id, secrets).await {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            // Recorded, not just refused: an operator learns a runaway agent
+            // happened from the trail, and a refusal that left no trace would
+            // be the one nobody notices.
+            audit::record(db, refusal).await;
+            Err(error)
+        }
+    }
+}
 
 /// Metadata for one secret plus which environments currently hold a value.
 /// Never carries the value itself — this is what a list view renders.
@@ -184,6 +213,21 @@ pub async fn get(
     .await?
     .ok_or(AppError::NotFound)?;
 
+    meter(
+        db,
+        1,
+        Record {
+            org_id: ctx.org_id(),
+            actor,
+            action: AuditAction::IdentityThrottled,
+            project_id: Some(project_id),
+            environment_id: Some(environment_id),
+            secret_key: Some(key),
+            source_ip,
+        },
+    )
+    .await?;
+
     let plaintext = decrypt_value(&ciphertext, &dek)?;
 
     audit::record(
@@ -230,6 +274,24 @@ pub async fn export(
         environment_id
     )
     .fetch_all(&db.pool)
+    .await?;
+
+    meter(
+        db,
+        // An export discloses as many secrets as it carries; charging it one
+        // unit would make the cheapest way to drain a project the one the
+        // budget barely notices.
+        rows.len().try_into().unwrap_or(i32::MAX),
+        Record {
+            org_id: ctx.org_id(),
+            actor,
+            action: AuditAction::IdentityThrottled,
+            project_id: Some(project_id),
+            environment_id: Some(environment_id),
+            secret_key: None,
+            source_ip,
+        },
+    )
     .await?;
 
     let mut out = BTreeMap::new();
@@ -425,7 +487,23 @@ mod tests {
         let db = Database::from_pool(pool);
         let master = crypto::encryption::generate_key();
         let (ctx, project, dev) = fixture(&db, &master).await;
-        let agent = Uuid::new_v4();
+        let agent = crate::server::machine_identity::create(
+            &db,
+            &ctx,
+            "reader",
+            &[oxconf_core::identity::Scope {
+                project_id: project,
+                environment_id: Some(dev),
+                capability: oxconf_core::identity::Capability::Read,
+            }],
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .identity
+        .id;
 
         set(
             &db,

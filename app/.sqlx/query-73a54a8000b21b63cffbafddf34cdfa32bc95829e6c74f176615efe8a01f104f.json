@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO machine_identities (org_id, name, prefix, token_hash, created_by, expires_at)\n           VALUES ($1, $2, $3, $4, $5, NOW() + make_interval(secs => $6))\n           RETURNING id,\n                     created_at as \"created_at: Ts\",\n                     expires_at as \"expires_at: Ts\"",
+  "query": "INSERT INTO machine_identities\n             (org_id, name, prefix, token_hash, created_by, expires_at,\n              max_reads_per_minute, max_reads_per_hour)\n           VALUES ($1, $2, $3, $4, $5, NOW() + make_interval(secs => $6), $7, $8)\n           RETURNING id,\n                     created_at as \"created_at: Ts\",\n                     expires_at as \"expires_at: Ts\"",
   "describe": {
     "columns": [
       {
@@ -26,7 +26,9 @@
         "Text",
         "Text",
         "Uuid",
-        "Float8"
+        "Float8",
+        "Int4",
+        "Int4"
       ]
     },
     "nullable": [
@@ -35,5 +37,5 @@
       true
     ]
   },
-  "hash": "2083c632626a0ced1fb88352e26862956c08c9b0ab2e3dbe76745b1ccc672a2f"
+  "hash": "73a54a8000b21b63cffbafddf34cdfa32bc95829e6c74f176615efe8a01f104f"
 }

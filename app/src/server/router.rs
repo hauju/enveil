@@ -778,6 +778,8 @@ mod tests {
                 capability,
             }],
             None,
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -960,6 +962,45 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), 401);
+    }
+
+    /// A budget-exhausted identity is refused at the edge with 429, not with a
+    /// 500 or a silent empty body — an agent's operator needs to be able to
+    /// tell "throttled" from "broken".
+    #[sqlx::test]
+    async fn the_token_api_throttles_a_runaway_identity(pool: PgPool) {
+        let db = Database::from_pool(pool.clone());
+        let (token, project) =
+            seed_machine_identity(&pool, oxconf_core::identity::Capability::Read).await;
+
+        // Tighten the budget to a single secret so the second read is over it.
+        sqlx::query("UPDATE machine_identities SET max_reads_per_minute = 1")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+
+        let base = serve(pool).await;
+        let url = format!("{base}/api/v1/projects/{project}/environments/dev/secrets/DATABASE_URL");
+
+        let first = client()
+            .get(&url)
+            .header("authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(first.status(), 200, "the first read is within budget");
+
+        let second = client()
+            .get(&url)
+            .header("authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(second.status(), 429, "the second is over it");
+
+        // The message names the cap, so the operator knows what to change.
+        let body = second.text().await.unwrap();
+        assert!(body.contains("throttled"), "got {body}");
     }
 
     /// The server must answer with the version the *client* asked for, not its

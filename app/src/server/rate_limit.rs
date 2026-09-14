@@ -53,6 +53,17 @@ impl SharedRateLimiter {
     /// `window_start` is computed in SQL from the database clock, so replicas
     /// with skewed clocks still agree on which window they're writing to.
     pub async fn check(&self, key: &str) -> Result<bool, AppError> {
+        Ok(self.consume(key, 1).await?.0)
+    }
+
+    /// Charge `units` against `key`'s budget and report whether it is still
+    /// within quota, along with the resulting count.
+    ///
+    /// Requests are not all the same size here: exporting an environment
+    /// discloses as many secrets as it holds, and charging that one unit would
+    /// make the cheapest way to drain a project also the one the budget barely
+    /// notices.
+    pub async fn consume(&self, key: &str, units: i32) -> Result<(bool, i32), AppError> {
         let scoped = format!("{}:{}", self.scope, key);
 
         // `extract(epoch …)` yields NUMERIC, so the window parameter must be cast
@@ -60,16 +71,31 @@ impl SharedRateLimiter {
         // f64 bind at runtime.
         let count = sqlx::query_scalar!(
             "INSERT INTO rate_limits (key, window_start, count) \
-             VALUES ($1, to_timestamp(floor(extract(epoch from now()) / $2::float8) * $2::float8), 1) \
-             ON CONFLICT (key, window_start) DO UPDATE SET count = rate_limits.count + 1 \
+             VALUES ($1, to_timestamp(floor(extract(epoch from now()) / $2::float8) * $2::float8), $3) \
+             ON CONFLICT (key, window_start) DO UPDATE SET count = rate_limits.count + $3 \
              RETURNING count",
             scoped,
             self.window_secs,
+            units,
         )
         .fetch_one(&self.pool)
         .await?;
 
-        Ok(count <= self.limit)
+        Ok((count <= self.limit, count))
+    }
+
+    /// A plain counter over the same table: it records and reports, and the
+    /// caller decides the quota.
+    ///
+    /// For budgets that differ per caller — a machine identity's read limit is
+    /// a property of the identity, not of one shared limiter.
+    pub fn counter(pool: PgPool, scope: &str, window_secs: f64) -> Self {
+        Self {
+            pool,
+            scope: scope.to_string(),
+            limit: i32::MAX,
+            window_secs,
+        }
     }
 }
 

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT max_reads_per_minute, max_reads_per_hour FROM machine_identities WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "max_reads_per_minute",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "max_reads_per_hour",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "5aa38ddbf0439b043bfc606bcbe969738b84a75b22649b5dc7cd15f888f8b729"
+}

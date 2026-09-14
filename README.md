@@ -16,6 +16,14 @@ authority than something running unattended should hold. oxconf issues *machine
 identities* instead: a token with an explicit scope list, its own expiry, and
 revocation that does not disturb the person who created it.
 
+**A scope is not a limit.** An identity scoped to one environment can still
+read every secret in it, in a loop, in seconds. Each identity therefore carries
+a read budget — secrets disclosed per minute and per hour — charged per secret,
+so an export costs what it discloses rather than one unit. Going over is
+refused and recorded. Be clear about what this buys: it bounds repeated mass
+reads and slow enumeration and makes a runaway agent visible; it does not
+prevent one authorised export of what is already in scope.
+
 **The read is the interesting event.** A write is something someone did
 deliberately; a read is how a credential actually leaves the system. Every read
 is recorded — who, what, when, from where — and the audit write lives inside the
