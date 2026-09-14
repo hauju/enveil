@@ -1830,7 +1830,6 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 [[package]]
 name = "dx-auth"
 version = "0.10.4"
-source = "git+https://github.com/hauju/dx-kit.git?tag=dx-auth-v0.10.4#1d7aa3b193aa04304c402a220258d67c96a529a0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1838,7 +1837,7 @@ dependencies = [
  "chrono",
  "ciborium",
  "dioxus",
- "dx-crypto 0.1.0 (git+https://github.com/hauju/dx-kit.git?tag=dx-auth-v0.10.4)",
+ "dx-crypto",
  "gloo-timers 0.4.0",
  "governor",
  "js-sys",
@@ -1863,20 +1862,6 @@ dependencies = [
 [[package]]
 name = "dx-crypto"
 version = "0.1.0"
-source = "git+https://github.com/hauju/dx-kit.git?tag=dx-auth-v0.10.4#1d7aa3b193aa04304c402a220258d67c96a529a0"
-dependencies = [
- "aes-gcm",
- "argon2",
- "base64 0.22.1",
- "rand 0.9.5",
- "sha2",
- "thiserror 2.0.20",
-]
-
-[[package]]
-name = "dx-crypto"
-version = "0.1.0"
-source = "git+https://github.com/hauju/dx-kit.git?tag=dx-crypto-v0.1.0#d7a184cc8b3e07a5d679b634b246b9ea11d7167c"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1889,7 +1874,6 @@ dependencies = [
 [[package]]
 name = "dx-smtp"
 version = "0.1.0"
-source = "git+https://github.com/hauju/dx-kit.git?tag=dx-smtp-v0.1.0#d7a184cc8b3e07a5d679b634b246b9ea11d7167c"
 dependencies = [
  "lettre",
  "secrecy",
@@ -3742,7 +3726,7 @@ dependencies = [
  "dioxus-free-icons",
  "dotenvy",
  "dx-auth",
- "dx-crypto 0.1.0 (git+https://github.com/hauju/dx-kit.git?tag=dx-crypto-v0.1.0)",
+ "dx-crypto",
  "dx-smtp",
  "gloo-timers 0.3.0",
  "governor",

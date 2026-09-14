@@ -348,3 +348,154 @@ fn to_entry(event: oxconf_core::audit::AuditEvent) -> AuditEntry {
         disclosing: event.action.discloses_secrets(),
     }
 }
+
+// ============================================================================
+// Machine identities
+// ============================================================================
+
+/// One grant on an identity, as the browser sends and receives it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScopeInput {
+    pub project_id: String,
+    /// `None` grants every environment in the project.
+    pub environment_id: Option<String>,
+    /// "read" or "write".
+    pub capability: String,
+}
+
+/// A machine identity without its token, which exists only at creation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IdentityInfo {
+    pub id: String,
+    pub name: String,
+    pub prefix: String,
+    pub scopes: Vec<ScopeInput>,
+    pub created_at: String,
+    pub expires_at: Option<String>,
+    pub last_used_at: Option<String>,
+    pub revoked_at: Option<String>,
+}
+
+/// Returned once, at creation. `token` is not recoverable afterwards.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewIdentity {
+    pub token: String,
+    pub identity: IdentityInfo,
+}
+
+#[cfg(feature = "server")]
+fn to_identity_info(identity: oxconf_core::identity::MachineIdentity) -> IdentityInfo {
+    IdentityInfo {
+        id: identity.id.to_string(),
+        name: identity.name,
+        prefix: identity.prefix,
+        scopes: identity
+            .scopes
+            .into_iter()
+            .map(|scope| ScopeInput {
+                project_id: scope.project_id.to_string(),
+                environment_id: scope.environment_id.map(|id| id.to_string()),
+                capability: match scope.capability {
+                    oxconf_core::identity::Capability::Read => "read".to_string(),
+                    oxconf_core::identity::Capability::Write => "write".to_string(),
+                },
+            })
+            .collect(),
+        created_at: identity.created_at.to_rfc3339(),
+        expires_at: identity.expires_at.map(|t| t.to_rfc3339()),
+        last_used_at: identity.last_used_at.map(|t| t.to_rfc3339()),
+        revoked_at: identity.revoked_at.map(|t| t.to_rfc3339()),
+    }
+}
+
+#[cfg(feature = "server")]
+fn to_scope(input: &ScopeInput) -> Result<oxconf_core::identity::Scope, ServerFnError> {
+    let capability = match input.capability.as_str() {
+        "read" => oxconf_core::identity::Capability::Read,
+        "write" => oxconf_core::identity::Capability::Write,
+        other => {
+            return Err(ServerFnError::from(AppError::Validation(format!(
+                "unknown capability '{other}'; expected read or write"
+            ))));
+        }
+    };
+    Ok(oxconf_core::identity::Scope {
+        project_id: parse_id("project id", &input.project_id)?,
+        environment_id: input
+            .environment_id
+            .as_deref()
+            .map(|id| parse_id("environment id", id))
+            .transpose()?,
+        capability,
+    })
+}
+
+/// Mint a machine identity. The token is shown once and never again.
+#[post("/api/identities/create", session: auth::UserSession)]
+pub async fn create_identity(
+    org_id: Option<String>,
+    name: String,
+    scopes: Vec<ScopeInput>,
+    ttl_seconds: Option<f64>,
+) -> Result<NewIdentity, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let parsed = scopes
+        .iter()
+        .map(to_scope)
+        .collect::<Result<Vec<_>, ServerFnError>>()?;
+
+    let minted =
+        crate::server::machine_identity::create(&state.db, &ctx, &name, &parsed, ttl_seconds)
+            .await?;
+
+    crate::server::audit::record(
+        &state.db,
+        crate::server::audit::Record {
+            org_id: ctx.org_id(),
+            actor: actor(&ctx),
+            action: oxconf_core::audit::AuditAction::IdentityCreated,
+            project_id: None,
+            environment_id: None,
+            secret_key: None,
+            source_ip: None,
+        },
+    )
+    .await;
+
+    Ok(NewIdentity {
+        token: minted.token,
+        identity: to_identity_info(minted.identity),
+    })
+}
+
+#[post("/api/identities", session: auth::UserSession)]
+pub async fn list_identities(org_id: Option<String>) -> Result<Vec<IdentityInfo>, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let identities = crate::server::machine_identity::list(&state.db, &ctx).await?;
+    Ok(identities.into_iter().map(to_identity_info).collect())
+}
+
+#[post("/api/identities/revoke", session: auth::UserSession)]
+pub async fn revoke_identity(
+    org_id: Option<String>,
+    identity_id: String,
+) -> Result<(), ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let identity_id = parse_id("identity id", &identity_id)?;
+    crate::server::machine_identity::revoke(&state.db, &ctx, identity_id).await?;
+
+    crate::server::audit::record(
+        &state.db,
+        crate::server::audit::Record {
+            org_id: ctx.org_id(),
+            actor: actor(&ctx),
+            action: oxconf_core::audit::AuditAction::IdentityRevoked,
+            project_id: None,
+            environment_id: None,
+            secret_key: None,
+            source_ip: None,
+        },
+    )
+    .await;
+    Ok(())
+}

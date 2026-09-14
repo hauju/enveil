@@ -722,6 +722,192 @@ mod tests {
         token
     }
 
+    /// A machine identity scoped to one environment, plus the project and both
+    /// environment ids, so a test can aim at the one it was not granted.
+    async fn seed_machine_identity(
+        pool: &PgPool,
+        capability: oxconf_core::identity::Capability,
+    ) -> (String, String) {
+        let db = Database::from_pool(pool.clone());
+        let user = crate::server::test_support::seed_user(&db, "agent-owner").await;
+        let org = crate::server::org::create_personal(&db, user, "agent@example.test")
+            .await
+            .unwrap();
+        let ctx = crate::server::org_context::OrgContext::resolve(&db, user, org.id)
+            .await
+            .unwrap();
+        // The same key the served app holds, so seeded ciphertext is readable
+        // through the endpoint under test.
+        let master = crate::server::test_support::TEST_MASTER_KEY;
+        let project = crate::server::project::create(&db, &ctx, "Acme API", None, &master)
+            .await
+            .unwrap();
+        let envs = crate::server::project::environments(&db, &ctx, project.id)
+            .await
+            .unwrap();
+        let dev = envs.iter().find(|e| e.slug == "dev").unwrap().id;
+
+        // Seed a value in production too, so a refusal is a refusal rather
+        // than an absence.
+        let prod = envs.iter().find(|e| e.slug == "prod").unwrap().id;
+        for environment in [dev, prod] {
+            crate::server::secret::set(
+                &db,
+                &ctx,
+                oxconf_core::identity::Principal::User(user),
+                project.id,
+                environment,
+                "DATABASE_URL",
+                "postgres://seeded",
+                &master,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+
+        let minted = crate::server::machine_identity::create(
+            &db,
+            &ctx,
+            "dev-only-agent",
+            &[oxconf_core::identity::Scope {
+                project_id: project.id,
+                environment_id: Some(dev),
+                capability,
+            }],
+            None,
+        )
+        .await
+        .unwrap();
+
+        (minted.token, project.slug)
+    }
+
+    /// The reason scoped machine identities exist: a credential granted one
+    /// environment must not reach another, even though both live in a project
+    /// its organization owns.
+    #[sqlx::test]
+    async fn an_agent_scoped_to_dev_cannot_read_production(pool: PgPool) {
+        let (token, project) =
+            seed_machine_identity(&pool, oxconf_core::identity::Capability::Read).await;
+        let base = serve(pool).await;
+        let session = mcp_handshake(&base, &token, "2025-06-18").await;
+
+        let call = |environment: &'static str| {
+            let base = base.clone();
+            let token = token.clone();
+            let session = session.clone();
+            let project = project.clone();
+            async move {
+                mcp_call(
+                    &base,
+                    &token,
+                    Some(&session),
+                    serde_json::json!({
+                        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                        "params": {
+                            "name": "get_secret",
+                            "arguments": {
+                                "project": project,
+                                "environment": environment,
+                                "key": "DATABASE_URL"
+                            }
+                        }
+                    }),
+                )
+                .await
+            }
+        };
+
+        let (_, _, granted) = call("dev").await;
+        let granted = granted.expect("dev read returned no payload");
+        assert!(
+            granted["error"].is_null(),
+            "the scoped environment must be readable: {granted}"
+        );
+
+        let (_, _, refused) = call("prod").await;
+        let refused = refused.expect("prod read returned no payload");
+        assert!(
+            !refused["error"].is_null(),
+            "production must be refused, got {refused}"
+        );
+    }
+
+    /// Read does not imply write: an agent that may look at dev must not be
+    /// able to rotate it.
+    #[sqlx::test]
+    async fn a_read_scoped_agent_cannot_write(pool: PgPool) {
+        let (token, project) =
+            seed_machine_identity(&pool, oxconf_core::identity::Capability::Read).await;
+        let base = serve(pool).await;
+        let session = mcp_handshake(&base, &token, "2025-06-18").await;
+
+        let (_, _, body) = mcp_call(
+            &base,
+            &token,
+            Some(&session),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {
+                    "name": "set_secret",
+                    "arguments": {
+                        "project": project,
+                        "environment": "dev",
+                        "key": "DATABASE_URL",
+                        "value": "postgres://rotated"
+                    }
+                }
+            }),
+        )
+        .await;
+
+        let body = body.expect("set_secret returned no payload");
+        assert!(
+            !body["error"].is_null(),
+            "write must be refused, got {body}"
+        );
+    }
+
+    /// A revoked identity stops working mid-session: the credential is checked
+    /// per call, so an established MCP session does not outlive it.
+    #[sqlx::test]
+    async fn revoking_an_identity_ends_an_open_session(pool: PgPool) {
+        let (token, project) =
+            seed_machine_identity(&pool, oxconf_core::identity::Capability::Read).await;
+        let db = Database::from_pool(pool.clone());
+        let base = serve(pool).await;
+        let session = mcp_handshake(&base, &token, "2025-06-18").await;
+
+        let request = serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {
+                "name": "get_secret",
+                "arguments": { "project": project, "environment": "dev", "key": "DATABASE_URL" }
+            }
+        });
+
+        let (_, _, before) = mcp_call(&base, &token, Some(&session), request.clone()).await;
+        assert!(before.expect("no payload")["error"].is_null());
+
+        let identity = sqlx::query_scalar::<_, uuid::Uuid>("SELECT id FROM machine_identities")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE machine_identities SET revoked_at = NOW() WHERE id = $1")
+            .bind(identity)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+
+        let (_, _, after) = mcp_call(&base, &token, Some(&session), request).await;
+        let after = after.expect("no payload");
+        assert!(
+            !after["error"].is_null(),
+            "a revoked identity must stop working immediately, got {after}"
+        );
+    }
+
     /// The server must answer with the version the *client* asked for, not its
     /// own newest. rmcp's default `initialize` negotiates this; a hand-written
     /// one that returns `get_info()` verbatim would pin every client to

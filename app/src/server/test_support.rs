@@ -34,6 +34,15 @@ use crate::server::state::AppState;
 /// The external endpoints are unreachable placeholders: nothing under test
 /// dials FerrisKey or SMTP, and a test that started to would fail loudly rather
 /// than quietly reaching a real service.
+/// Fixed master key for the test suite.
+///
+/// Fixed rather than random because `#[sqlx::test]` already gives each case its
+/// own database — that, not key material, is what keeps cases independent. A
+/// random key per `test_state` call additionally made it impossible for a test
+/// to seed encrypted data and then read it back through the served app, since
+/// the two would hold different keys.
+pub const TEST_MASTER_KEY: [u8; 32] = [7u8; 32];
+
 pub fn test_state(db: Database) -> AppState {
     let config = Config {
         db_url: "postgres://test".to_string(),
@@ -59,9 +68,7 @@ pub fn test_state(db: Database) -> AppState {
 
     let secrets = Secrets {
         session_secret: vec![0u8; 64],
-        // A real key: tests exercise the envelope, and a fixed one across the
-        // suite would let a test accidentally read a value another test wrote.
-        encryption_key: crypto::encryption::generate_key(),
+        encryption_key: TEST_MASTER_KEY,
         ferriskey_client_secret: None,
         smtp_user: secrecy::SecretString::from(String::new()),
         smtp_password: secrecy::SecretString::from(String::new()),

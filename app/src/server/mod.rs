@@ -30,3 +30,4 @@ pub mod test_support;
 pub mod billing_provider;
 
 pub mod jobs;
+pub mod machine_identity;

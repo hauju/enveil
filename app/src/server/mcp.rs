@@ -32,9 +32,10 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::models::AppError;
-use crate::server::api_auth::{self, ApiAuth, AuthVia};
+use crate::server::api_auth::{self, AuthVia, Caller};
 use crate::server::security::{IpRateLimiter, ip_rate_limit};
 use crate::server::state::AppState;
+use oxconf_core::identity::Capability;
 
 /// The MCP server: holds app state and the generated tool router.
 #[derive(Clone)]
@@ -51,13 +52,16 @@ impl McpTools {
         }
     }
 
-    /// Resolve the authenticated user from the request headers, or an MCP error.
+    /// Resolve the caller from the request headers, or an MCP error.
     ///
-    /// A token an OAuth client obtained is good for the scope it was granted
-    /// and nothing else; `mcp` is the one this server is (see the metadata's
-    /// `scopes_supported`). User-created keys and JWTs are unscoped.
-    async fn authenticate(&self, parts: &Parts) -> Result<ApiAuth, McpError> {
-        let auth = api_auth::authenticate(&self.state, &parts.headers)
+    /// Either an `oxm_` machine identity or a person's credential. For the
+    /// latter, a token an OAuth client obtained is good for the scope it was
+    /// granted and nothing else; `mcp` is the one this server is (see the
+    /// metadata's `scopes_supported`). User-created keys and JWTs are unscoped.
+    /// A machine identity carries no OAuth scope — its own scope list is what
+    /// bounds it, and that is checked per call.
+    async fn authenticate(&self, parts: &Parts) -> Result<Caller, McpError> {
+        let caller = api_auth::authenticate_caller(&self.state, &parts.headers)
             .await
             .map_err(|_| {
                 McpError::invalid_request(
@@ -65,13 +69,15 @@ impl McpTools {
                     None,
                 )
             })?;
-        if !auth.allows("mcp") {
+        if let Caller::User(auth) = &caller
+            && !auth.allows("mcp")
+        {
             return Err(McpError::invalid_request(
                 "This credential was not granted the 'mcp' scope.",
                 None,
             ));
         }
-        Ok(auth)
+        Ok(caller)
     }
 }
 
@@ -131,33 +137,66 @@ impl McpTools {
         &self,
         Extension(parts): Extension<Parts>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = self.authenticate(&parts).await?;
-        let via = match auth.via {
-            AuthVia::ApiKey => "api_key",
-            AuthVia::Jwt => "jwt",
-        };
+        let caller = self.authenticate(&parts).await?;
         // Reporting the organization matters: an agent holding a key needs to
         // know which tenant it is acting in, and a wrong answer here is how a
         // user ends up surprised about where their data went.
-        let org = crate::server::org::get(&self.state.db, &auth.org)
+        let org = crate::server::org::get(&self.state.db, caller.org())
             .await
             .map_err(|e| McpError::internal_error(format!("failed to read org: {e}"), None))?;
-        // A client-issued token names the client it was granted to, so a
-        // user can tell which connector is asking.
-        let on_behalf = match &auth.client_id {
-            Some(client) => format!(" for OAuth client {client}"),
-            None => String::new(),
-        };
-        let text = format!(
-            "Authenticated as {} (id {}) via {}{}, acting in organization {} ({}) as {}.",
-            auth.user.email,
-            auth.user.id,
-            via,
-            on_behalf,
+
+        let mut text = format!(
+            "Authenticated as {}, acting in organization {} ({}).",
+            caller.label(),
             org.name,
             org.id,
-            auth.org.role().label(),
         );
+
+        if let Caller::User(auth) = &caller {
+            let via = match auth.via {
+                AuthVia::ApiKey => "api_key",
+                AuthVia::Jwt => "jwt",
+            };
+            // A client-issued token names the client it was granted to, so a
+            // user can tell which connector is asking.
+            let on_behalf = match &auth.client_id {
+                Some(client) => format!(" for OAuth client {client}"),
+                None => String::new(),
+            };
+            text.push_str(&format!(
+                "\nCredential: {via}{on_behalf}; organization role {}.",
+                auth.org.role().label()
+            ));
+        }
+
+        // A scoped identity should be able to discover its own limits without
+        // probing for them one denied call at a time.
+        if let Caller::Machine(auth) = &caller {
+            let scopes = if auth.identity.scopes.is_empty() {
+                "none".to_string()
+            } else {
+                auth.identity
+                    .scopes
+                    .iter()
+                    .map(|scope| {
+                        let environment = scope
+                            .environment_id
+                            .map(|id| id.to_string())
+                            .unwrap_or_else(|| "all environments".to_string());
+                        format!(
+                            "{:?} on {}/{}",
+                            scope.capability, scope.project_id, environment
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            };
+            text.push_str(&format!("\nScopes: {scopes}."));
+            if let Some(expiry) = auth.identity.expires_at {
+                text.push_str(&format!("\nExpires: {}.", expiry.to_rfc3339()));
+            }
+        }
+
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
@@ -183,10 +222,14 @@ impl McpTools {
         &self,
         Extension(parts): Extension<Parts>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = self.authenticate(&parts).await?;
-        let projects = crate::server::project::list(&self.state.db, &auth.org)
+        let caller = self.authenticate(&parts).await?;
+        let projects = crate::server::project::list(&self.state.db, caller.org())
             .await
             .map_err(to_mcp_error)?;
+        let projects: Vec<_> = projects
+            .into_iter()
+            .filter(|p| caller.can_see_project(p.id))
+            .collect();
 
         if projects.is_empty() {
             return Ok(CallToolResult::success(vec![ContentBlock::text(
@@ -212,9 +255,9 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         params: Parameters<ProjectInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = self.authenticate(&parts).await?;
-        let project = self.resolve_project(&auth, &params.0.project).await?;
-        let envs = crate::server::project::environments(&self.state.db, &auth.org, project.id)
+        let caller = self.authenticate(&parts).await?;
+        let project = self.resolve_project(&caller, &params.0.project).await?;
+        let envs = crate::server::project::environments(&self.state.db, caller.org(), project.id)
             .await
             .map_err(to_mcp_error)?;
 
@@ -235,12 +278,12 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         params: Parameters<ProjectInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = self.authenticate(&parts).await?;
-        let project = self.resolve_project(&auth, &params.0.project).await?;
-        let envs = crate::server::project::environments(&self.state.db, &auth.org, project.id)
+        let caller = self.authenticate(&parts).await?;
+        let project = self.resolve_project(&caller, &params.0.project).await?;
+        let envs = crate::server::project::environments(&self.state.db, caller.org(), project.id)
             .await
             .map_err(to_mcp_error)?;
-        let secrets = crate::server::secret::list(&self.state.db, &auth.org, project.id)
+        let secrets = crate::server::secret::list(&self.state.db, caller.org(), project.id)
             .await
             .map_err(to_mcp_error)?;
 
@@ -281,15 +324,18 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         params: Parameters<GetSecretInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = self.authenticate(&parts).await?;
+        let caller = self.authenticate(&parts).await?;
         let (project, environment) = self
-            .resolve_environment(&auth, &params.0.project, &params.0.environment)
+            .resolve_environment(&caller, &params.0.project, &params.0.environment)
             .await?;
+        caller
+            .require(project.id, environment.id, Capability::Read)
+            .map_err(|_| denied(&caller, "read", &project.slug, &environment.slug))?;
 
         let value = crate::server::secret::get(
             &self.state.db,
-            &auth.org,
-            oxconf_core::identity::Principal::User(auth.user.id),
+            caller.org(),
+            caller.principal(),
             project.id,
             environment.id,
             &params.0.key,
@@ -311,15 +357,18 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         params: Parameters<SetSecretInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = self.authenticate(&parts).await?;
+        let caller = self.authenticate(&parts).await?;
         let (project, environment) = self
-            .resolve_environment(&auth, &params.0.project, &params.0.environment)
+            .resolve_environment(&caller, &params.0.project, &params.0.environment)
             .await?;
+        caller
+            .require(project.id, environment.id, Capability::Write)
+            .map_err(|_| denied(&caller, "write", &project.slug, &environment.slug))?;
 
         let version = crate::server::secret::set(
             &self.state.db,
-            &auth.org,
-            oxconf_core::identity::Principal::User(auth.user.id),
+            caller.org(),
+            caller.principal(),
             project.id,
             environment.id,
             &params.0.key,
@@ -347,15 +396,18 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         params: Parameters<EnvironmentInput>,
     ) -> Result<CallToolResult, McpError> {
-        let auth = self.authenticate(&parts).await?;
+        let caller = self.authenticate(&parts).await?;
         let (project, environment) = self
-            .resolve_environment(&auth, &params.0.project, &params.0.environment)
+            .resolve_environment(&caller, &params.0.project, &params.0.environment)
             .await?;
+        caller
+            .require(project.id, environment.id, Capability::Read)
+            .map_err(|_| denied(&caller, "read", &project.slug, &environment.slug))?;
 
         let values = crate::server::secret::export(
             &self.state.db,
-            &auth.org,
-            oxconf_core::identity::Principal::User(auth.user.id),
+            caller.org(),
+            caller.principal(),
             project.id,
             environment.id,
             &self.state.secrets.encryption_key,
@@ -371,6 +423,25 @@ impl McpTools {
             .join("\n");
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
+}
+
+/// Refusal text for a scope the caller does not hold.
+///
+/// Names the capability and the environment rather than saying "forbidden", so
+/// an agent reports something its operator can act on — the fix is a scope on
+/// the identity, and the message says which one.
+fn denied(caller: &Caller, capability: &str, project: &str, environment: &str) -> McpError {
+    McpError::invalid_request(
+        format!(
+            "This credential may not {capability} {project}/{environment}. \
+             The {} holds no matching scope; an organization admin can grant one.",
+            match caller {
+                Caller::Machine(_) => "machine identity",
+                Caller::User(_) => "credential",
+            }
+        ),
+        None,
+    )
 }
 
 /// Map a store error onto the MCP error the client should see.
@@ -409,10 +480,10 @@ impl McpTools {
     /// Resolve a project slug within the caller's organization.
     async fn resolve_project(
         &self,
-        auth: &ApiAuth,
+        caller: &Caller,
         slug: &str,
     ) -> Result<oxconf_core::project::Project, McpError> {
-        crate::server::project::get_by_slug(&self.state.db, &auth.org, slug)
+        let project = crate::server::project::get_by_slug(&self.state.db, caller.org(), slug)
             .await
             .map_err(|e| match e {
                 AppError::NotFound => McpError::invalid_request(
@@ -420,13 +491,23 @@ impl McpTools {
                     None,
                 ),
                 other => to_mcp_error(other),
-            })
+            })?;
+
+        // An out-of-scope project reads as absent, not as forbidden: an agent
+        // that can tell the two apart can map the organization by guessing.
+        if !caller.can_see_project(project.id) {
+            return Err(McpError::invalid_request(
+                format!("No project with slug '{slug}'. Use list_projects to see them."),
+                None,
+            ));
+        }
+        Ok(project)
     }
 
     /// Resolve a project and one of its environments, both by slug.
     async fn resolve_environment(
         &self,
-        auth: &ApiAuth,
+        caller: &Caller,
         project_slug: &str,
         environment_slug: &str,
     ) -> Result<
@@ -436,10 +517,10 @@ impl McpTools {
         ),
         McpError,
     > {
-        let project = self.resolve_project(auth, project_slug).await?;
+        let project = self.resolve_project(caller, project_slug).await?;
         let environment = crate::server::project::environment_by_slug(
             &self.state.db,
-            &auth.org,
+            caller.org(),
             project.id,
             environment_slug,
         )

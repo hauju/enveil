@@ -179,6 +179,131 @@ async fn resolve_jwt(
     })
 }
 
+// ============================================================================
+// Machine identities
+// ============================================================================
+
+/// An authenticated machine identity and the tenant it acts in.
+pub struct MachineAuth {
+    pub identity: oxconf_core::identity::MachineIdentity,
+    /// Resolved through the member who minted the identity, so an agent loses
+    /// access when its creator leaves the organization.
+    pub org: OrgContext,
+}
+
+/// Who is calling: a person's credential, or a machine identity.
+///
+/// The distinction is not cosmetic. A person's API key carries that person's
+/// reach across the whole organization; a machine identity carries only the
+/// scopes it was issued. Tools ask [`Caller::require`] rather than branching on
+/// the variant, so a new tool cannot forget that one of the two is bounded.
+pub enum Caller {
+    User(Box<ApiAuth>),
+    Machine(Box<MachineAuth>),
+}
+
+impl Caller {
+    pub fn org(&self) -> &OrgContext {
+        match self {
+            Self::User(auth) => &auth.org,
+            Self::Machine(auth) => &auth.org,
+        }
+    }
+
+    /// The principal recorded in secret versions and audit rows.
+    pub fn principal(&self) -> oxconf_core::identity::Principal {
+        match self {
+            Self::User(auth) => oxconf_core::identity::Principal::User(auth.user.id),
+            Self::Machine(auth) => oxconf_core::identity::Principal::Machine(auth.identity.id),
+        }
+    }
+
+    /// Human-readable description of the caller, for `whoami` and error text.
+    pub fn label(&self) -> String {
+        match self {
+            Self::User(auth) => format!("user {} ({})", auth.user.email, auth.user.id),
+            Self::Machine(auth) => format!(
+                "machine identity '{}' ({}, {})",
+                auth.identity.name, auth.identity.prefix, auth.identity.id
+            ),
+        }
+    }
+
+    /// Whether the caller may see that a project exists at all.
+    ///
+    /// A narrowly scoped agent should not be able to enumerate the rest of the
+    /// organization's projects: the names alone say what the company is
+    /// building and which vendors it uses.
+    pub fn can_see_project(&self, project_id: uuid::Uuid) -> bool {
+        match self {
+            Self::User(_) => true,
+            Self::Machine(auth) => {
+                auth.identity.is_active(chrono::Utc::now())
+                    && auth
+                        .identity
+                        .scopes
+                        .iter()
+                        .any(|scope| scope.project_id == project_id)
+            }
+        }
+    }
+
+    /// Whether the caller may perform `capability` on this environment.
+    ///
+    /// A person's credential is governed by organization role, checked in the
+    /// store. A machine identity must additionally hold a matching scope —
+    /// that is the whole reason for issuing one.
+    pub fn require(
+        &self,
+        project_id: uuid::Uuid,
+        environment_id: uuid::Uuid,
+        capability: oxconf_core::identity::Capability,
+    ) -> Result<(), AppError> {
+        match self {
+            Self::User(_) => Ok(()),
+            Self::Machine(auth) => {
+                if auth
+                    .identity
+                    .permits(chrono::Utc::now(), project_id, environment_id, capability)
+                {
+                    Ok(())
+                } else {
+                    Err(AppError::Unauthorized)
+                }
+            }
+        }
+    }
+}
+
+/// Authenticate an API caller that may be either a person or a machine.
+///
+/// The `oxm_` prefix decides which path runs, before any lookup: the two
+/// credential kinds live in different tables and a token is only ever valid in
+/// one of them.
+pub async fn authenticate_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Caller, AppError> {
+    let presented = headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| bearer_token(headers));
+
+    if let Some(token) = presented
+        && token.starts_with(oxconf_core::identity::MACHINE_TOKEN_PREFIX)
+    {
+        let (identity, org) =
+            crate::server::machine_identity::authenticate(&state.db, token).await?;
+        return Ok(Caller::Machine(Box::new(MachineAuth { identity, org })));
+    }
+
+    authenticate(state, headers)
+        .await
+        .map(|auth| Caller::User(Box::new(auth)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

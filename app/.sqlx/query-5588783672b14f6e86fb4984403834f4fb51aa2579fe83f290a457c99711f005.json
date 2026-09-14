@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO machine_identity_scopes\n                 (identity_id, project_id, environment_id, capability)\n               VALUES ($1, $2, $3, $4)\n               ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5588783672b14f6e86fb4984403834f4fb51aa2579fe83f290a457c99711f005"
+}

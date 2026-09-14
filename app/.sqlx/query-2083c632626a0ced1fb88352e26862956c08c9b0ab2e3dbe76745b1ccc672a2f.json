@@ -1,0 +1,39 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO machine_identities (org_id, name, prefix, token_hash, created_by, expires_at)\n           VALUES ($1, $2, $3, $4, $5, NOW() + make_interval(secs => $6))\n           RETURNING id,\n                     created_at as \"created_at: Ts\",\n                     expires_at as \"expires_at: Ts\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "created_at: Ts",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 2,
+        "name": "expires_at: Ts",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "2083c632626a0ced1fb88352e26862956c08c9b0ab2e3dbe76745b1ccc672a2f"
+}
