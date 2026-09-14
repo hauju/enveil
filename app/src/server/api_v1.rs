@@ -53,6 +53,19 @@ struct RollbackBody {
     version: i32,
 }
 
+#[derive(Deserialize)]
+struct ExchangeBody {
+    /// The OIDC token the CI provider minted for this run.
+    token: String,
+}
+
+#[derive(Serialize)]
+struct ExchangeResponse {
+    token: String,
+    expires_at: Option<String>,
+    identity: String,
+}
+
 #[derive(Serialize)]
 struct VersionEntryBody {
     version: i32,
@@ -71,6 +84,19 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
     // Secret reads are the abuse-worthy path: a leaked token plus an unbounded
     // request rate is how an attacker enumerates an environment quickly.
     let limiter = IpRateLimiter::per_minute(120, trust_proxy);
+
+    // The exchange is the one route here that is not bearer-authenticated:
+    // the OIDC token in the body *is* the credential. It gets a tighter quota
+    // than the rest because an unauthenticated endpoint that mints
+    // credentials is the one worth hammering.
+    let exchange_limiter = IpRateLimiter::per_minute(20, trust_proxy);
+    let exchange = Router::new()
+        .route("/api/v1/oidc/token", axum::routing::post(exchange_token))
+        .layer(axum::middleware::from_fn_with_state(
+            exchange_limiter,
+            ip_rate_limit,
+        ))
+        .with_state(state.clone());
 
     Router::new()
         .route("/api/v1/projects", get(list_projects))
@@ -104,6 +130,30 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
         )
         .layer(axum::middleware::from_fn_with_state(limiter, ip_rate_limit))
         .with_state(state)
+        .merge(exchange)
+}
+
+/// Trade a CI provider's OIDC token for a short-lived machine identity.
+async fn exchange_token(State(state): State<AppState>, Json(body): Json<ExchangeBody>) -> Response {
+    match crate::server::oidc::exchange(&state.db, &state.oidc_jwks, &body.token).await {
+        Ok(minted) => Json(ExchangeResponse {
+            token: minted.token,
+            expires_at: minted.identity.expires_at.map(|t| t.to_rfc3339()),
+            identity: minted.identity.id.to_string(),
+        })
+        .into_response(),
+        // Deliberately one answer for every failure — an unknown issuer, a bad
+        // signature, a wrong audience, an unmatched subject. Distinguishing
+        // them would let a caller map which workflows an organization trusts.
+        Err(AppError::Unauthorized) => (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "No trust policy accepts this token."
+            })),
+        )
+            .into_response(),
+        Err(other) => fail(other),
+    }
 }
 
 /// Resolve the caller, or the 401 an API client can act on.

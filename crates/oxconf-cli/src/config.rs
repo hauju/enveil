@@ -48,13 +48,125 @@ impl ProjectConfig {
     }
 }
 
-/// The API token, from `OXCONF_TOKEN`.
-pub fn token() -> Result<String> {
-    match std::env::var("OXCONF_TOKEN") {
-        Ok(token) if !token.trim().is_empty() => Ok(token.trim().to_string()),
-        _ => bail!(
-            "OXCONF_TOKEN is not set. Create a machine identity in the dashboard \
-             and export its token, or use a personal API key."
-        ),
+/// Resolve the API token.
+///
+/// `OXCONF_TOKEN` wins when it is set. Otherwise, inside a CI run that can mint
+/// an OIDC token, one is fetched and exchanged for a short-lived identity —
+/// which is the point: a workflow then needs no stored credential at all, and
+/// the thing this tool manages stops having to be managed by hand in someone
+/// else's secret store.
+pub async fn token(server: &str) -> Result<String> {
+    if let Ok(token) = std::env::var("OXCONF_TOKEN")
+        && !token.trim().is_empty()
+    {
+        return Ok(token.trim().to_string());
+    }
+
+    if let Some(federated) = github_actions_token(server).await? {
+        return Ok(federated);
+    }
+
+    bail!(
+        "No credential. Either set OXCONF_TOKEN to a machine identity, or run inside a \
+         workflow with `permissions: id-token: write` and register a trust policy for it."
+    )
+}
+
+/// Audience to request, and to present. Must match the trust policy.
+fn audience(server: &str) -> String {
+    std::env::var("OXCONF_AUDIENCE")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| server.trim_end_matches('/').to_string())
+}
+
+/// Mint a GitHub Actions OIDC token and exchange it, when running there.
+///
+/// Returns `Ok(None)` outside Actions, or when the workflow did not grant
+/// `id-token: write` — neither is an error, it just means there is no
+/// federated credential to be had and the caller should say so plainly.
+async fn github_actions_token(server: &str) -> Result<Option<String>> {
+    let (Ok(url), Ok(request_token)) = (
+        std::env::var("ACTIONS_ID_TOKEN_REQUEST_URL"),
+        std::env::var("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
+    ) else {
+        return Ok(None);
+    };
+
+    #[derive(serde::Deserialize)]
+    struct IdToken {
+        value: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Exchanged {
+        token: String,
+    }
+
+    let audience = audience(server);
+    let http = reqwest::Client::new();
+
+    let id_token: IdToken = http
+        .get(format!("{url}&audience={}", urlencode(&audience)))
+        .bearer_auth(&request_token)
+        .send()
+        .await
+        .context("requesting an OIDC token from GitHub Actions")?
+        .error_for_status()
+        .context("GitHub Actions refused to mint an OIDC token")?
+        .json()
+        .await
+        .context("GitHub Actions returned an unexpected OIDC response")?;
+
+    let response = http
+        .post(format!(
+            "{}/api/v1/oidc/token",
+            server.trim_end_matches('/')
+        ))
+        .json(&serde_json::json!({ "token": id_token.value }))
+        .send()
+        .await
+        .context("exchanging the OIDC token")?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        bail!(
+            "The server would not exchange this workflow's OIDC token ({status}): {body}\n\
+             Check that a trust policy exists for this repository and that its audience is \
+             {audience}."
+        );
+    }
+
+    let exchanged: Exchanged = response
+        .json()
+        .await
+        .context("the exchange returned an unexpected response")?;
+    Ok(Some(exchanged.token))
+}
+
+/// Percent-encode the few characters an audience URL can contain.
+fn urlencode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audiences_survive_being_put_in_a_query_string() {
+        assert_eq!(
+            urlencode("https://oxconf.example/"),
+            "https%3A%2F%2Foxconf.example%2F"
+        );
+        assert_eq!(urlencode("plain-value_1.0~"), "plain-value_1.0~");
     }
 }

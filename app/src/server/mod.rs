@@ -12,6 +12,7 @@ pub mod envelope;
 pub mod health;
 pub mod mcp;
 pub mod oauth;
+pub mod oidc;
 pub mod org;
 pub mod org_context;
 pub mod org_email;

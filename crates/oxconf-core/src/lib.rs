@@ -12,6 +12,7 @@
 pub mod audit;
 pub mod error;
 pub mod identity;
+pub mod oidc;
 pub mod project;
 pub mod secret;
 

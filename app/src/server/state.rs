@@ -17,6 +17,10 @@ pub struct AppState {
     /// Shared JWKS cache for validating FerrisKey-issued bearer tokens. Held here
     /// so it's reused by both the auth router and the API dual-auth extractor.
     pub jwks: Arc<auth::JwksCache>,
+    /// Key sets for the CI providers whose OIDC tokens this deployment
+    /// exchanges (see `server::oidc`). Separate from `jwks` above: that one is
+    /// bound to a single FerrisKey realm, this one caches per issuer.
+    pub oidc_jwks: super::oidc::JwksCache,
 }
 
 static APP_STATE: OnceLock<AppState> = OnceLock::new();
@@ -45,6 +49,7 @@ impl AppState {
             secrets,
             billing,
             jwks,
+            oidc_jwks: super::oidc::JwksCache::new(),
         };
 
         APP_STATE

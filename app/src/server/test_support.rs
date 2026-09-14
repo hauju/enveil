@@ -90,6 +90,7 @@ pub fn test_state(db: Database) -> AppState {
         secrets,
         billing: super::billing_provider::BillingConfig::default(),
         jwks,
+        oidc_jwks: super::oidc::JwksCache::new(),
     }
 }
 

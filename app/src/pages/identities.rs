@@ -8,8 +8,9 @@ use dioxus::prelude::*;
 
 use crate::components::toast::{ToastLevel, show_toast};
 use crate::secrets::{
-    EnvironmentInfo, IdentityInfo, ProjectInfo, ScopeInput, create_identity, list_environments,
-    list_identities, list_projects, revoke_identity,
+    EnvironmentInfo, IdentityInfo, NewPolicy, PolicyInfo, ProjectInfo, ScopeInput, create_identity,
+    create_policy, delete_policy, list_environments, list_identities, list_policies, list_projects,
+    revoke_identity,
 };
 use oxconf_core::identity::{DEFAULT_MAX_READS_PER_HOUR, DEFAULT_MAX_READS_PER_MINUTE};
 
@@ -85,6 +86,265 @@ pub fn Identities() -> Element {
                 },
                 Some(Err(e)) => rsx! { div { class: "alert alert-error", span { "{e}" } } },
                 None => rsx! { div { class: "loading loading-spinner" } },
+            }
+
+            TrustPolicies { projects: project_list }
+        }
+    }
+}
+
+/// Federated trust: let a CI workflow prove who it is instead of holding a
+/// stored token.
+#[component]
+fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
+    let mut refresh = use_signal(|| 0u32);
+    let policies = use_resource(move || async move {
+        refresh();
+        list_policies(None).await
+    });
+
+    let mut name = use_signal(String::new);
+    let mut issuer = use_signal(|| "https://token.actions.githubusercontent.com".to_string());
+    let mut subject = use_signal(String::new);
+    let mut audience = use_signal(String::new);
+    let mut project_id = use_signal(String::new);
+    let mut capability = use_signal(|| "read".to_string());
+    let mut creating = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+
+    let first_project = use_memo(use_reactive!(|projects| projects
+        .first()
+        .map(|p: &ProjectInfo| p.id.clone())));
+    use_effect(move || {
+        if project_id.peek().is_empty()
+            && let Some(first) = first_project()
+        {
+            project_id.set(first);
+        }
+    });
+
+    let create = move |_| {
+        let label = name.peek().trim().to_string();
+        let subject_pattern = subject.peek().trim().to_string();
+        let aud = audience.peek().trim().to_string();
+        let project = project_id.peek().clone();
+        if label.is_empty() || subject_pattern.is_empty() || aud.is_empty() || project.is_empty() {
+            return;
+        }
+        if creating() {
+            return;
+        }
+        creating.set(true);
+        error.set(None);
+        spawn(async move {
+            let scope = ScopeInput {
+                project_id: project,
+                environment_id: None,
+                capability: capability.peek().clone(),
+            };
+            match create_policy(
+                None,
+                NewPolicy {
+                    name: label,
+                    issuer: issuer.peek().trim().to_string(),
+                    subject: subject_pattern,
+                    audience: aud,
+                    scopes: vec![scope],
+                    ttl_seconds: None,
+                },
+            )
+            .await
+            {
+                Ok(_) => {
+                    name.set(String::new());
+                    subject.set(String::new());
+                    refresh += 1;
+                    show_toast("Trust policy created", ToastLevel::Success);
+                }
+                Err(e) => error.set(Some(e.to_string())),
+            }
+            creating.set(false);
+        });
+    };
+
+    rsx! {
+        div { class: "mt-12",
+            h2 { class: "text-2xl font-bold mb-2", {crate::i18n::tr("Federated trust")} }
+            p { class: "text-base-content/70 mb-6",
+                {crate::i18n::tr("Let a CI workflow prove who it is and receive a short-lived identity, instead of storing a token in someone else's secret store. Grant `permissions: id-token: write` in the workflow; no secret is needed on that side.")}
+            }
+
+            div { class: "card bg-base-200 border border-base-300 mb-6",
+                div { class: "card-body",
+                    div { class: "grid grid-cols-1 md:grid-cols-2 gap-3",
+                        label { class: "form-control",
+                            span { class: "label-text mb-1", {crate::i18n::tr("Name")} }
+                            input {
+                                r#type: "text",
+                                class: "input input-bordered",
+                                placeholder: crate::i18n::tr("e.g. acme/api main branch"),
+                                value: "{name}",
+                                oninput: move |e| name.set(e.value()),
+                            }
+                        }
+                        label { class: "form-control",
+                            span { class: "label-text mb-1", {crate::i18n::tr("Issuer")} }
+                            input {
+                                r#type: "text",
+                                class: "input input-bordered font-mono text-xs",
+                                value: "{issuer}",
+                                oninput: move |e| issuer.set(e.value()),
+                            }
+                        }
+                        label { class: "form-control",
+                            span { class: "label-text mb-1", {crate::i18n::tr("Subject")} }
+                            input {
+                                r#type: "text",
+                                class: "input input-bordered font-mono text-xs",
+                                placeholder: "repo:acme/api:ref:refs/heads/main",
+                                value: "{subject}",
+                                oninput: move |e| subject.set(e.value()),
+                            }
+                        }
+                        label { class: "form-control",
+                            span { class: "label-text mb-1", {crate::i18n::tr("Audience")} }
+                            input {
+                                r#type: "text",
+                                class: "input input-bordered font-mono text-xs",
+                                placeholder: "https://oxconf.example",
+                                value: "{audience}",
+                                oninput: move |e| audience.set(e.value()),
+                            }
+                        }
+                        label { class: "form-control",
+                            span { class: "label-text mb-1", {crate::i18n::tr("Project")} }
+                            select {
+                                class: "select select-bordered",
+                                value: "{project_id}",
+                                onchange: move |e| project_id.set(e.value()),
+                                for project in projects.clone() {
+                                    option { value: "{project.id}", "{project.name}" }
+                                }
+                            }
+                        }
+                        label { class: "form-control",
+                            span { class: "label-text mb-1", {crate::i18n::tr("Capability")} }
+                            select {
+                                class: "select select-bordered",
+                                value: "{capability}",
+                                onchange: move |e| capability.set(e.value()),
+                                option { value: "read", {crate::i18n::tr("Read")} }
+                                option { value: "write", {crate::i18n::tr("Read and write")} }
+                            }
+                        }
+                    }
+
+                    div { class: "flex justify-end mt-3",
+                        button {
+                            class: "btn btn-primary",
+                            disabled: creating(),
+                            onclick: create,
+                            if creating() { {crate::i18n::tr("Creating…")} } else { {crate::i18n::tr("Add policy")} }
+                        }
+                    }
+
+                    p { class: "text-xs text-base-content/60 mt-2",
+                        {crate::i18n::tr("A subject may end in `:*` to cover every branch of one repository. It may not end in a bare `*` — `repo:acme/api*` would also match repo:acme/api-staging.")}
+                    }
+
+                    if let Some(message) = error() {
+                        div { class: "alert alert-error mt-4", span { "{message}" } }
+                    }
+                }
+            }
+
+            match &*policies.read_unchecked() {
+                Some(Ok(list)) if list.is_empty() => rsx! {
+                    div { class: "text-base-content/60 py-6 text-center",
+                        {crate::i18n::tr("No trust policies yet.")}
+                    }
+                },
+                Some(Ok(list)) => rsx! {
+                    div { class: "overflow-x-auto",
+                        table { class: "table",
+                            thead {
+                                tr {
+                                    th { {crate::i18n::tr("Name")} }
+                                    th { {crate::i18n::tr("Subject")} }
+                                    th { {crate::i18n::tr("Lifetime")} }
+                                    th { {crate::i18n::tr("Last used")} }
+                                    th {}
+                                }
+                            }
+                            tbody {
+                                for policy in list.clone() {
+                                    PolicyRow {
+                                        key: "{policy.id}",
+                                        policy: policy.clone(),
+                                        on_deleted: move |_| refresh += 1,
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                Some(Err(e)) => rsx! { div { class: "alert alert-error", span { "{e}" } } },
+                None => rsx! { div { class: "loading loading-spinner" } },
+            }
+        }
+    }
+}
+
+#[component]
+fn PolicyRow(policy: PolicyInfo, on_deleted: EventHandler<()>) -> Element {
+    let mut busy = use_signal(|| false);
+    let remove = {
+        let id = policy.id.clone();
+        let name = policy.name.clone();
+        move |_| {
+            if busy() {
+                return;
+            }
+            let id = id.clone();
+            let name = name.clone();
+            busy.set(true);
+            spawn(async move {
+                match delete_policy(None, id).await {
+                    Ok(()) => {
+                        show_toast(
+                            format!("{name} removed; anything it issued is revoked"),
+                            ToastLevel::Success,
+                        );
+                        on_deleted.call(());
+                    }
+                    Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                }
+                busy.set(false);
+            });
+        }
+    };
+
+    rsx! {
+        tr {
+            td {
+                span { class: "font-medium", "{policy.name}" }
+                div { class: "text-xs text-base-content/50 font-mono", "{policy.issuer}" }
+            }
+            td { code { class: "font-mono text-xs", "{policy.subject}" } }
+            td { class: "text-xs", "{policy.ttl_seconds}s" }
+            td { class: "text-xs",
+                match policy.last_used_at.clone() {
+                    Some(at) => rsx! { {crate::i18n::date(&at)} },
+                    None => rsx! { span { class: "text-base-content/50", {crate::i18n::tr("never")} } },
+                }
+            }
+            td {
+                button {
+                    class: "btn btn-ghost btn-xs text-error",
+                    disabled: busy(),
+                    onclick: remove,
+                    {crate::i18n::tr("Remove")}
+                }
             }
         }
     }

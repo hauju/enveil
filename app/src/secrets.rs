@@ -610,3 +610,100 @@ pub async fn revoke_identity(
     .await;
     Ok(())
 }
+
+// ============================================================================
+// Federated trust policies
+// ============================================================================
+
+/// A registered trust relationship, as the browser sees it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PolicyInfo {
+    pub id: String,
+    pub name: String,
+    pub issuer: String,
+    pub subject: String,
+    pub audience: String,
+    pub scopes: Vec<ScopeInput>,
+    pub ttl_seconds: i64,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+}
+
+#[cfg(feature = "server")]
+fn to_policy_info(policy: oxconf_core::oidc::TrustPolicy) -> PolicyInfo {
+    PolicyInfo {
+        id: policy.id.to_string(),
+        name: policy.name,
+        issuer: policy.issuer,
+        subject: policy.subject.as_str().to_string(),
+        audience: policy.audience,
+        scopes: policy
+            .scopes
+            .into_iter()
+            .map(|scope| ScopeInput {
+                project_id: scope.project_id.to_string(),
+                environment_id: scope.environment_id.map(|id| id.to_string()),
+                capability: match scope.capability {
+                    oxconf_core::identity::Capability::Read => "read".to_string(),
+                    oxconf_core::identity::Capability::Write => "write".to_string(),
+                },
+            })
+            .collect(),
+        ttl_seconds: policy.ttl_seconds,
+        created_at: policy.created_at.to_rfc3339(),
+        last_used_at: policy.last_used_at.map(|t| t.to_rfc3339()),
+    }
+}
+
+#[post("/api/policies", session: auth::UserSession)]
+pub async fn list_policies(org_id: Option<String>) -> Result<Vec<PolicyInfo>, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let policies = crate::server::oidc::list_policies(&state.db, &ctx).await?;
+    Ok(policies.into_iter().map(to_policy_info).collect())
+}
+
+/// A policy to register. Grouped rather than passed as loose arguments — the
+/// fields only mean anything together, and a trust relationship described by
+/// six positional parameters is one that gets mis-wired.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewPolicy {
+    pub name: String,
+    pub issuer: String,
+    pub subject: String,
+    pub audience: String,
+    pub scopes: Vec<ScopeInput>,
+    pub ttl_seconds: Option<i64>,
+}
+
+#[post("/api/policies/create", session: auth::UserSession)]
+pub async fn create_policy(
+    org_id: Option<String>,
+    policy: NewPolicy,
+) -> Result<PolicyInfo, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let parsed = policy
+        .scopes
+        .iter()
+        .map(to_scope)
+        .collect::<Result<Vec<_>, ServerFnError>>()?;
+    let created = crate::server::oidc::create_policy(
+        &state.db,
+        &ctx,
+        &policy.name,
+        &policy.issuer,
+        &policy.subject,
+        &policy.audience,
+        &parsed,
+        policy.ttl_seconds,
+    )
+    .await?;
+    Ok(to_policy_info(created))
+}
+
+#[post("/api/policies/delete", session: auth::UserSession)]
+pub async fn delete_policy(org_id: Option<String>, policy_id: String) -> Result<(), ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let policy_id = parse_id("policy id", &policy_id)?;
+    crate::server::oidc::delete_policy(&state.db, &ctx, policy_id).await?;
+    Ok(())
+}

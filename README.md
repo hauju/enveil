@@ -65,7 +65,32 @@ so a model can prefer the ones that do not. A project the identity holds no
 scope for is reported as absent rather than forbidden, so an agent cannot map
 the organization by guessing slugs.
 
-CI and scripts use the same surface over plain HTTP:
+### CI without a stored token
+
+An `oxm_` token sitting in GitHub Actions secrets is a long-lived credential in
+someone else's database — the arrangement oxconf exists to replace. Register a
+trust policy instead, and the workflow proves who it is with the OIDC token
+GitHub mints per run:
+
+```yaml
+permissions:
+  id-token: write        # the only credential this job needs
+steps:
+  - run: oxconf run -- ./deploy.sh
+```
+
+`oxconf` notices it is running in Actions, mints an OIDC token, exchanges it for
+an identity that expires in minutes, and uses that. Nothing durable is stored on
+the CI side.
+
+A policy names one issuer, one subject pattern and one audience. Subjects may
+end in `:*` to cover every branch of a repository; an unanchored `repo:acme/api*`
+is refused, because it would also match `repo:acme/api-staging` — a different
+repository with different writers. Deleting a policy revokes every identity it
+issued, so withdrawing trust is immediate rather than "immediate in fifteen
+minutes".
+
+CI and scripts can also use the same surface over plain HTTP:
 
 ```sh
 curl -H "Authorization: Bearer $OXCONF_TOKEN" \

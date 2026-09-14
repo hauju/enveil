@@ -78,6 +78,10 @@ tokio = { version = "1", features = ["rt", "time", "signal", "macros"], optional
 tower-sessions = { version = "0.14", features = ["signed"], optional = true }
 tower-sessions-sqlx-store = { version = "0.15", features = ["postgres"], optional = true }
 tower-http = { version = "0.6", features = ["compression-gzip", "trace"], optional = true }
+# Verifying CI providers' OIDC tokens (see src/server/oidc). base64 is for
+# reading the unverified `iss` claim that selects which policies to check.
+base64 = { workspace = true, optional = true }
+jsonwebtoken = { version = "11", features = ["aws_lc_rs"], optional = true }
 governor = { version = "0.10", features = ["std"], optional = true }
 dotenvy = { version = "0.15", optional = true }
 secrecy = { version = "0.10", optional = true }
@@ -115,6 +119,8 @@ server = [
     "dep:tower-sessions",
     "dep:tower-sessions-sqlx-store",
     "dep:tower-http",
+    "dep:base64",
+    "dep:jsonwebtoken",
     "dep:governor",
     "dep:dotenvy",
     "dep:secrecy",
@@ -136,6 +142,13 @@ server = [
 sentry = ["server", "dep:sentry"]
 
 [dev-dependencies]
+# The OIDC exchange tests mint their own signing key and serve a JWKS, so the
+# verification path is exercised for real rather than stubbed out.
+rsa = { version = "0.9", features = ["pem"] }
+# rsa 0.9 generates keys against rand 0.8's trait, so the version is pinned to match.
+rand = "0.8"
+base64 = { workspace = true }
+jsonwebtoken = { version = "11", features = ["aws_lc_rs"] }
 # `#[sqlx::test]` builds on tokio's test harness and hands each case its own
 # freshly migrated database, so the DB-backed tests need a multi-thread runtime.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }

@@ -1,0 +1,988 @@
+//! Exchanging a CI provider's OIDC token for a short-lived machine identity.
+//!
+//! A workflow proves who it is with a token its provider mints for that run,
+//! and receives an identity that expires in minutes. Nothing durable is stored
+//! in the provider's secret store, so there is nothing there to steal — which
+//! is the point, since a long-lived `oxm_` token sitting in GitHub Actions
+//! secrets is the arrangement this product exists to replace.
+//!
+//! Verification is ordinary OIDC, with the order that matters spelled out:
+//! signature first, then issuer, audience and expiry, and only then is the
+//! subject compared against a registered policy. Nothing about the token is
+//! trusted before its signature is.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, jwk::JwkSet};
+use oxconf_core::identity::{Capability, Scope};
+use oxconf_core::oidc::{SubjectPattern, TrustPolicy, clamp_ttl};
+use serde::Deserialize;
+use tokio::sync::RwLock;
+use uuid::Uuid;
+
+use crate::models::AppError;
+use crate::server::db::Database;
+use crate::server::machine_identity::{self, NewMachineIdentity};
+use crate::server::org_context::OrgContext;
+
+/// How long a fetched key set is reused before being refetched.
+///
+/// Providers rotate signing keys, and an unknown `kid` already forces a
+/// refetch, so this only bounds how stale a *revocation* can be.
+const JWKS_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// Claims this exchange needs. Everything else in the token is ignored.
+///
+/// `iss`, `aud` and `exp` are absent here because they are checked by the
+/// validator rather than read by this code; listing them in
+/// `required_spec_claims` is what makes a token that omits one be refused.
+#[derive(Debug, Deserialize)]
+pub struct OidcClaims {
+    pub sub: String,
+}
+
+#[derive(Deserialize)]
+struct Discovery {
+    jwks_uri: String,
+}
+
+struct CachedKeys {
+    keys: JwkSet,
+    fetched_at: Instant,
+}
+
+/// Per-issuer JWKS cache.
+#[derive(Clone, Default)]
+pub struct JwksCache {
+    issuers: Arc<RwLock<HashMap<String, Arc<CachedKeys>>>>,
+    http: reqwest::Client,
+}
+
+impl JwksCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Verify a token against `issuer`, requiring `audience`.
+    ///
+    /// The issuer is supplied by the caller from a *registered policy*, never
+    /// taken from the token: letting the token name its own issuer would let
+    /// anyone who can run an OIDC provider mint credentials here.
+    pub async fn verify(
+        &self,
+        token: &str,
+        issuer: &str,
+        audience: &str,
+    ) -> Result<OidcClaims, AppError> {
+        let header = jsonwebtoken::decode_header(token).map_err(|_| AppError::Unauthorized)?;
+        let kid = header.kid.ok_or(AppError::Unauthorized)?;
+
+        let mut keys = self.keys_for(issuer, false).await?;
+        let mut jwk = keys.find(&kid).cloned();
+        if jwk.is_none() {
+            // An unknown key id is the ordinary shape of a provider rotating
+            // its keys, so refetch once before refusing.
+            keys = self.keys_for(issuer, true).await?;
+            jwk = keys.find(&kid).cloned();
+        }
+        let jwk = jwk.ok_or(AppError::Unauthorized)?;
+
+        let key = DecodingKey::from_jwk(&jwk).map_err(|_| AppError::Unauthorized)?;
+        let mut validation = Validation::new(Algorithm::RS256);
+        validation.set_issuer(&[issuer]);
+        validation.set_audience(&[audience]);
+        // `exp` is validated by default; requiring it explicitly means a token
+        // that simply omits the claim is refused rather than treated as
+        // eternal.
+        validation.required_spec_claims = ["exp", "iss", "aud", "sub"]
+            .iter()
+            .map(|c| c.to_string())
+            .collect();
+
+        let data = jsonwebtoken::decode::<OidcClaims>(token, &key, &validation)
+            .map_err(|_| AppError::Unauthorized)?;
+        Ok(data.claims)
+    }
+
+    async fn keys_for(&self, issuer: &str, force: bool) -> Result<JwkSet, AppError> {
+        if !force
+            && let Some(cached) = self.issuers.read().await.get(issuer)
+            && cached.fetched_at.elapsed() < JWKS_TTL
+        {
+            return Ok(cached.keys.clone());
+        }
+
+        let discovery_url = format!(
+            "{}/.well-known/openid-configuration",
+            issuer.trim_end_matches('/')
+        );
+        let discovery: Discovery = self
+            .http
+            .get(&discovery_url)
+            .send()
+            .await
+            .map_err(|e| AppError::Internal(format!("Could not reach {discovery_url}: {e}")))?
+            .error_for_status()
+            .map_err(|e| AppError::Internal(format!("{discovery_url} returned {e}")))?
+            .json()
+            .await
+            .map_err(|e| {
+                AppError::Internal(format!("{discovery_url} is not OIDC discovery: {e}"))
+            })?;
+
+        let keys: JwkSet = self
+            .http
+            .get(&discovery.jwks_uri)
+            .send()
+            .await
+            .map_err(|e| AppError::Internal(format!("Could not reach the key set: {e}")))?
+            .error_for_status()
+            .map_err(|e| AppError::Internal(format!("Key set returned {e}")))?
+            .json()
+            .await
+            .map_err(|e| AppError::Internal(format!("Key set is not a JWKS: {e}")))?;
+
+        self.issuers.write().await.insert(
+            issuer.to_string(),
+            Arc::new(CachedKeys {
+                keys: keys.clone(),
+                fetched_at: Instant::now(),
+            }),
+        );
+        Ok(keys)
+    }
+}
+
+/// Trade a verified OIDC token for a freshly minted, short-lived identity.
+///
+/// Every candidate policy for the token's issuer is verified against before a
+/// subject is compared, so a token that fails signature or audience checks is
+/// refused without ever reaching the matching step.
+pub async fn exchange(
+    db: &Database,
+    jwks: &JwksCache,
+    token: &str,
+) -> Result<NewMachineIdentity, AppError> {
+    // The issuer is read unverified only to *select* which registered policies
+    // could apply. It is then passed back into verification as the expected
+    // issuer, so a forged `iss` selects policies whose keys will not validate
+    // the token.
+    let unverified = decode_issuer(token)?;
+
+    let candidates = policies_for_issuer(db, &unverified).await?;
+    if candidates.is_empty() {
+        return Err(AppError::Unauthorized);
+    }
+
+    for policy in candidates {
+        let Ok(claims) = jwks.verify(token, &policy.issuer, &policy.audience).await else {
+            continue;
+        };
+        if !policy.subject.matches(&claims.sub) {
+            continue;
+        }
+        return mint(db, &policy, &claims).await;
+    }
+
+    // One refusal for every failure — a bad signature, a wrong audience, an
+    // unmatched subject, no policy at all. Telling them apart would let a
+    // caller enumerate which subjects an organization trusts.
+    Err(AppError::Unauthorized)
+}
+
+/// Read `iss` without verifying anything.
+fn decode_issuer(token: &str) -> Result<String, AppError> {
+    use base64::Engine as _;
+    let payload = token.split('.').nth(1).ok_or(AppError::Unauthorized)?;
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .map_err(|_| AppError::Unauthorized)?;
+    let claims: serde_json::Value =
+        serde_json::from_slice(&decoded).map_err(|_| AppError::Unauthorized)?;
+    claims
+        .get("iss")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or(AppError::Unauthorized)
+}
+
+type Ts = chrono::DateTime<chrono::Utc>;
+
+async fn policies_for_issuer(db: &Database, issuer: &str) -> Result<Vec<TrustPolicy>, AppError> {
+    let rows = sqlx::query!(
+        r#"SELECT id, org_id, name, issuer, subject, audience, ttl_seconds,
+                  created_at as "created_at: Ts", created_by,
+                  last_used_at as "last_used_at: Ts"
+           FROM oidc_trust_policies WHERE issuer = $1"#,
+        issuer
+    )
+    .fetch_all(&db.pool)
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        // A stored pattern that no longer parses is skipped rather than
+        // loosely re-interpreted: guessing what it meant would be guessing at
+        // who is trusted.
+        let Ok(subject) = SubjectPattern::parse(&row.subject) else {
+            tracing::error!(policy = %row.id, "trust policy has an unparseable subject; ignoring");
+            continue;
+        };
+        out.push(TrustPolicy {
+            id: row.id,
+            org_id: row.org_id,
+            name: row.name,
+            issuer: row.issuer,
+            subject,
+            audience: row.audience,
+            scopes: scopes_for(db, row.id).await?,
+            ttl_seconds: row.ttl_seconds,
+            created_at: row.created_at,
+            created_by: row.created_by,
+            last_used_at: row.last_used_at,
+        });
+    }
+    Ok(out)
+}
+
+async fn scopes_for(db: &Database, policy_id: Uuid) -> Result<Vec<Scope>, AppError> {
+    let rows = sqlx::query!(
+        "SELECT project_id, environment_id, capability FROM oidc_policy_scopes WHERE policy_id = $1",
+        policy_id
+    )
+    .fetch_all(&db.pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            Some(Scope {
+                project_id: row.project_id,
+                environment_id: row.environment_id,
+                capability: match row.capability.as_str() {
+                    "read" => Capability::Read,
+                    "write" => Capability::Write,
+                    _ => return None,
+                },
+            })
+        })
+        .collect())
+}
+
+async fn mint(
+    db: &Database,
+    policy: &TrustPolicy,
+    claims: &OidcClaims,
+) -> Result<NewMachineIdentity, AppError> {
+    // The policy's creator is the member whose access anchors what it mints,
+    // the same rule an ordinary identity follows.
+    let ctx = OrgContext::resolve(db, policy.created_by, policy.org_id)
+        .await
+        .map_err(|_| AppError::Unauthorized)?;
+
+    // Named for the subject it was minted for, so a listing says which
+    // workflow is running rather than showing a row of identical rows.
+    let name = truncate(&claims.sub, 64);
+    let ttl = clamp_ttl(Some(policy.ttl_seconds)) as f64;
+
+    let minted =
+        machine_identity::create(db, &ctx, &name, &policy.scopes, Some(ttl), None, None).await?;
+
+    sqlx::query!(
+        "UPDATE machine_identities SET oidc_policy_id = $1 WHERE id = $2",
+        policy.id,
+        minted.identity.id
+    )
+    .execute(&db.pool)
+    .await?;
+
+    sqlx::query!(
+        "UPDATE oidc_trust_policies SET last_used_at = NOW() WHERE id = $1",
+        policy.id
+    )
+    .execute(&db.pool)
+    .await?;
+
+    tracing::info!(
+        policy = %policy.id,
+        subject = %claims.sub,
+        identity = %minted.identity.id,
+        "exchanged an OIDC token for a short-lived identity"
+    );
+
+    Ok(minted)
+}
+
+/// Register a trust policy.
+///
+/// Admin or above: a policy is a standing grant of access to whoever controls
+/// the matching workflow, which is a larger act than minting one credential.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_policy(
+    db: &Database,
+    ctx: &OrgContext,
+    name: &str,
+    issuer: &str,
+    subject: &str,
+    audience: &str,
+    scopes: &[Scope],
+    ttl_seconds: Option<i64>,
+) -> Result<TrustPolicy, AppError> {
+    use crate::models::org::Role;
+    ctx.require_role(Role::Admin)?;
+
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 64 {
+        return Err(AppError::Validation(
+            "Policy name must be 1–64 characters".to_string(),
+        ));
+    }
+    // An https issuer is not a nicety: discovery and key fetching happen over
+    // it, and a plaintext one would let anyone on the path mint credentials.
+    let issuer = issuer.trim().trim_end_matches('/');
+    if !issuer.starts_with("https://") {
+        return Err(AppError::Validation(
+            "Issuer must be an https URL".to_string(),
+        ));
+    }
+    let audience = audience.trim();
+    if audience.is_empty() {
+        return Err(AppError::Validation(
+            "Audience is required; without it a token minted for another service would work here"
+                .to_string(),
+        ));
+    }
+    if scopes.is_empty() {
+        return Err(AppError::Validation(
+            "A policy needs at least one scope; it could otherwise mint nothing useful".to_string(),
+        ));
+    }
+    let subject =
+        SubjectPattern::parse(subject).map_err(|e| AppError::Validation(e.to_string()))?;
+    let ttl = clamp_ttl(ttl_seconds);
+
+    let mut tx = db.pool.begin().await?;
+
+    let row = sqlx::query!(
+        r#"INSERT INTO oidc_trust_policies
+             (org_id, name, issuer, subject, audience, ttl_seconds, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING id, created_at as "created_at: Ts""#,
+        ctx.org_id(),
+        name,
+        issuer,
+        subject.as_str(),
+        audience,
+        ttl,
+        ctx.user_id(),
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| match e {
+        sqlx::Error::Database(ref db_err) if db_err.is_unique_violation() => {
+            AppError::Conflict("A policy for that issuer and subject already exists".to_string())
+        }
+        other => AppError::from(other),
+    })?;
+
+    for scope in scopes {
+        // The scoped project must belong to this organization, for the same
+        // reason it must when minting an identity directly.
+        let owned: Option<Uuid> = sqlx::query_scalar!(
+            "SELECT id FROM projects WHERE id = $1 AND org_id = $2",
+            scope.project_id,
+            ctx.org_id()
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if owned.is_none() {
+            return Err(AppError::NotFound);
+        }
+        if let Some(environment_id) = scope.environment_id {
+            let belongs: Option<Uuid> = sqlx::query_scalar!(
+                "SELECT id FROM environments WHERE id = $1 AND project_id = $2",
+                environment_id,
+                scope.project_id
+            )
+            .fetch_optional(&mut *tx)
+            .await?;
+            if belongs.is_none() {
+                return Err(AppError::NotFound);
+            }
+        }
+
+        sqlx::query!(
+            r#"INSERT INTO oidc_policy_scopes (policy_id, project_id, environment_id, capability)
+               VALUES ($1, $2, $3, $4)
+               ON CONFLICT DO NOTHING"#,
+            row.id,
+            scope.project_id,
+            scope.environment_id,
+            match scope.capability {
+                Capability::Read => "read",
+                Capability::Write => "write",
+            },
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+
+    Ok(TrustPolicy {
+        id: row.id,
+        org_id: ctx.org_id(),
+        name: name.to_string(),
+        issuer: issuer.to_string(),
+        subject,
+        audience: audience.to_string(),
+        scopes: scopes.to_vec(),
+        ttl_seconds: ttl,
+        created_at: row.created_at,
+        created_by: ctx.user_id(),
+        last_used_at: None,
+    })
+}
+
+pub async fn list_policies(db: &Database, ctx: &OrgContext) -> Result<Vec<TrustPolicy>, AppError> {
+    let rows = sqlx::query!(
+        r#"SELECT id, org_id, name, issuer, subject, audience, ttl_seconds,
+                  created_at as "created_at: Ts", created_by,
+                  last_used_at as "last_used_at: Ts"
+           FROM oidc_trust_policies WHERE org_id = $1 ORDER BY created_at DESC"#,
+        ctx.org_id()
+    )
+    .fetch_all(&db.pool)
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Ok(subject) = SubjectPattern::parse(&row.subject) else {
+            continue;
+        };
+        out.push(TrustPolicy {
+            id: row.id,
+            org_id: row.org_id,
+            name: row.name,
+            issuer: row.issuer,
+            subject,
+            audience: row.audience,
+            scopes: scopes_for(db, row.id).await?,
+            ttl_seconds: row.ttl_seconds,
+            created_at: row.created_at,
+            created_by: row.created_by,
+            last_used_at: row.last_used_at,
+        });
+    }
+    Ok(out)
+}
+
+/// Delete a policy, and revoke every identity it is still keeping alive.
+///
+/// Withdrawing trust has to stop what that trust already issued, or a workflow
+/// carries on reading secrets for the rest of its token's lifetime after
+/// someone believed they had cut it off.
+pub async fn delete_policy(
+    db: &Database,
+    ctx: &OrgContext,
+    policy_id: Uuid,
+) -> Result<(), AppError> {
+    use crate::models::org::Role;
+    ctx.require_role(Role::Admin)?;
+
+    let mut tx = db.pool.begin().await?;
+
+    let revoked = sqlx::query!(
+        "UPDATE machine_identities SET revoked_at = NOW()
+         WHERE oidc_policy_id = $1 AND org_id = $2 AND revoked_at IS NULL",
+        policy_id,
+        ctx.org_id()
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+
+    let deleted = sqlx::query!(
+        "DELETE FROM oidc_trust_policies WHERE id = $1 AND org_id = $2",
+        policy_id,
+        ctx.org_id()
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+
+    if deleted == 0 {
+        return Err(AppError::NotFound);
+    }
+    tx.commit().await?;
+
+    tracing::info!(policy = %policy_id, revoked, "deleted a trust policy and revoked what it issued");
+    Ok(())
+}
+
+fn truncate(value: &str, max: usize) -> String {
+    if value.chars().count() <= max {
+        return value.to_string();
+    }
+    value.chars().take(max).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::{org, project, test_support::seed_user};
+    use base64::Engine as _;
+    use rsa::pkcs1::EncodeRsaPrivateKey;
+    use rsa::traits::PublicKeyParts;
+    use sqlx::PgPool;
+
+    /// A signing key plus a running OIDC discovery endpoint for it.
+    ///
+    /// The tests mint and verify real RS256 tokens against a real key set,
+    /// because the parts worth testing here — signature, audience, expiry —
+    /// are exactly the parts a stub would assume away.
+    struct FakeProvider {
+        issuer: String,
+        encoding: jsonwebtoken::EncodingKey,
+        kid: String,
+    }
+
+    async fn provider(kid: &str) -> FakeProvider {
+        // 2048 is the smallest size jsonwebtoken will accept for RS256.
+        let mut rng = rand::thread_rng();
+        let private = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("generate key");
+        let public = private.to_public_key();
+
+        let url_safe = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let n = url_safe.encode(public.n().to_bytes_be());
+        let e = url_safe.encode(public.e().to_bytes_be());
+        let jwks = serde_json::json!({
+            "keys": [{
+                "kty": "RSA", "use": "sig", "alg": "RS256",
+                "kid": kid, "n": n, "e": e
+            }]
+        });
+
+        let pem = private
+            .to_pkcs1_pem(rsa::pkcs1::LineEnding::LF)
+            .expect("pem");
+        let encoding =
+            jsonwebtoken::EncodingKey::from_rsa_pem(pem.as_bytes()).expect("encoding key");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+
+        let discovery = serde_json::json!({ "jwks_uri": format!("{issuer}/jwks") });
+        let router = axum::Router::new()
+            .route(
+                "/.well-known/openid-configuration",
+                axum::routing::get(move || {
+                    let discovery = discovery.clone();
+                    async move { axum::Json(discovery) }
+                }),
+            )
+            .route(
+                "/jwks",
+                axum::routing::get(move || {
+                    let jwks = jwks.clone();
+                    async move { axum::Json(jwks) }
+                }),
+            );
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        FakeProvider {
+            issuer,
+            encoding,
+            kid: kid.to_string(),
+        }
+    }
+
+    impl FakeProvider {
+        fn token(&self, subject: &str, audience: &str, expires_in: i64) -> String {
+            let claims = serde_json::json!({
+                "iss": self.issuer,
+                "sub": subject,
+                "aud": audience,
+                "exp": (chrono::Utc::now() + chrono::Duration::seconds(expires_in)).timestamp(),
+                "iat": chrono::Utc::now().timestamp(),
+            });
+            let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+            header.kid = Some(self.kid.clone());
+            jsonwebtoken::encode(&header, &claims, &self.encoding).expect("sign")
+        }
+    }
+
+    /// An org with a project, and a policy inserted directly.
+    ///
+    /// Inserted rather than created through [`create_policy`] because that
+    /// requires an https issuer, and the fake provider above is loopback http.
+    /// The validator's own rules are tested separately.
+    async fn policy_for(
+        db: &Database,
+        issuer: &str,
+        subject: &str,
+        audience: &str,
+    ) -> (OrgContext, Uuid) {
+        let user = seed_user(db, "owner").await;
+        let organization = org::create_personal(db, user, "owner@example.test")
+            .await
+            .unwrap();
+        let ctx = OrgContext::resolve(db, user, organization.id)
+            .await
+            .unwrap();
+        let master = crypto::encryption::generate_key();
+        let project = project::create(db, &ctx, "Acme API", None, &master)
+            .await
+            .unwrap();
+        let dev = project::environments(db, &ctx, project.id).await.unwrap()[0].id;
+
+        let policy_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO oidc_trust_policies
+               (org_id, name, issuer, subject, audience, ttl_seconds, created_by)
+             VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+        )
+        .bind(organization.id)
+        .bind("ci")
+        .bind(issuer)
+        .bind(subject)
+        .bind(audience)
+        .bind(900_i64)
+        .bind(user)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO oidc_policy_scopes (policy_id, project_id, environment_id, capability)
+             VALUES ($1,$2,$3,'read')",
+        )
+        .bind(policy_id)
+        .bind(project.id)
+        .bind(dev)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+        (ctx, policy_id)
+    }
+
+    #[sqlx::test]
+    async fn a_workflow_token_becomes_a_short_lived_identity(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let provider = provider("k1").await;
+        let (ctx, policy_id) = policy_for(
+            &db,
+            &provider.issuer,
+            "repo:acme/api:ref:refs/heads/main",
+            "https://oxconf.example",
+        )
+        .await;
+
+        let token = provider.token(
+            "repo:acme/api:ref:refs/heads/main",
+            "https://oxconf.example",
+            600,
+        );
+        let minted = exchange(&db, &JwksCache::new(), &token).await.unwrap();
+
+        assert!(minted.token.starts_with("oxm_"));
+        // Short-lived is the whole point: nothing durable is left in the CI
+        // provider's secret store.
+        let expires = minted.identity.expires_at.expect("an exchange must expire");
+        assert!(expires <= chrono::Utc::now() + chrono::Duration::seconds(901));
+        assert_eq!(minted.identity.scopes.len(), 1);
+
+        // Named for the workflow, and linked back to the policy that allowed it.
+        assert_eq!(minted.identity.name, "repo:acme/api:ref:refs/heads/main");
+        let linked: Option<Uuid> =
+            sqlx::query_scalar("SELECT oidc_policy_id FROM machine_identities WHERE id = $1")
+                .bind(minted.identity.id)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(linked, Some(policy_id));
+
+        // And it works: the identity can actually reach what it was granted.
+        let (identity, resolved) = machine_identity::authenticate(&db, &minted.token)
+            .await
+            .unwrap();
+        assert_eq!(resolved.org_id(), ctx.org_id());
+        assert!(identity.is_active(chrono::Utc::now()));
+    }
+
+    #[sqlx::test]
+    async fn a_token_minted_for_another_service_is_refused(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let provider = provider("k1").await;
+        policy_for(
+            &db,
+            &provider.issuer,
+            "repo:acme/api:ref:refs/heads/main",
+            "https://oxconf.example",
+        )
+        .await;
+
+        // The audience is what stops a token the workflow legitimately holds
+        // for some other service being replayed here.
+        let token = provider.token(
+            "repo:acme/api:ref:refs/heads/main",
+            "https://somewhere-else.example",
+            600,
+        );
+        assert!(matches!(
+            exchange(&db, &JwksCache::new(), &token).await,
+            Err(AppError::Unauthorized)
+        ));
+    }
+
+    #[sqlx::test]
+    async fn a_subject_outside_the_policy_is_refused(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let provider = provider("k1").await;
+        policy_for(
+            &db,
+            &provider.issuer,
+            "repo:acme/api:ref:refs/heads/main",
+            "https://oxconf.example",
+        )
+        .await;
+
+        for subject in [
+            "repo:acme/api:ref:refs/heads/attacker",
+            "repo:acme/api-staging:ref:refs/heads/main",
+            "repo:evil/api:ref:refs/heads/main",
+        ] {
+            let token = provider.token(subject, "https://oxconf.example", 600);
+            assert!(
+                matches!(
+                    exchange(&db, &JwksCache::new(), &token).await,
+                    Err(AppError::Unauthorized)
+                ),
+                "{subject} must not be accepted"
+            );
+        }
+    }
+
+    #[sqlx::test]
+    async fn a_token_from_an_unregistered_issuer_is_refused(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let registered = provider("k1").await;
+        let stranger = provider("k1").await;
+        policy_for(
+            &db,
+            &registered.issuer,
+            "repo:acme/api:ref:refs/heads/main",
+            "https://oxconf.example",
+        )
+        .await;
+
+        // Anyone can run an OIDC provider. Only registered ones count.
+        let token = stranger.token(
+            "repo:acme/api:ref:refs/heads/main",
+            "https://oxconf.example",
+            600,
+        );
+        assert!(matches!(
+            exchange(&db, &JwksCache::new(), &token).await,
+            Err(AppError::Unauthorized)
+        ));
+    }
+
+    #[sqlx::test]
+    async fn a_token_signed_by_the_wrong_key_is_refused(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let real = provider("k1").await;
+        let forger = provider("k1").await;
+        policy_for(
+            &db,
+            &real.issuer,
+            "repo:acme/api:ref:refs/heads/main",
+            "https://oxconf.example",
+        )
+        .await;
+
+        // Same issuer string, same key id, different key: the signature is the
+        // only thing that decides, and it must be the thing that decides.
+        let mut claims = serde_json::json!({
+            "iss": real.issuer,
+            "sub": "repo:acme/api:ref:refs/heads/main",
+            "aud": "https://oxconf.example",
+            "exp": (chrono::Utc::now() + chrono::Duration::seconds(600)).timestamp(),
+        });
+        claims["iss"] = serde_json::Value::String(real.issuer.clone());
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+        header.kid = Some("k1".to_string());
+        let forged = jsonwebtoken::encode(&header, &claims, &forger.encoding).unwrap();
+
+        assert!(matches!(
+            exchange(&db, &JwksCache::new(), &forged).await,
+            Err(AppError::Unauthorized)
+        ));
+    }
+
+    #[sqlx::test]
+    async fn an_expired_token_is_refused(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let provider = provider("k1").await;
+        policy_for(
+            &db,
+            &provider.issuer,
+            "repo:acme/api:ref:refs/heads/main",
+            "https://oxconf.example",
+        )
+        .await;
+
+        let token = provider.token(
+            "repo:acme/api:ref:refs/heads/main",
+            "https://oxconf.example",
+            -120,
+        );
+        assert!(matches!(
+            exchange(&db, &JwksCache::new(), &token).await,
+            Err(AppError::Unauthorized)
+        ));
+    }
+
+    #[sqlx::test]
+    async fn a_wildcard_policy_admits_every_branch_but_only_that_repository(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let provider = provider("k1").await;
+        policy_for(
+            &db,
+            &provider.issuer,
+            "repo:acme/api:*",
+            "https://oxconf.example",
+        )
+        .await;
+
+        for subject in [
+            "repo:acme/api:ref:refs/heads/main",
+            "repo:acme/api:environment:prod",
+        ] {
+            let token = provider.token(subject, "https://oxconf.example", 600);
+            assert!(
+                exchange(&db, &JwksCache::new(), &token).await.is_ok(),
+                "{subject} is inside the policy"
+            );
+        }
+
+        let token = provider.token(
+            "repo:acme/api-staging:ref:refs/heads/main",
+            "https://oxconf.example",
+            600,
+        );
+        assert!(
+            matches!(
+                exchange(&db, &JwksCache::new(), &token).await,
+                Err(AppError::Unauthorized)
+            ),
+            "a neighbouring repository must not be admitted by a `:*` policy"
+        );
+    }
+
+    #[sqlx::test]
+    async fn withdrawing_trust_revokes_what_it_issued(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let provider = provider("k1").await;
+        let (ctx, policy_id) = policy_for(
+            &db,
+            &provider.issuer,
+            "repo:acme/api:ref:refs/heads/main",
+            "https://oxconf.example",
+        )
+        .await;
+
+        let token = provider.token(
+            "repo:acme/api:ref:refs/heads/main",
+            "https://oxconf.example",
+            600,
+        );
+        let minted = exchange(&db, &JwksCache::new(), &token).await.unwrap();
+        assert!(
+            machine_identity::authenticate(&db, &minted.token)
+                .await
+                .is_ok()
+        );
+
+        delete_policy(&db, &ctx, policy_id).await.unwrap();
+
+        // Deleting the policy has to stop the credentials it already handed
+        // out, or "revoked" means "revoked in fifteen minutes".
+        assert!(matches!(
+            machine_identity::authenticate(&db, &minted.token).await,
+            Err(AppError::Unauthorized)
+        ));
+    }
+
+    #[sqlx::test]
+    async fn policies_must_be_narrow_to_be_accepted(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let user = seed_user(&db, "owner").await;
+        let organization = org::create_personal(&db, user, "owner@example.test")
+            .await
+            .unwrap();
+        let ctx = OrgContext::resolve(&db, user, organization.id)
+            .await
+            .unwrap();
+        let master = crypto::encryption::generate_key();
+        let project = project::create(&db, &ctx, "Acme API", None, &master)
+            .await
+            .unwrap();
+        let scopes = vec![Scope {
+            project_id: project.id,
+            environment_id: None,
+            capability: Capability::Read,
+        }];
+
+        let cases: [(&str, &str, &str, &str); 4] = [
+            (
+                "http://token.actions.githubusercontent.com",
+                "repo:acme/api:*",
+                "https://oxconf.example",
+                "discovery and key fetching happen over the issuer URL",
+            ),
+            (
+                "https://token.actions.githubusercontent.com",
+                "repo:acme/api*",
+                "https://oxconf.example",
+                "an unanchored wildcard also matches other repositories",
+            ),
+            (
+                "https://token.actions.githubusercontent.com",
+                "*",
+                "https://oxconf.example",
+                "matching every subject is not a trust policy",
+            ),
+            (
+                "https://token.actions.githubusercontent.com",
+                "repo:acme/api:*",
+                "",
+                "without an audience a token for another service would work here",
+            ),
+        ];
+
+        for (issuer, subject, audience, why) in cases {
+            let result =
+                create_policy(&db, &ctx, "ci", issuer, subject, audience, &scopes, None).await;
+            assert!(result.is_err(), "should be refused: {why}");
+        }
+
+        // And the narrow form is accepted.
+        create_policy(
+            &db,
+            &ctx,
+            "ci",
+            "https://token.actions.githubusercontent.com",
+            "repo:acme/api:*",
+            "https://oxconf.example",
+            &scopes,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+}

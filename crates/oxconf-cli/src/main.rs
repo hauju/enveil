@@ -110,6 +110,10 @@ async fn main() -> Result<()> {
         .write(&path)?;
         println!("Wrote {}", path.display());
         println!("Set OXCONF_TOKEN, then run `oxconf list`.");
+        println!(
+            "In GitHub Actions, grant `permissions: id-token: write` instead and register a \
+             trust policy — no stored token needed."
+        );
         return Ok(());
     }
 
@@ -118,7 +122,7 @@ async fn main() -> Result<()> {
         .environment
         .clone()
         .unwrap_or_else(|| config.environment.clone());
-    let client = Client::new(&config.server, config::token()?)?;
+    let client = Client::new(&config.server, config::token(&config.server).await?)?;
     let project = config.project.as_str();
 
     match cli.command {
