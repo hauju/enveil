@@ -1,0 +1,13 @@
+{
+  "app_name": "oxconf",
+  "bundle_version": "0.1.0",
+  "crates": [
+    "oxidt-auth",
+    "oxidt-billing",
+    "oxidt-crypto",
+    "oxidt-polar",
+    "oxidt-smtp",
+    "oxidt-stripe"
+  ],
+  "template": "teams"
+}

@@ -1,16 +1,10 @@
-**/Node_modules
-
-/target
-
-.env
-secrets.json
-
-# Pliax
-**/pilax.cfg.json
-
-# Dotenv
-**/*.env
-
-# macOS
-.DS_Store
+/target/
+/dist/
+**/node_modules/
+**/.env
+**/.env.*
+!**/.env.example
 **/.DS_Store
+/artifacts/
+**/__pycache__/
+*.py[cod]

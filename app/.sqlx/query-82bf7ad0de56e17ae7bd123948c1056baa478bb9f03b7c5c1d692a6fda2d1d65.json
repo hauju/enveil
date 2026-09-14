@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE organizations SET subscription = $1, updated_at = NOW()\n           WHERE id = $2\n             AND (subscription IS NULL\n                  OR (subscription->>'updated_at')::timestamptz <= ($3::text)::timestamptz)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "82bf7ad0de56e17ae7bd123948c1056baa478bb9f03b7c5c1d692a6fda2d1d65"
+}

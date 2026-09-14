@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM organization_members WHERE org_id = $1 AND user_id = $2 AND role <> 'owner'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "422df5fe3bbb9dbbe0a7fcc65847a83adea1c9c54b4edf48d9ee4f8d41aa1808"
+}

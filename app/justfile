@@ -1,0 +1,55 @@
+set dotenv-load := true
+
+clean:
+    cargo clean
+
+fmt:
+    cargo fmt --all -- --check
+
+clippy:
+    cargo clippy -p oxconf --no-default-features --features server --all-targets -- -D warnings
+
+# Mirrors the CI test jobs: the app crate needs the server feature selected
+# explicitly, since its default feature builds the wasm client.
+test:
+    cargo test -p oxconf --no-default-features --features server
+
+check: fmt clippy test
+
+# Regenerate the committed sqlx query metadata after changing SQL or migrations.
+# Needs a running database (`just init`).
+prepare:
+    cargo sqlx prepare -- --no-default-features --features server
+
+init:
+    docker compose up -d
+
+# Optional FerrisKey for AUTH_MODE=ferriskey: starts it and creates the realm and
+# client the app expects (see scripts/ferriskey-bootstrap.sh).
+ferriskey:
+    docker compose --profile ferriskey up -d
+    scripts/ferriskey-bootstrap.sh
+
+# Regenerate the Tailwind safelist for dx-auth's login pages after moving the pin.
+safelist:
+    bun scripts/dx-auth-safelist.mjs
+
+serve:
+    dx serve --addr 0.0.0.0
+
+tw:
+    bun run styles
+
+# Copy .env.example -> .env and fill in a freshly generated SESSION_SECRET.
+bootstrap:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -f .env ]]; then
+        echo ".env already exists; refusing to overwrite."
+        exit 1
+    fi
+    cp .env.example .env
+    SECRET=$(openssl rand -hex 64)
+    perl -i -pe "s/^SESSION_SECRET=\$/SESSION_SECRET=$SECRET/" .env
+    echo "Wrote .env with a fresh SESSION_SECRET."
+

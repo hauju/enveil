@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, org_id, user_id, name, prefix, hash,\n                  created_at as \"created_at: Ts\",\n                  last_used_at as \"last_used_at: Ts\",\n                  revoked_at as \"revoked_at: Ts\",\n                  client_id, scope,\n                  expires_at as \"expires_at: Ts\"\n           FROM api_keys\n           WHERE prefix = $1 AND revoked_at IS NULL\n             AND (expires_at IS NULL OR expires_at > NOW())",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "prefix",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "hash",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "created_at: Ts",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 7,
+        "name": "last_used_at: Ts",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 8,
+        "name": "revoked_at: Ts",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 9,
+        "name": "client_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "scope",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "expires_at: Ts",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "50871a7000f9a3962e7d93d3a09269ae3ac342b32c7bda1c57827d463a8064ce"
+}

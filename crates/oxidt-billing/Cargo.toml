@@ -1,0 +1,12 @@
+[package]
+name = "oxidt-billing"
+description = "Provider-neutral subscription state and plan entitlements for Rust SaaS apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

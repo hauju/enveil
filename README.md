@@ -1,102 +1,34 @@
+# oxconf
 
-# Secure Config Sync for Git Projects
+Generated from Oxidt Teams. Your application is in `app/`; its 6 bundled Rust dependencies are in `crates/`. This project builds independently of the purchased bundle.
 
-This project provides a SaaS and CLI tool written in Rust to help securely sync configuration files such as `.env` or `secret.json` for Git-based projects. These files often contain sensitive information like API keys, credentials, and secrets, which should not be committed to version control systems. This tool addresses the common practice of insecurely sharing these files (e.g., via copy-paste or messaging apps like Teams) and offers a secure, automated solution.
+## Start
 
-Config files may contain sensitive information like usernames, passwords, and authentication tokens. Pushing these files to a remote repository can compromise the security of your project and expose your team to potential risks.
+Install Rust (the pinned toolchain includes WASM), Dioxus CLI 0.7.10, Bun, Docker and just. Start Docker, then run from this directory:
 
-
-## Features
-
-- Written in Rust.
-- Generate the .env.example file for documentation and developer onboarding.
-- Sync configuration files across multiple environments and team members.
-- Updates you .gitignore file to exclude the configuration files.
-- Fits into existing development workflows and CI/CD pipelines.
-
-
-1. **Encryption**  
-   - All configuration files are encrypted before syncing, ensuring that sensitive information remains secure even if intercepted.
-
-2. **Cloud Integration**  
-   - Sync files via secure cloud storage options like AWS S3, Azure Blob Storage, or through secret management services like HashiCorp Vault or AWS Secrets Manager.
-
-3. **Authentication & Permissions**  
-   - Supports OAuth or API key authentication, with role-based access control to ensure only authorized users can access or modify config files.
-
-4. **Versioning & Auditing**  
-   - Keep a history of changes and access logs, providing transparency and traceability for compliance needs.
-
-5. **Environment-Specific Files**  
-   - Manage different config files for development, staging, and production environments, making it easy to switch between setups.
-
-6. **Automated Sync**  
-   - Automatically sync configuration files when changes are made, reducing the need for manual interventions and ensuring the latest configurations are always available.
-
-7. **Cross-Platform CLI**  
-   - The CLI tool is cross-platform and easy to integrate into existing development workflows.
-
-## Why Use This Tool?
-
-- Avoid insecure sharing of sensitive configuration files.
-- Ensure team members always have the latest and correct environment configurations.
-- Comply with security and auditing requirements while managing secrets.
-
-
-## Thoughts on the problem
-- Should db return result or Result<Option<Entity>> ? 
-- All entities should have a unique name (project, file)
-
-
----
-
-Collection: `places`
-
-```text
-{
-  "_id": {
-    "$oid": "651aea5870299b120736f442"
-  },
-  "name": "Broadway Center",
-  "url": "bc.example.net"
-},
-{
-  "_id": {
-    "$oid": "651aea5870299b120736f444"
-  },
-  "name": "Here",
-  "url": "bh.example.net"
-}
+```sh
+just init
+just assets
+just serve
 ```
 
-Collection: `people`
+Open http://localhost:8080. Sign in with your email; find its one-time code in Mailpit at http://localhost:8096. PostgreSQL migrations run automatically when the app starts. The generated `app/.env` already contains a unique session secret; do not run bootstrap again or commit this file. The checked-in `.env.example` has no secret.
 
-```text
-{
-  "_id": {
-    "$oid": "651aebeb70299b120736f443"
-  },
-  "name": "Erin",
-  "url": "bc.example.net/Erin",
-  "places_ids": ["651aea5870299b120736f442", "651aea5870299b120736f444"]
-}
+The local PostgreSQL username, password and database are `oxconf`. The port is 5496. Stop local services with `cd app && docker compose down`. These development ports are shared defaults; stop other template instances before starting this one.
+
+Edit public company details in `app/src/company.rs` and page content in `app/src/pages/legal.rs`. Legal text remains marked as a placeholder even when company details were supplied. Replace that text before clearing the preview flag. Branding is initialized to your display name; fonts, images and page copy are yours to customize.
+
+## Build and check
+
+```sh
+cargo check -p oxconf --no-default-features --features server
+cargo check -p oxconf --target wasm32-unknown-unknown --no-default-features --features web
+just check
+docker build -f app/Dockerfile -t oxconf .
 ```
 
+Run `just check` after `just init`: the generated app justfile loads `app/.env` automatically; tests need that PostgreSQL role and permission to create test databases. First Cargo resolution prunes unused registry entries from the copied lockfile while preserving version pins.
 
-Expected Output
-```json
-{
-"name": "Erin",
-  "url": "bc.example.net/Erin",
-  "places": [
-    {
-      "name": "Broadway Center",
-      "url": "bc.example.net"
-    },
-    {
-      "name": "Here",
-      "url": "bh.example.net"
-    }
-  ]
-}
-```
+`app/README.md` contains template-specific details. Keep `app/.sqlx`, `.cargo/config.toml` and the local crates when moving the project. `oxidt-source.json` records the source template and bundled crate names; merge future updates deliberately. Setup does not initialize Git, connect billing providers or deploy the app.
+
+`just safelist` regenerates auth CSS classes with Bun. The setup CLI is not included or required by this application.

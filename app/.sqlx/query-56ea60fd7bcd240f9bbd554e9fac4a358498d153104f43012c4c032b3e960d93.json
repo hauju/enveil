@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM organization_invites WHERE org_id = $1 AND lower(email) = $2 AND accepted_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "56ea60fd7bcd240f9bbd554e9fac4a358498d153104f43012c4c032b3e960d93"
+}

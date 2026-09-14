@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO organization_invites (org_id, email, role, prefix, hash, invited_by, expires_at) VALUES ($1, $2, $3, $4, $5, $6, NOW() + make_interval(days => $7))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fc3982545ddff3062a63925a072190a81f5d3aa4e4499a0cfc6acb510a1d58ee"
+}
