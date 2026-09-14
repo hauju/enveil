@@ -10,3 +10,7 @@ secrets.json
 
 # Dotenv
 **/*.env
+
+# macOS
+.DS_Store
+**/.DS_Store

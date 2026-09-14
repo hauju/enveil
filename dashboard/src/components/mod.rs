@@ -1,4 +1,5 @@
 mod application_shell;
+mod feedback;
 mod footer;
 mod hero;
 mod navbar;
@@ -10,6 +11,7 @@ mod project_list;
 mod stripe_pricing_card;
 
 pub use application_shell::*;
+pub use feedback::*;
 pub use footer::*;
 pub use hero::*;
 pub use navbar::*;

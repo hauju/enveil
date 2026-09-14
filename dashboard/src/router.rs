@@ -11,6 +11,8 @@ pub enum Route {
     #[layout(Navbar)]
         #[route("/")]
         Home {},
+        #[route("/feedback")]
+        FeedbackPage {},
     #[end_layout]
     #[layout(ApplicationShell)]
         #[route("/dashboard")]
