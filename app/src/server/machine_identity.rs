@@ -297,7 +297,7 @@ pub async fn consume_read_budget(
                 "machine identity is over its read budget; refusing"
             );
             Err(AppError::LimitExceeded(format!(
-                "This identity has read {count} secrets in the last {}, over its limit of {cap}.                  It is being throttled; an organization admin can raise the limit or revoke it.",
+                "This identity has read {count} secrets in the last {}, over its limit of {cap}. It is being throttled; an organization admin can raise the limit or revoke it.",
                 window.label()
             )))
         }
