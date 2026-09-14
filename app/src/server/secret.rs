@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 use oxconf_core::audit::AuditAction;
 use oxconf_core::identity::Principal;
-use oxconf_core::secret::validate_key;
+use oxconf_core::secret::{SecretVersion, validate_key};
 use uuid::Uuid;
 
 use crate::models::AppError;
@@ -29,6 +29,8 @@ use crate::server::db::Database;
 use crate::server::envelope::{decrypt_value, encrypt_value};
 use crate::server::org_context::OrgContext;
 use crate::server::{machine_identity, project};
+
+type Ts = chrono::DateTime<chrono::Utc>;
 
 /// Charge a machine identity's read budget before anything is disclosed, and
 /// record the refusal if it is over.
@@ -117,7 +119,7 @@ pub async fn set(
     // Lock the current row so two concurrent writers cannot both read version
     // N and both write N+1.
     let current = sqlx::query!(
-        r#"SELECT ciphertext, version, updated_by_kind, updated_by
+        r#"SELECT version
            FROM secret_values WHERE secret_id = $1 AND environment_id = $2 FOR UPDATE"#,
         secret_id,
         environment_id
@@ -129,16 +131,21 @@ pub async fn set(
         Some(previous) => {
             // Archive before overwriting: the old ciphertext is the rollback.
             sqlx::query!(
+                // Copied row-for-row in SQL, `updated_at` included: that
+                // column records when the value took effect, and defaulting
+                // `created_at` here would stamp every archived row with the
+                // moment of the *next* write, making the history's timestamps
+                // quietly wrong.
                 r#"INSERT INTO secret_versions
-                     (secret_id, environment_id, ciphertext, version, created_by_kind, created_by)
-                   VALUES ($1, $2, $3, $4, $5, $6)
+                     (secret_id, environment_id, ciphertext, version, created_at,
+                      created_by_kind, created_by)
+                   SELECT secret_id, environment_id, ciphertext, version, updated_at,
+                          updated_by_kind, updated_by
+                   FROM secret_values
+                   WHERE secret_id = $1 AND environment_id = $2
                    ON CONFLICT (secret_id, environment_id, version) DO NOTHING"#,
                 secret_id,
                 environment_id,
-                previous.ciphertext,
-                previous.version,
-                previous.updated_by_kind,
-                previous.updated_by,
             )
             .execute(&mut *tx)
             .await?;
@@ -178,6 +185,7 @@ pub async fn set(
             project_id: Some(project_id),
             environment_id: Some(environment_id),
             secret_key: Some(&key),
+            secret_version: Some(version),
             source_ip,
         },
     )
@@ -200,8 +208,8 @@ pub async fn get(
 ) -> Result<String, AppError> {
     let dek = project::data_key(db, ctx, project_id, master).await?;
 
-    let ciphertext: String = sqlx::query_scalar!(
-        r#"SELECT v.ciphertext
+    let current = sqlx::query!(
+        r#"SELECT v.ciphertext, v.version
            FROM secret_values v
            JOIN secrets s ON s.id = v.secret_id
            WHERE s.project_id = $1 AND s.key = $2 AND v.environment_id = $3"#,
@@ -223,12 +231,13 @@ pub async fn get(
             project_id: Some(project_id),
             environment_id: Some(environment_id),
             secret_key: Some(key),
+            secret_version: None,
             source_ip,
         },
     )
     .await?;
 
-    let plaintext = decrypt_value(&ciphertext, &dek)?;
+    let plaintext = decrypt_value(&current.ciphertext, &dek)?;
 
     audit::record(
         db,
@@ -239,6 +248,7 @@ pub async fn get(
             project_id: Some(project_id),
             environment_id: Some(environment_id),
             secret_key: Some(key),
+            secret_version: Some(current.version),
             source_ip,
         },
     )
@@ -289,6 +299,7 @@ pub async fn export(
             project_id: Some(project_id),
             environment_id: Some(environment_id),
             secret_key: None,
+            secret_version: None,
             source_ip,
         },
     )
@@ -308,6 +319,7 @@ pub async fn export(
             project_id: Some(project_id),
             environment_id: Some(environment_id),
             secret_key: None,
+            secret_version: None,
             source_ip,
         },
     )
@@ -351,6 +363,249 @@ pub async fn list(
         .collect())
 }
 
+/// A secret's history in one environment, newest first.
+///
+/// Metadata only — who wrote each version and when. Listing a history is not a
+/// disclosure, so it is neither audited nor metered, the same rule [`list`]
+/// follows.
+pub async fn versions(
+    db: &Database,
+    ctx: &OrgContext,
+    project_id: Uuid,
+    environment_id: Uuid,
+    key: &str,
+) -> Result<Vec<SecretVersion>, AppError> {
+    project::get(db, ctx, project_id).await?;
+
+    // The live row and the archive are one history with two homes; the UNION is
+    // what makes "version 4 is current, 3 and 2 are behind it" a single answer.
+    let rows = sqlx::query!(
+        // sqlx cannot prove non-nullability through a UNION, hence the `!`
+        // assertions: every column here is NOT NULL in both branches.
+        r#"SELECT v.version as "version!", v.updated_at as "created_at!: Ts",
+                  v.updated_by_kind as "created_by_kind!", v.updated_by as "created_by!",
+                  TRUE as "is_current!"
+           FROM secret_values v
+           JOIN secrets s ON s.id = v.secret_id
+           WHERE s.project_id = $1 AND s.key = $2 AND v.environment_id = $3
+           UNION ALL
+           SELECT a.version as "version!", a.created_at as "created_at!: Ts",
+                  a.created_by_kind as "created_by_kind!", a.created_by as "created_by!",
+                  FALSE as "is_current!"
+           FROM secret_versions a
+           JOIN secrets s ON s.id = a.secret_id
+           WHERE s.project_id = $1 AND s.key = $2 AND a.environment_id = $3
+           ORDER BY "version!" DESC"#,
+        project_id,
+        key,
+        environment_id
+    )
+    .fetch_all(&db.pool)
+    .await?;
+
+    if rows.is_empty() {
+        return Err(AppError::NotFound);
+    }
+
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            Some(SecretVersion {
+                version: row.version,
+                created_at: row.created_at,
+                created_by: Principal::from_db(&row.created_by_kind, row.created_by)?,
+                is_current: row.is_current,
+            })
+        })
+        .collect())
+}
+
+/// Read one historical value. Audited and metered exactly like a current read.
+///
+/// An old credential is still a credential: it may well still be live on some
+/// system nobody rotated, so reaching back into the archive is a disclosure and
+/// is recorded as one, with the version it concerns.
+#[allow(clippy::too_many_arguments)]
+pub async fn version_value(
+    db: &Database,
+    ctx: &OrgContext,
+    actor: Principal,
+    project_id: Uuid,
+    environment_id: Uuid,
+    key: &str,
+    version: i32,
+    master: &[u8; 32],
+    source_ip: Option<&str>,
+) -> Result<String, AppError> {
+    let dek = project::data_key(db, ctx, project_id, master).await?;
+    let ciphertext = archived_ciphertext(db, project_id, environment_id, key, version).await?;
+
+    meter(
+        db,
+        1,
+        Record {
+            org_id: ctx.org_id(),
+            actor,
+            action: AuditAction::IdentityThrottled,
+            project_id: Some(project_id),
+            environment_id: Some(environment_id),
+            secret_key: Some(key),
+            secret_version: Some(version),
+            source_ip,
+        },
+    )
+    .await?;
+
+    let plaintext = decrypt_value(&ciphertext, &dek)?;
+
+    audit::record(
+        db,
+        Record {
+            org_id: ctx.org_id(),
+            actor,
+            action: AuditAction::SecretRead,
+            project_id: Some(project_id),
+            environment_id: Some(environment_id),
+            secret_key: Some(key),
+            secret_version: Some(version),
+            source_ip,
+        },
+    )
+    .await;
+
+    Ok(plaintext)
+}
+
+/// Restore a previous version as the current value.
+///
+/// Returns the new version number. Rolling back moves the old ciphertext
+/// forward rather than resurrecting the row in place, so the history stays an
+/// append-only account of what was in effect and when.
+///
+/// Notably this does **not** disclose anything: the value is copied without
+/// being decrypted, so recovering from a bad rotation never requires anyone —
+/// or any agent — to be shown the credential. It is a write, so it is not
+/// metered against the read budget.
+#[allow(clippy::too_many_arguments)]
+pub async fn rollback(
+    db: &Database,
+    ctx: &OrgContext,
+    actor: Principal,
+    project_id: Uuid,
+    environment_id: Uuid,
+    key: &str,
+    version: i32,
+    source_ip: Option<&str>,
+) -> Result<i32, AppError> {
+    ctx.require_role(Role::Member)?;
+    project::get(db, ctx, project_id).await?;
+
+    let ciphertext = archived_ciphertext(db, project_id, environment_id, key, version).await?;
+
+    let mut tx = db.pool.begin().await?;
+
+    let current = sqlx::query!(
+        r#"SELECT v.secret_id, v.version
+           FROM secret_values v
+           JOIN secrets s ON s.id = v.secret_id
+           WHERE s.project_id = $1 AND s.key = $2 AND v.environment_id = $3
+           FOR UPDATE OF v"#,
+        project_id,
+        key,
+        environment_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+
+    if current.version == version {
+        return Err(AppError::Validation(format!(
+            "Version {version} is already the current value"
+        )));
+    }
+
+    // Archive what is being replaced, exactly as an ordinary write does.
+    sqlx::query!(
+        r#"INSERT INTO secret_versions
+             (secret_id, environment_id, ciphertext, version, created_at,
+              created_by_kind, created_by)
+           SELECT secret_id, environment_id, ciphertext, version, updated_at,
+                  updated_by_kind, updated_by
+           FROM secret_values
+           WHERE secret_id = $1 AND environment_id = $2
+           ON CONFLICT (secret_id, environment_id, version) DO NOTHING"#,
+        current.secret_id,
+        environment_id,
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    let restored = current.version + 1;
+    sqlx::query!(
+        r#"UPDATE secret_values
+           SET ciphertext = $1, version = $2, updated_at = NOW(),
+               updated_by_kind = $3, updated_by = $4
+           WHERE secret_id = $5 AND environment_id = $6"#,
+        ciphertext,
+        restored,
+        actor.kind_str(),
+        actor.id(),
+        current.secret_id,
+        environment_id,
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    audit::record(
+        db,
+        Record {
+            org_id: ctx.org_id(),
+            actor,
+            action: AuditAction::SecretUpdated,
+            project_id: Some(project_id),
+            environment_id: Some(environment_id),
+            secret_key: Some(key),
+            secret_version: Some(restored),
+            source_ip,
+        },
+    )
+    .await;
+
+    Ok(restored)
+}
+
+/// The ciphertext of one version, whether it is the live value or archived.
+async fn archived_ciphertext(
+    db: &Database,
+    project_id: Uuid,
+    environment_id: Uuid,
+    key: &str,
+    version: i32,
+) -> Result<String, AppError> {
+    sqlx::query_scalar!(
+        // Same reason for the `!`: ciphertext is NOT NULL in both branches.
+        r#"SELECT ciphertext as "ciphertext!" FROM (
+               SELECT v.ciphertext, v.version, v.environment_id, v.secret_id
+               FROM secret_values v
+               UNION ALL
+               SELECT a.ciphertext, a.version, a.environment_id, a.secret_id
+               FROM secret_versions a
+           ) history
+           JOIN secrets s ON s.id = history.secret_id
+           WHERE s.project_id = $1 AND s.key = $2
+             AND history.environment_id = $3 AND history.version = $4"#,
+        project_id,
+        key,
+        environment_id,
+        version
+    )
+    .fetch_optional(&db.pool)
+    .await?
+    .ok_or(AppError::NotFound)
+}
+
 /// Delete a secret and every value it held, across all environments.
 pub async fn delete(
     db: &Database,
@@ -385,6 +640,7 @@ pub async fn delete(
             project_id: Some(project_id),
             environment_id: None,
             secret_key: Some(key),
+            secret_version: None,
             source_ip,
         },
     )
@@ -720,6 +976,213 @@ mod tests {
         assert!(matches!(err, AppError::Validation(_)));
 
         assert!(list(&db, &ctx, project).await.unwrap().is_empty());
+    }
+
+    #[sqlx::test]
+    async fn history_reports_every_version_with_the_current_one_marked(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (ctx, project, dev) = fixture(&db, &master).await;
+        let actor = Principal::User(ctx.user_id());
+
+        for value in ["first", "second", "third"] {
+            set(&db, &ctx, actor, project, dev, "K", value, &master, None)
+                .await
+                .unwrap();
+        }
+
+        let history = versions(&db, &ctx, project, dev, "K").await.unwrap();
+        assert_eq!(
+            history.iter().map(|v| v.version).collect::<Vec<_>>(),
+            vec![3, 2, 1],
+            "newest first"
+        );
+        assert!(history[0].is_current);
+        assert!(!history[1].is_current && !history[2].is_current);
+        assert_eq!(history[0].created_by, actor);
+    }
+
+    #[sqlx::test]
+    async fn a_version_is_dated_when_it_took_effect_not_when_it_was_replaced(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (ctx, project, dev) = fixture(&db, &master).await;
+        let actor = Principal::User(ctx.user_id());
+
+        set(&db, &ctx, actor, project, dev, "K", "first", &master, None)
+            .await
+            .unwrap();
+        let after_first = chrono::Utc::now();
+
+        // A gap the database clock can resolve, so "archived at" and "written
+        // at" cannot be confused for one another.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+        set(&db, &ctx, actor, project, dev, "K", "second", &master, None)
+            .await
+            .unwrap();
+
+        let history = versions(&db, &ctx, project, dev, "K").await.unwrap();
+        let v1 = history.iter().find(|v| v.version == 1).unwrap();
+        assert!(
+            v1.created_at <= after_first,
+            "v1 is dated when it was written ({}), not when v2 replaced it",
+            v1.created_at
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_history_listing_discloses_nothing(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (ctx, project, dev) = fixture(&db, &master).await;
+        let actor = Principal::User(ctx.user_id());
+        set(
+            &db, &ctx, actor, project, dev, "K", "sk_live", &master, None,
+        )
+        .await
+        .unwrap();
+
+        versions(&db, &ctx, project, dev, "K").await.unwrap();
+
+        // Reading a history is not reading a secret, and the trail should not
+        // claim otherwise.
+        let events = crate::server::audit::list(&db, &ctx, 50).await.unwrap();
+        assert!(
+            !events.iter().any(|e| e.action == AuditAction::SecretRead),
+            "listing versions must not record a disclosure"
+        );
+    }
+
+    #[sqlx::test]
+    async fn an_old_value_can_be_read_back_and_is_recorded_with_its_version(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (ctx, project, dev) = fixture(&db, &master).await;
+        let actor = Principal::User(ctx.user_id());
+
+        set(&db, &ctx, actor, project, dev, "K", "old", &master, None)
+            .await
+            .unwrap();
+        set(&db, &ctx, actor, project, dev, "K", "new", &master, None)
+            .await
+            .unwrap();
+
+        let recovered = version_value(&db, &ctx, actor, project, dev, "K", 1, &master, None)
+            .await
+            .unwrap();
+        assert_eq!(recovered, "old");
+
+        let events = crate::server::audit::list(&db, &ctx, 50).await.unwrap();
+        let read = events
+            .iter()
+            .find(|e| e.action == AuditAction::SecretRead)
+            .expect("reaching into the archive is a disclosure");
+        assert_eq!(
+            read.secret_version,
+            Some(1),
+            "the trail must say which value was seen, not just which key"
+        );
+    }
+
+    #[sqlx::test]
+    async fn rolling_back_restores_the_value_without_disclosing_it(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (ctx, project, dev) = fixture(&db, &master).await;
+        let actor = Principal::User(ctx.user_id());
+
+        set(&db, &ctx, actor, project, dev, "K", "good", &master, None)
+            .await
+            .unwrap();
+        set(
+            &db,
+            &ctx,
+            actor,
+            project,
+            dev,
+            "K",
+            "broke-prod",
+            &master,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let restored = rollback(&db, &ctx, actor, project, dev, "K", 1, None)
+            .await
+            .unwrap();
+        assert_eq!(restored, 3, "a rollback moves forward, it does not rewind");
+
+        // Reading it back is a separate, audited act; the rollback itself
+        // returned only a version number.
+        assert_eq!(
+            get(&db, &ctx, actor, project, dev, "K", &master, None)
+                .await
+                .unwrap(),
+            "good"
+        );
+
+        let history = versions(&db, &ctx, project, dev, "K").await.unwrap();
+        assert_eq!(
+            history.iter().map(|v| v.version).collect::<Vec<_>>(),
+            vec![3, 2, 1],
+            "the broken value stays in the record rather than being erased"
+        );
+    }
+
+    #[sqlx::test]
+    async fn rolling_back_to_the_current_version_is_refused(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (ctx, project, dev) = fixture(&db, &master).await;
+        let actor = Principal::User(ctx.user_id());
+        set(&db, &ctx, actor, project, dev, "K", "only", &master, None)
+            .await
+            .unwrap();
+
+        // Allowing it would append a version identical to the one before it and
+        // make the history harder to read for no gain.
+        let err = rollback(&db, &ctx, actor, project, dev, "K", 1, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)), "got {err:?}");
+    }
+
+    #[sqlx::test]
+    async fn another_organization_cannot_read_or_roll_back_a_history(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (ctx, project, dev) = fixture(&db, &master).await;
+        let owner = Principal::User(ctx.user_id());
+        set(&db, &ctx, owner, project, dev, "K", "a", &master, None)
+            .await
+            .unwrap();
+        set(&db, &ctx, owner, project, dev, "K", "b", &master, None)
+            .await
+            .unwrap();
+
+        let outsider = seed_user(&db, "outsider").await;
+        let other = org::create_personal(&db, outsider, "outsider@example.test")
+            .await
+            .unwrap();
+        let other_ctx = OrgContext::resolve(&db, outsider, other.id).await.unwrap();
+        let intruder = Principal::User(outsider);
+
+        assert!(matches!(
+            versions(&db, &other_ctx, project, dev, "K").await,
+            Err(AppError::NotFound)
+        ));
+        assert!(matches!(
+            version_value(
+                &db, &other_ctx, intruder, project, dev, "K", 1, &master, None
+            )
+            .await,
+            Err(AppError::NotFound)
+        ));
+        assert!(matches!(
+            rollback(&db, &other_ctx, intruder, project, dev, "K", 1, None).await,
+            Err(AppError::NotFound)
+        ));
     }
 
     #[sqlx::test]

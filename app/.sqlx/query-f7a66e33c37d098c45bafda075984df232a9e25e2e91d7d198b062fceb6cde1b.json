@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT v.ciphertext, v.version\n           FROM secret_values v\n           JOIN secrets s ON s.id = v.secret_id\n           WHERE s.project_id = $1 AND s.key = $2 AND v.environment_id = $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ciphertext",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "version",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "f7a66e33c37d098c45bafda075984df232a9e25e2e91d7d198b062fceb6cde1b"
+}

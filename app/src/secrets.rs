@@ -47,6 +47,7 @@ pub struct AuditEntry {
     pub project_id: Option<String>,
     pub environment_id: Option<String>,
     pub secret_key: Option<String>,
+    pub secret_version: Option<i32>,
     pub source_ip: Option<String>,
     pub occurred_at: String,
     /// Whether this action disclosed secret material.
@@ -140,6 +141,7 @@ pub async fn create_project(
             project_id: Some(project.id),
             environment_id: None,
             secret_key: None,
+            secret_version: None,
             source_ip: None,
         },
     )
@@ -172,6 +174,7 @@ pub async fn delete_project(
             project_id: None,
             environment_id: None,
             secret_key: None,
+            secret_version: None,
             source_ip: None,
         },
     )
@@ -271,6 +274,95 @@ pub async fn reveal_secret(
     Ok(value)
 }
 
+/// One entry in a secret's history, as the browser sees it. No value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VersionInfo {
+    pub version: i32,
+    pub created_at: String,
+    /// "user" or "machine".
+    pub actor_kind: String,
+    pub actor_id: String,
+    pub is_current: bool,
+}
+
+#[post("/api/secrets/versions", session: auth::UserSession)]
+pub async fn list_versions(
+    org_id: Option<String>,
+    project_id: String,
+    environment_id: String,
+    key: String,
+) -> Result<Vec<VersionInfo>, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    let environment_id = parse_id("environment id", &environment_id)?;
+    let versions =
+        crate::server::secret::versions(&state.db, &ctx, project_id, environment_id, &key).await?;
+    Ok(versions
+        .into_iter()
+        .map(|v| VersionInfo {
+            version: v.version,
+            created_at: v.created_at.to_rfc3339(),
+            actor_kind: v.created_by.kind_str().to_string(),
+            actor_id: v.created_by.id().to_string(),
+            is_current: v.is_current,
+        })
+        .collect())
+}
+
+/// Reveal one historical value.
+///
+/// Separate from listing for the same reason [`reveal_secret`] is: opening a
+/// history should not disclose every value a secret has ever held.
+#[post("/api/secrets/versions/reveal", session: auth::UserSession)]
+pub async fn reveal_version(
+    org_id: Option<String>,
+    project_id: String,
+    environment_id: String,
+    key: String,
+    version: i32,
+) -> Result<String, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    let environment_id = parse_id("environment id", &environment_id)?;
+    Ok(crate::server::secret::version_value(
+        &state.db,
+        &ctx,
+        actor(&ctx),
+        project_id,
+        environment_id,
+        &key,
+        version,
+        &state.secrets.encryption_key,
+        None,
+    )
+    .await?)
+}
+
+/// Restore a previous version. Never shows the value it restores.
+#[post("/api/secrets/versions/rollback", session: auth::UserSession)]
+pub async fn rollback_secret(
+    org_id: Option<String>,
+    project_id: String,
+    environment_id: String,
+    key: String,
+    version: i32,
+) -> Result<i32, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    let environment_id = parse_id("environment id", &environment_id)?;
+    Ok(crate::server::secret::rollback(
+        &state.db,
+        &ctx,
+        actor(&ctx),
+        project_id,
+        environment_id,
+        &key,
+        version,
+        None,
+    )
+    .await?)
+}
+
 #[post("/api/secrets/delete", session: auth::UserSession)]
 pub async fn delete_secret(
     org_id: Option<String>,
@@ -343,6 +435,7 @@ fn to_entry(event: oxconf_core::audit::AuditEvent) -> AuditEntry {
         project_id: event.project_id.map(|id| id.to_string()),
         environment_id: event.environment_id.map(|id| id.to_string()),
         secret_key: event.secret_key,
+        secret_version: event.secret_version,
         source_ip: event.source_ip,
         occurred_at: event.occurred_at.to_rfc3339(),
         disclosing: event.action.discloses_secrets(),
@@ -473,6 +566,7 @@ pub async fn create_identity(
             project_id: None,
             environment_id: None,
             secret_key: None,
+            secret_version: None,
             source_ip: None,
         },
     )
@@ -509,6 +603,7 @@ pub async fn revoke_identity(
             project_id: None,
             environment_id: None,
             secret_key: None,
+            secret_version: None,
             source_ip: None,
         },
     )

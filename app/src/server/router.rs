@@ -1057,8 +1057,25 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert!(names.contains(&"whoami"), "got {names:?}");
-        assert!(names.contains(&"echo"), "got {names:?}");
+        // The secret surface is the product; a tool missing from this list is
+        // a tool no agent can reach.
+        for expected in [
+            "whoami",
+            "echo",
+            "list_projects",
+            "list_environments",
+            "list_secrets",
+            "get_secret",
+            "set_secret",
+            "export_environment",
+            "secret_history",
+            "rollback_secret",
+        ] {
+            assert!(
+                names.contains(&expected),
+                "{expected} missing from {names:?}"
+            );
+        }
     }
 
     /// rmcp validates `Host` to block DNS rebinding. The allowlist is derived

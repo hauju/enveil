@@ -24,6 +24,12 @@ refused and recorded. Be clear about what this buys: it bounds repeated mass
 reads and slow enumeration and makes a runaway agent visible; it does not
 prevent one authorised export of what is already in scope.
 
+**Undoing a bad rotation should not require seeing the secret.** Writes append:
+a new value archives the one it replaced rather than overwriting it. `rollback`
+copies an archived value forward without decrypting it, so recovery never puts
+a credential in front of a person — or an agent — who only needed the outage to
+stop.
+
 **The read is the interesting event.** A write is something someone did
 deliberately; a read is how a credential actually leaves the system. Every read
 is recorded — who, what, when, from where — and the audit write lives inside the
@@ -44,13 +50,16 @@ export OXCONF_TOKEN=oxm_...          # from the dashboard, or `seed-demo` locall
 oxconf list                          # key names; no values fetched
 oxconf get DATABASE_URL              # one value, recorded in the trail
 oxconf run -- cargo test             # secrets in the child's environment only
+oxconf history DATABASE_URL          # every value it has held, no values fetched
+oxconf rollback DATABASE_URL 3       # undo a bad rotation without seeing it
 oxconf pull                          # write .env (0600) when you must
 oxconf push --dry-run                # show what would change, never the values
 ```
 
 Agents reach the same store over MCP. Point an MCP client at `/mcp` with a
 machine identity token; the tools are `list_projects`, `list_environments`,
-`list_secrets`, `get_secret`, `set_secret` and `export_environment`. Tool
+`list_secrets`, `get_secret`, `set_secret`, `export_environment`,
+`secret_history` and `rollback_secret`. Tool
 descriptions say which calls disclose credentials and that they are attributed,
 so a model can prefer the ones that do not. A project the identity holds no
 scope for is reported as absent rather than forbidden, so an agent cannot map

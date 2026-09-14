@@ -11,6 +11,7 @@ use crate::pages::invite::InvitePage;
 use crate::pages::legal::{Impressum, Privacy, Terms};
 use crate::pages::login::LoginPage;
 use crate::pages::projects::{ProjectDetail, Projects};
+use crate::pages::secret_detail::SecretDetail;
 use crate::pages::settings::Settings;
 
 #[derive(Debug, Clone, Routable, PartialEq)]
@@ -42,6 +43,8 @@ pub enum Route {
         Projects {},
         #[route("/projects/:slug")]
         ProjectDetail { slug: String },
+        #[route("/projects/:slug/secrets/:secret")]
+        SecretDetail { slug: String, secret: String },
         #[route("/identities")]
         Identities {},
         // Both query parameters empty means the unfiltered feed.

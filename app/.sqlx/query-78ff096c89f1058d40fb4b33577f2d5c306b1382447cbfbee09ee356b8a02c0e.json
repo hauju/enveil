@@ -1,0 +1,48 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT v.version as \"version!\", v.updated_at as \"created_at!: Ts\",\n                  v.updated_by_kind as \"created_by_kind!\", v.updated_by as \"created_by!\",\n                  TRUE as \"is_current!\"\n           FROM secret_values v\n           JOIN secrets s ON s.id = v.secret_id\n           WHERE s.project_id = $1 AND s.key = $2 AND v.environment_id = $3\n           UNION ALL\n           SELECT a.version as \"version!\", a.created_at as \"created_at!: Ts\",\n                  a.created_by_kind as \"created_by_kind!\", a.created_by as \"created_by!\",\n                  FALSE as \"is_current!\"\n           FROM secret_versions a\n           JOIN secrets s ON s.id = a.secret_id\n           WHERE s.project_id = $1 AND s.key = $2 AND a.environment_id = $3\n           ORDER BY \"version!\" DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "version!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "created_at!: Ts",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 2,
+        "name": "created_by_kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "created_by!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "is_current!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "78ff096c89f1058d40fb4b33577f2d5c306b1382447cbfbee09ee356b8a02c0e"
+}

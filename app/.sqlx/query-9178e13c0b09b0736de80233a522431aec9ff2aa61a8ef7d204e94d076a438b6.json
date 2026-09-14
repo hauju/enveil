@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, org_id, actor_kind, actor_id, action, project_id, environment_id,\n                  secret_key, host(source_ip) as \"source_ip?\", occurred_at as \"occurred_at: Ts\"\n           FROM audit_events\n           WHERE org_id = $1\n           ORDER BY occurred_at DESC\n           LIMIT $2",
+  "query": "SELECT a.id, a.org_id, a.actor_kind, a.actor_id, a.action, a.project_id,\n                  a.environment_id, a.secret_key, a.secret_version,\n                  host(a.source_ip) as \"source_ip?\", a.occurred_at as \"occurred_at: Ts\"\n           FROM audit_events a\n           JOIN projects p ON p.id = a.project_id\n           WHERE a.org_id = $1 AND a.project_id = $2 AND a.secret_key = $3\n             AND a.action IN ('secret_read', 'environment_exported')\n             AND p.org_id = $1\n           ORDER BY a.occurred_at DESC\n           LIMIT $4",
   "describe": {
     "columns": [
       {
@@ -45,11 +45,16 @@
       },
       {
         "ordinal": 8,
+        "name": "secret_version",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 9,
         "name": "source_ip?",
         "type_info": "Text"
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "occurred_at: Ts",
         "type_info": "Timestamptz"
       }
@@ -57,6 +62,8 @@
     "parameters": {
       "Left": [
         "Uuid",
+        "Uuid",
+        "Text",
         "Int8"
       ]
     },
@@ -69,9 +76,10 @@
       true,
       true,
       true,
+      true,
       null,
       false
     ]
   },
-  "hash": "48efaad66ba04131d94817750d691c3594304965ab32e6b594c6ed58591cbccc"
+  "hash": "9178e13c0b09b0736de80233a522431aec9ff2aa61a8ef7d204e94d076a438b6"
 }

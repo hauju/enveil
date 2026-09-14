@@ -1,0 +1,262 @@
+//! One secret's history in one environment: what changed, when, by whom — and
+//! rollback.
+//!
+//! Split from the project grid because the questions differ. The grid answers
+//! "what is set where"; this answers "what did this used to be, and can I put
+//! it back". Both avoid fetching values until someone asks for one.
+
+use dioxus::prelude::*;
+
+use crate::components::toast::{ToastLevel, show_toast};
+use crate::routes::Route;
+use crate::secrets::{
+    EnvironmentInfo, VersionInfo, list_environments, list_projects, list_versions, reveal_version,
+    rollback_secret,
+};
+
+#[component]
+pub fn SecretDetail(slug: String, secret: String) -> Element {
+    let lookup = slug.clone();
+    let project = use_resource(move || {
+        let slug = lookup.clone();
+        async move {
+            list_projects(None)
+                .await?
+                .into_iter()
+                .find(|p| p.slug == slug)
+                .ok_or_else(|| ServerFnError::new("Project not found"))
+        }
+    });
+
+    rsx! {
+        div { class: "max-w-4xl",
+            match &*project.read_unchecked() {
+                Some(Ok(project)) => rsx! {
+                    div { class: "mb-6",
+                        Link {
+                            to: Route::ProjectDetail { slug: project.slug.clone() },
+                            class: "link link-hover text-sm",
+                            {crate::i18n::tr("← ")}
+                            "{project.name}"
+                        }
+                        h1 { class: "text-3xl font-bold mt-2 font-mono", "{secret}" }
+                        p { class: "text-base-content/70 mt-1",
+                            {crate::i18n::tr("Every value this secret has held, newest first.")}
+                        }
+                    }
+                    History {
+                        project_id: project.id.clone(),
+                        project_slug: project.slug.clone(),
+                        secret_key: secret.clone(),
+                    }
+                },
+                Some(Err(e)) => rsx! { div { class: "alert alert-error", span { "{e}" } } },
+                None => rsx! { div { class: "loading loading-spinner" } },
+            }
+        }
+    }
+}
+
+#[component]
+fn History(project_id: String, project_slug: String, secret_key: String) -> Element {
+    let mut refresh = use_signal(|| 0u32);
+    let mut environment_id = use_signal(String::new);
+
+    let environments = use_resource({
+        let project_id = project_id.clone();
+        move || {
+            let project_id = project_id.clone();
+            async move { list_environments(None, project_id).await }
+        }
+    });
+
+    use_effect(move || {
+        if let Some(Ok(list)) = &*environments.read()
+            && environment_id.peek().is_empty()
+            && let Some(first) = list.first()
+        {
+            environment_id.set(first.id.clone());
+        }
+    });
+
+    let versions = use_resource({
+        let project_id = project_id.clone();
+        let secret_key = secret_key.clone();
+        move || {
+            let project_id = project_id.clone();
+            let secret_key = secret_key.clone();
+            async move {
+                refresh();
+                let environment = environment_id();
+                if environment.is_empty() {
+                    return Ok(Vec::<VersionInfo>::new());
+                }
+                list_versions(None, project_id, environment, secret_key).await
+            }
+        }
+    });
+
+    let env_list: Vec<EnvironmentInfo> = environments
+        .read_unchecked()
+        .as_ref()
+        .and_then(|r| r.as_ref().ok().cloned())
+        .unwrap_or_default();
+
+    rsx! {
+        div { class: "flex items-center gap-3 mb-4",
+            label { class: "text-sm text-base-content/70", {crate::i18n::tr("Environment")} }
+            select {
+                class: "select select-bordered select-sm",
+                value: "{environment_id}",
+                onchange: move |e| environment_id.set(e.value()),
+                for environment in env_list.clone() {
+                    option { value: "{environment.id}", "{environment.name}" }
+                }
+            }
+            Link {
+                to: Route::Audit { secret_key: secret_key.clone(), project: project_slug.clone() },
+                class: "btn btn-ghost btn-sm ml-auto",
+                {crate::i18n::tr("Who has read this")}
+            }
+        }
+
+        match &*versions.read_unchecked() {
+            Some(Ok(list)) if list.is_empty() => rsx! {
+                div { class: "text-base-content/60 py-8 text-center",
+                    {crate::i18n::tr("This secret has no value in that environment.")}
+                }
+            },
+            Some(Ok(list)) => rsx! {
+                div { class: "overflow-x-auto",
+                    table { class: "table",
+                        thead {
+                            tr {
+                                th { {crate::i18n::tr("Version")} }
+                                th { {crate::i18n::tr("Written")} }
+                                th { {crate::i18n::tr("By")} }
+                                th { {crate::i18n::tr("Value")} }
+                                th {}
+                            }
+                        }
+                        tbody {
+                            for entry in list.clone() {
+                                VersionRow {
+                                    key: "{entry.version}",
+                                    entry: entry.clone(),
+                                    project_id: project_id.clone(),
+                                    environment_id: environment_id(),
+                                    secret_key: secret_key.clone(),
+                                    on_changed: move |_| refresh += 1,
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            Some(Err(e)) => rsx! { div { class: "alert alert-error", span { "{e}" } } },
+            None => rsx! { div { class: "loading loading-spinner" } },
+        }
+    }
+}
+
+#[component]
+fn VersionRow(
+    entry: VersionInfo,
+    project_id: String,
+    environment_id: String,
+    secret_key: String,
+    on_changed: EventHandler<()>,
+) -> Element {
+    let mut revealed = use_signal(|| None::<String>);
+    let mut busy = use_signal(|| false);
+
+    let reveal = {
+        let project_id = project_id.clone();
+        let environment_id = environment_id.clone();
+        let secret_key = secret_key.clone();
+        let version = entry.version;
+        move |_| {
+            let project_id = project_id.clone();
+            let environment_id = environment_id.clone();
+            let secret_key = secret_key.clone();
+            spawn(async move {
+                match reveal_version(None, project_id, environment_id, secret_key, version).await {
+                    Ok(value) => revealed.set(Some(value)),
+                    Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                }
+            });
+        }
+    };
+
+    let restore = {
+        let project_id = project_id.clone();
+        let environment_id = environment_id.clone();
+        let secret_key = secret_key.clone();
+        let version = entry.version;
+        move |_| {
+            if busy() {
+                return;
+            }
+            let project_id = project_id.clone();
+            let environment_id = environment_id.clone();
+            let secret_key = secret_key.clone();
+            busy.set(true);
+            spawn(async move {
+                match rollback_secret(None, project_id, environment_id, secret_key, version).await {
+                    Ok(restored) => {
+                        show_toast(
+                            format!("Restored v{version} as v{restored}"),
+                            ToastLevel::Success,
+                        );
+                        on_changed.call(());
+                    }
+                    Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                }
+                busy.set(false);
+            });
+        }
+    };
+
+    rsx! {
+        tr {
+            td {
+                span { class: "font-mono", "v{entry.version}" }
+                if entry.is_current {
+                    span { class: "badge badge-primary badge-sm ml-2", {crate::i18n::tr("current")} }
+                }
+            }
+            td { class: "text-xs", {crate::i18n::date(&entry.created_at)} }
+            td {
+                if entry.actor_kind == "machine" {
+                    span { class: "badge badge-secondary badge-sm", {crate::i18n::tr("agent")} }
+                } else {
+                    span { class: "badge badge-ghost badge-sm", {crate::i18n::tr("person")} }
+                }
+            }
+            td {
+                match revealed() {
+                    Some(value) => rsx! {
+                        code { class: "font-mono text-xs break-all", "{value}" }
+                    },
+                    None => rsx! {
+                        button { class: "btn btn-ghost btn-xs", onclick: reveal,
+                            {crate::i18n::tr("Reveal")}
+                        }
+                    },
+                }
+            }
+            td {
+                // Restoring does not reveal: recovering from a bad rotation
+                // should not require being shown the credential.
+                if !entry.is_current {
+                    button {
+                        class: "btn btn-ghost btn-xs",
+                        disabled: busy(),
+                        onclick: restore,
+                        {crate::i18n::tr("Restore")}
+                    }
+                }
+            }
+        }
+    }
+}

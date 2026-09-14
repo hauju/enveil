@@ -122,7 +122,14 @@ fn AuditRow(entry: AuditEntry, projects: Vec<ProjectInfo>) -> Element {
             }
             td {
                 match entry.secret_key.clone() {
-                    Some(key) => rsx! { code { class: "font-mono text-xs", "{key}" } },
+                    Some(key) => rsx! {
+                        code { class: "font-mono text-xs", "{key}" }
+                        // Which value, not just which key: after a rotation
+                        // those are different facts.
+                        if let Some(version) = entry.secret_version {
+                            span { class: "text-base-content/50 text-xs ml-1", "v{version}" }
+                        }
+                    },
                     None => rsx! { span { class: "text-base-content/30", "—" } },
                 }
             }

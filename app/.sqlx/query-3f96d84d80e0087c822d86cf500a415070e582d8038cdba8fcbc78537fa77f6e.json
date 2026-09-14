@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ciphertext as \"ciphertext!\" FROM (\n               SELECT v.ciphertext, v.version, v.environment_id, v.secret_id\n               FROM secret_values v\n               UNION ALL\n               SELECT a.ciphertext, a.version, a.environment_id, a.secret_id\n               FROM secret_versions a\n           ) history\n           JOIN secrets s ON s.id = history.secret_id\n           WHERE s.project_id = $1 AND s.key = $2\n             AND history.environment_id = $3 AND history.version = $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ciphertext!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "3f96d84d80e0087c822d86cf500a415070e582d8038cdba8fcbc78537fa77f6e"
+}

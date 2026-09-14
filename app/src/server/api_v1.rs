@@ -48,6 +48,20 @@ struct SetBody {
     value: String,
 }
 
+#[derive(Deserialize)]
+struct RollbackBody {
+    version: i32,
+}
+
+#[derive(Serialize)]
+struct VersionEntryBody {
+    version: i32,
+    created_at: String,
+    actor_kind: String,
+    actor_id: String,
+    is_current: bool,
+}
+
 #[derive(Serialize)]
 struct VersionBody {
     version: i32,
@@ -75,6 +89,18 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
         .route(
             "/api/v1/projects/{project}/environments/{environment}/secrets/{key}",
             get(get_secret).put(set_secret).delete(delete_secret),
+        )
+        .route(
+            "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/versions",
+            get(list_versions),
+        )
+        .route(
+            "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/versions/{version}",
+            get(get_version),
+        )
+        .route(
+            "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/rollback",
+            axum::routing::post(rollback_secret),
         )
         .layer(axum::middleware::from_fn_with_state(limiter, ip_rate_limit))
         .with_state(state)
@@ -377,6 +403,132 @@ async fn delete_secret(
     .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+/// A secret's history. Metadata only, so it needs Read but discloses nothing.
+async fn list_versions(
+    State(state): State<AppState>,
+    Path((project_slug, environment_slug, key)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let (project, environment) = match access::environment_for(
+        &state.db,
+        &caller,
+        &project_slug,
+        &environment_slug,
+        Capability::Read,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => return fail(error),
+    };
+
+    match secret::versions(&state.db, caller.org(), project.id, environment.id, &key).await {
+        Ok(versions) => Json(
+            versions
+                .into_iter()
+                .map(|v| VersionEntryBody {
+                    version: v.version,
+                    created_at: v.created_at.to_rfc3339(),
+                    actor_kind: v.created_by.kind_str().to_string(),
+                    actor_id: v.created_by.id().to_string(),
+                    is_current: v.is_current,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+/// One historical value. A disclosure, so it audits and meters like any read.
+async fn get_version(
+    State(state): State<AppState>,
+    Path((project_slug, environment_slug, key, version)): Path<(String, String, String, i32)>,
+    headers: HeaderMap,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let (project, environment) = match access::environment_for(
+        &state.db,
+        &caller,
+        &project_slug,
+        &environment_slug,
+        Capability::Read,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => return fail(error),
+    };
+
+    let ip = source_ip(&headers, state.config.trust_proxy_headers);
+    match secret::version_value(
+        &state.db,
+        caller.org(),
+        caller.principal(),
+        project.id,
+        environment.id,
+        &key,
+        version,
+        &state.secrets.encryption_key,
+        ip.as_deref(),
+    )
+    .await
+    {
+        Ok(value) => Json(serde_json::json!({ "key": key, "version": version, "value": value }))
+            .into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+/// Restore a previous version. Needs Write, and discloses nothing.
+async fn rollback_secret(
+    State(state): State<AppState>,
+    Path((project_slug, environment_slug, key)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<RollbackBody>,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let (project, environment) = match access::environment_for(
+        &state.db,
+        &caller,
+        &project_slug,
+        &environment_slug,
+        Capability::Write,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => return fail(error),
+    };
+
+    let ip = source_ip(&headers, state.config.trust_proxy_headers);
+    match secret::rollback(
+        &state.db,
+        caller.org(),
+        caller.principal(),
+        project.id,
+        environment.id,
+        &key,
+        body.version,
+        ip.as_deref(),
+    )
+    .await
+    {
+        Ok(version) => Json(VersionBody { version }).into_response(),
         Err(error) => fail(error),
     }
 }

@@ -28,6 +28,8 @@ pub struct Record<'a> {
     pub project_id: Option<Uuid>,
     pub environment_id: Option<Uuid>,
     pub secret_key: Option<&'a str>,
+    /// The version read or written, where the action has one.
+    pub secret_version: Option<i32>,
     pub source_ip: Option<&'a str>,
 }
 
@@ -35,8 +37,9 @@ pub struct Record<'a> {
 pub async fn record(db: &Database, entry: Record<'_>) {
     let result = sqlx::query(
         r#"INSERT INTO audit_events
-             (org_id, actor_kind, actor_id, action, project_id, environment_id, secret_key, source_ip)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::TEXT::INET)"#,
+             (org_id, actor_kind, actor_id, action, project_id, environment_id, secret_key,
+              secret_version, source_ip)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::TEXT::INET)"#,
     )
     .bind(entry.org_id)
     .bind(entry.actor.kind_str())
@@ -45,6 +48,7 @@ pub async fn record(db: &Database, entry: Record<'_>) {
     .bind(entry.project_id)
     .bind(entry.environment_id)
     .bind(entry.secret_key)
+    .bind(entry.secret_version)
     .bind(entry.source_ip)
     .execute(&db.pool)
     .await;
@@ -68,7 +72,8 @@ pub async fn list(
     let limit = limit.clamp(1, 500);
     let rows = sqlx::query!(
         r#"SELECT id, org_id, actor_kind, actor_id, action, project_id, environment_id,
-                  secret_key, host(source_ip) as "source_ip?", occurred_at as "occurred_at: Ts"
+                  secret_key, secret_version,
+                  host(source_ip) as "source_ip?", occurred_at as "occurred_at: Ts"
            FROM audit_events
            WHERE org_id = $1
            ORDER BY occurred_at DESC
@@ -93,6 +98,7 @@ pub async fn list(
                 project_id: row.project_id,
                 environment_id: row.environment_id,
                 secret_key: row.secret_key,
+                secret_version: row.secret_version,
                 source_ip: row.source_ip,
                 occurred_at: row.occurred_at,
             })
@@ -112,7 +118,8 @@ pub async fn readers_of(
     let limit = limit.clamp(1, 500);
     let rows = sqlx::query!(
         r#"SELECT a.id, a.org_id, a.actor_kind, a.actor_id, a.action, a.project_id,
-                  a.environment_id, a.secret_key, host(a.source_ip) as "source_ip?", a.occurred_at as "occurred_at: Ts"
+                  a.environment_id, a.secret_key, a.secret_version,
+                  host(a.source_ip) as "source_ip?", a.occurred_at as "occurred_at: Ts"
            FROM audit_events a
            JOIN projects p ON p.id = a.project_id
            WHERE a.org_id = $1 AND a.project_id = $2 AND a.secret_key = $3
@@ -139,6 +146,7 @@ pub async fn readers_of(
                 project_id: row.project_id,
                 environment_id: row.environment_id,
                 secret_key: row.secret_key,
+                secret_version: row.secret_version,
                 source_ip: row.source_ip,
                 occurred_at: row.occurred_at,
             })

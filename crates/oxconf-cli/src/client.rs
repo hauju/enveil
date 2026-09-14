@@ -35,6 +35,15 @@ struct SecretValue {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct Version {
+    pub version: i32,
+    pub created_at: String,
+    pub actor_kind: String,
+    pub actor_id: String,
+    pub is_current: bool,
+}
+
+#[derive(Debug, Deserialize)]
 struct ApiError {
     error: String,
 }
@@ -179,6 +188,57 @@ impl Client {
             .context("contacting the server")?;
         Self::check(response, &format!("writing {key}")).await?;
         Ok(())
+    }
+
+    pub async fn versions(
+        &self,
+        project: &str,
+        environment: &str,
+        key: &str,
+    ) -> Result<Vec<Version>> {
+        let response = self
+            .http
+            .get(self.url(&format!(
+                "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/versions"
+            )))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("contacting the server")?;
+        Ok(
+            Self::check(response, &format!("reading the history of {key}"))
+                .await?
+                .json()
+                .await?,
+        )
+    }
+
+    pub async fn rollback(
+        &self,
+        project: &str,
+        environment: &str,
+        key: &str,
+        version: i32,
+    ) -> Result<i32> {
+        #[derive(Deserialize)]
+        struct Restored {
+            version: i32,
+        }
+        let response = self
+            .http
+            .post(self.url(&format!(
+                "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/rollback"
+            )))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({ "version": version }))
+            .send()
+            .await
+            .context("contacting the server")?;
+        let restored: Restored = Self::check(response, &format!("rolling back {key}"))
+            .await?
+            .json()
+            .await?;
+        Ok(restored.version)
     }
 
     pub async fn delete(&self, project: &str, environment: &str, key: &str) -> Result<()> {

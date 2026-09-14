@@ -8,4 +8,5 @@ pub mod invite;
 pub mod legal;
 pub mod login;
 pub mod projects;
+pub mod secret_detail;
 pub mod settings;

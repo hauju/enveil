@@ -375,7 +375,10 @@ fn SecretRow(
             }
             td {
                 Link {
-                    to: Route::Audit { secret_key: secret.key.clone(), project: project_slug.clone() },
+                    to: Route::SecretDetail {
+                        slug: project_slug.clone(),
+                        secret: secret.key.clone(),
+                    },
                     class: "btn btn-ghost btn-xs",
                     {crate::i18n::tr("History")}
                 }

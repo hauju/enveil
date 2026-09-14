@@ -90,6 +90,10 @@ pub struct AuditEvent {
     /// The secret key, when the action concerned one. The key is not secret;
     /// the value is, and it is never stored here.
     pub secret_key: Option<String>,
+    /// Which version was read or written, where that is meaningful. Without it
+    /// the trail can say a secret was seen but not which value — the question
+    /// that matters once history and rollback exist.
+    pub secret_version: Option<i32>,
     pub source_ip: Option<String>,
     pub occurred_at: DateTime<Utc>,
 }
@@ -140,6 +144,7 @@ mod tests {
             project_id: Some(Uuid::new_v4()),
             environment_id: Some(Uuid::new_v4()),
             secret_key: Some("DATABASE_URL".into()),
+            secret_version: Some(3),
             source_ip: None,
             occurred_at: Utc::now(),
         };

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::{Error, Result};
+use crate::identity::Principal;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Secret {
@@ -37,15 +38,20 @@ pub struct SecretValue {
     pub updated_by: Uuid,
 }
 
-/// A superseded value, kept so a rotation can be inspected or rolled back.
+/// One entry in a secret's history: what changed, when, and by whom.
+///
+/// Carries no ciphertext, deliberately. Listing a history is not a disclosure
+/// and should not be able to become one by accident — the value behind a
+/// version is fetched through its own call, which audits and meters like any
+/// other read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretVersion {
-    pub secret_id: Uuid,
-    pub environment_id: Uuid,
-    pub ciphertext: String,
     pub version: i32,
     pub created_at: DateTime<Utc>,
-    pub created_by: Uuid,
+    /// Who wrote it — a person or a machine identity.
+    pub created_by: Principal,
+    /// Whether this is the value currently in effect.
+    pub is_current: bool,
 }
 
 /// A secret key as it will appear in a `.env` file or a process environment.

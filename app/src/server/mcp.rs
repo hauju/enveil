@@ -115,6 +115,18 @@ pub struct GetSecretInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct RollbackInput {
+    /// Project slug, e.g. "acme-api".
+    pub project: String,
+    /// Environment slug, e.g. "prod".
+    pub environment: String,
+    /// Secret key, e.g. "DATABASE_URL".
+    pub key: String,
+    /// The version to restore, from secret_history.
+    pub version: i32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct SetSecretInput {
     /// Project slug, e.g. "acme-api".
     pub project: String,
@@ -391,6 +403,90 @@ impl McpTools {
         ))]))
     }
 
+    /// A secret's history. Metadata only — no values.
+    #[tool(
+        description = "List a secret's version history in one environment: version number, when it changed and who changed it. Returns no values, so it discloses nothing."
+    )]
+    pub async fn secret_history(
+        &self,
+        Extension(parts): Extension<Parts>,
+        params: Parameters<GetSecretInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let caller = self.authenticate(&parts).await?;
+        let (project, environment) = self
+            .resolve_environment(
+                &caller,
+                &params.0.project,
+                &params.0.environment,
+                Capability::Read,
+            )
+            .await?;
+
+        let versions = crate::server::secret::versions(
+            &self.state.db,
+            caller.org(),
+            project.id,
+            environment.id,
+            &params.0.key,
+        )
+        .await
+        .map_err(to_mcp_error)?;
+
+        let text = versions
+            .iter()
+            .map(|v| {
+                format!(
+                    "v{} — {} by {} {}{}",
+                    v.version,
+                    v.created_at.to_rfc3339(),
+                    v.created_by.kind_str(),
+                    v.created_by.id(),
+                    if v.is_current { " (current)" } else { "" }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+    }
+
+    /// Restore a previous version without disclosing it.
+    #[tool(
+        description = "Restore a previous version of a secret as the current value. Does not return the value — recovering from a bad rotation never requires being shown the credential. Use secret_history to find the version number."
+    )]
+    pub async fn rollback_secret(
+        &self,
+        Extension(parts): Extension<Parts>,
+        params: Parameters<RollbackInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let caller = self.authenticate(&parts).await?;
+        let (project, environment) = self
+            .resolve_environment(
+                &caller,
+                &params.0.project,
+                &params.0.environment,
+                Capability::Write,
+            )
+            .await?;
+
+        let restored = crate::server::secret::rollback(
+            &self.state.db,
+            caller.org(),
+            caller.principal(),
+            project.id,
+            environment.id,
+            &params.0.key,
+            params.0.version,
+            None,
+        )
+        .await
+        .map_err(to_mcp_error)?;
+
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+            "Restored {} in {}/{} from v{} as v{}.",
+            params.0.key, project.slug, environment.slug, params.0.version, restored
+        ))]))
+    }
+
     /// Export a whole environment as .env text. Recorded in the audit trail.
     #[tool(
         description = "Export every secret in one environment as .env text. This discloses every credential in that environment and is recorded as a single export event."
@@ -574,8 +670,12 @@ impl ServerHandler for McpTools {
                  return credentials and are recorded in the audit trail against the calling \
                  identity, so read only what the task needs. set_secret archives the value it \
                  replaces rather than discarding it.\n\n\
+                 A secret's past values are still credentials: secret_history is \
+                 free to call, but rollback_secret restores one without ever \
+                 returning it, which is the safer way to undo a bad rotation.\n\n\
                  Tools: whoami, echo, list_projects, list_environments, list_secrets, \
-                 get_secret, set_secret, export_environment.",
+                 get_secret, set_secret, export_environment, secret_history, \
+                 rollback_secret.",
             )
     }
 }

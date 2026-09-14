@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO secret_versions\n                     (secret_id, environment_id, ciphertext, version, created_at,\n                      created_by_kind, created_by)\n                   SELECT secret_id, environment_id, ciphertext, version, updated_at,\n                          updated_by_kind, updated_by\n                   FROM secret_values\n                   WHERE secret_id = $1 AND environment_id = $2\n                   ON CONFLICT (secret_id, environment_id, version) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "73957ab49ca174b7254046c73b587557e07c9d30b608477fa0bdd65f018bdb8d"
+}

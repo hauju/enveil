@@ -53,6 +53,13 @@ enum Command {
     Set { key: String, value: String },
     /// Delete a secret from every environment of the project.
     Delete { key: String },
+    /// Show a secret's version history. Values are not fetched.
+    History { key: String },
+    /// Restore a previous version as the current value.
+    ///
+    /// The value is never printed: undoing a bad rotation does not require
+    /// being shown the credential.
+    Rollback { key: String, version: i32 },
     /// Write the environment to a .env file.
     Pull {
         /// Destination file.
@@ -156,6 +163,27 @@ async fn main() -> Result<()> {
         Command::Delete { key } => {
             client.delete(project, &environment, &key).await?;
             println!("Deleted {key} from {project}.");
+        }
+
+        Command::History { key } => {
+            let versions = client.versions(project, &environment, &key).await?;
+            for entry in versions {
+                println!(
+                    "v{}\t{}\t{} {}{}",
+                    entry.version,
+                    entry.created_at,
+                    entry.actor_kind,
+                    entry.actor_id,
+                    if entry.is_current { "\t(current)" } else { "" }
+                );
+            }
+        }
+
+        Command::Rollback { key, version } => {
+            let restored = client
+                .rollback(project, &environment, &key, version)
+                .await?;
+            println!("Restored {key} in {project}/{environment} from v{version} as v{restored}.");
         }
 
         Command::Pull { out, force } => {
