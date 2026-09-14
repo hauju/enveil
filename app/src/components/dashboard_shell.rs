@@ -112,6 +112,21 @@ pub fn DashboardShell() -> Element {
                                     label: "Dashboard",
                                 }
                                 NavItem {
+                                    to: Route::Projects {},
+                                    icon: rsx! { Icon { icon: LdFolderLock, width: 18, height: 18 } },
+                                    label: "Projects",
+                                }
+                                NavItem {
+                                    to: Route::Identities {},
+                                    icon: rsx! { Icon { icon: LdBot, width: 18, height: 18 } },
+                                    label: "Identities",
+                                }
+                                NavItem {
+                                    to: Route::Audit { secret_key: String::new(), project: String::new() },
+                                    icon: rsx! { Icon { icon: LdScrollText, width: 18, height: 18 } },
+                                    label: "Audit",
+                                }
+                                NavItem {
                                     to: Route::Settings { billing_org: String::new() },
                                     icon: rsx! { Icon { icon: LdSettings, width: 18, height: 18 } },
                                     label: "Settings",

@@ -2,12 +2,15 @@ use dioxus::prelude::*;
 
 use crate::components::dashboard_shell::DashboardShell;
 use crate::components::navbar::Navbar;
+use crate::pages::audit::Audit;
 use crate::pages::dashboard::Dashboard;
 use crate::pages::docs::{DocsPage, DocsShell};
 use crate::pages::home::Home;
+use crate::pages::identities::Identities;
 use crate::pages::invite::InvitePage;
 use crate::pages::legal::{Impressum, Privacy, Terms};
 use crate::pages::login::LoginPage;
+use crate::pages::projects::{ProjectDetail, Projects};
 use crate::pages::settings::Settings;
 
 #[derive(Debug, Clone, Routable, PartialEq)]
@@ -35,6 +38,15 @@ pub enum Route {
     #[layout(DashboardShell)]
         #[route("/dashboard")]
         Dashboard {},
+        #[route("/projects")]
+        Projects {},
+        #[route("/projects/:slug")]
+        ProjectDetail { slug: String },
+        #[route("/identities")]
+        Identities {},
+        // Both query parameters empty means the unfiltered feed.
+        #[route("/audit?:secret_key&:project")]
+        Audit { secret_key: String, project: String },
         #[route("/settings?:billing_org")]
         Settings { billing_org: String },
     #[end_layout]

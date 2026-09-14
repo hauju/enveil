@@ -1,0 +1,152 @@
+//! The audit trail.
+//!
+//! Two views of the same table. Unfiltered, it is the recent activity feed.
+//! With a secret key, it answers "who has seen this" — the question an incident
+//! starts with, and the reason reads are recorded at all.
+
+use dioxus::prelude::*;
+
+use crate::secrets::{AuditEntry, ProjectInfo, list_projects, recent_audit, secret_readers};
+
+#[component]
+pub fn Audit(secret_key: String, project: String) -> Element {
+    let filtered = !secret_key.is_empty() && !project.is_empty();
+
+    let projects = use_resource(move || async move { list_projects(None).await });
+    let project_list = projects
+        .read_unchecked()
+        .as_ref()
+        .and_then(|r| r.as_ref().ok().cloned())
+        .unwrap_or_default();
+
+    let events = use_resource({
+        let secret_key = secret_key.clone();
+        let project = project.clone();
+        let project_list = project_list.clone();
+        move || {
+            let secret_key = secret_key.clone();
+            let project_slug = project.clone();
+            let project_list = project_list.clone();
+            async move {
+                if secret_key.is_empty() || project_slug.is_empty() {
+                    return recent_audit(None, 100).await;
+                }
+                let Some(project) = project_list.iter().find(|p| p.slug == project_slug) else {
+                    // The project list has not arrived yet; the resource re-runs
+                    // when it does.
+                    return Ok(Vec::new());
+                };
+                secret_readers(None, project.id.clone(), secret_key, 100).await
+            }
+        }
+    });
+
+    rsx! {
+        div { class: "max-w-5xl",
+            h1 { class: "text-3xl font-bold mb-2",
+                if filtered {
+                    {crate::i18n::tr("Who has read this secret")}
+                } else {
+                    {crate::i18n::tr("Audit trail")}
+                }
+            }
+            p { class: "text-base-content/70 mb-6",
+                if filtered {
+                    "{secret_key} in {project}"
+                } else {
+                    {crate::i18n::tr("Every read and write, attributed to the identity that made it. Reads are recorded because a read is how a credential actually leaves the system.")}
+                }
+            }
+
+            match &*events.read_unchecked() {
+                Some(Ok(list)) if list.is_empty() => rsx! {
+                    div { class: "text-base-content/60 py-8 text-center",
+                        {crate::i18n::tr("Nothing recorded yet.")}
+                    }
+                },
+                Some(Ok(list)) => rsx! {
+                    div { class: "overflow-x-auto",
+                        table { class: "table table-sm",
+                            thead {
+                                tr {
+                                    th { {crate::i18n::tr("When")} }
+                                    th { {crate::i18n::tr("Who")} }
+                                    th { {crate::i18n::tr("Action")} }
+                                    th { {crate::i18n::tr("Secret")} }
+                                    th { {crate::i18n::tr("From")} }
+                                }
+                            }
+                            tbody {
+                                for event in list.clone() {
+                                    AuditRow { entry: event.clone(), projects: project_list.clone() }
+                                }
+                            }
+                        }
+                    }
+                },
+                Some(Err(e)) => rsx! { div { class: "alert alert-error", span { "{e}" } } },
+                None => rsx! { div { class: "loading loading-spinner" } },
+            }
+        }
+    }
+}
+
+#[component]
+fn AuditRow(entry: AuditEntry, projects: Vec<ProjectInfo>) -> Element {
+    let project = entry
+        .project_id
+        .as_ref()
+        .and_then(|id| projects.iter().find(|p| &p.id == id))
+        .map(|p| p.slug.clone());
+
+    rsx! {
+        tr {
+            td { class: "text-xs whitespace-nowrap", {crate::i18n::date(&entry.occurred_at)} }
+            td {
+                // An agent's read and its author's read are different events,
+                // and the trail is worth little if it cannot tell them apart.
+                if entry.actor_kind == "machine" {
+                    span { class: "badge badge-secondary badge-sm", {crate::i18n::tr("agent")} }
+                } else {
+                    span { class: "badge badge-ghost badge-sm", {crate::i18n::tr("person")} }
+                }
+            }
+            td {
+                span {
+                    class: if entry.disclosing { "text-warning font-medium" } else { "" },
+                    "{humanize(&entry.action)}"
+                }
+                if let Some(slug) = project {
+                    span { class: "text-base-content/50 text-xs ml-2", "{slug}" }
+                }
+            }
+            td {
+                match entry.secret_key.clone() {
+                    Some(key) => rsx! { code { class: "font-mono text-xs", "{key}" } },
+                    None => rsx! { span { class: "text-base-content/30", "—" } },
+                }
+            }
+            td { class: "text-xs text-base-content/60",
+                {entry.source_ip.clone().unwrap_or_else(|| "—".to_string())}
+            }
+        }
+    }
+}
+
+fn humanize(action: &str) -> String {
+    match action {
+        "secret_read" => "read secret",
+        "secret_created" => "created secret",
+        "secret_updated" => "updated secret",
+        "secret_deleted" => "deleted secret",
+        "environment_exported" => "exported environment",
+        "project_created" => "created project",
+        "project_deleted" => "deleted project",
+        "environment_created" => "created environment",
+        "environment_deleted" => "deleted environment",
+        "identity_created" => "created identity",
+        "identity_revoked" => "revoked identity",
+        other => other,
+    }
+    .to_string()
+}

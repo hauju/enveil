@@ -1,8 +1,11 @@
+pub mod audit;
 pub mod coming_soon;
 pub mod dashboard;
 pub mod docs;
 pub mod home;
+pub mod identities;
 pub mod invite;
 pub mod legal;
 pub mod login;
+pub mod projects;
 pub mod settings;
