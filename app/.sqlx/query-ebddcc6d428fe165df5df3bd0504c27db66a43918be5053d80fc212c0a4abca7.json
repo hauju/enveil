@@ -1,0 +1,79 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.id, a.org_id, a.actor_kind, a.actor_id, a.action, a.project_id,\n                  a.environment_id, a.secret_key, host(a.source_ip) as \"source_ip?\", a.occurred_at as \"occurred_at: Ts\"\n           FROM audit_events a\n           JOIN projects p ON p.id = a.project_id\n           WHERE a.org_id = $1 AND a.project_id = $2 AND a.secret_key = $3\n             AND a.action IN ('secret_read', 'environment_exported')\n             AND p.org_id = $1\n           ORDER BY a.occurred_at DESC\n           LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "actor_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "actor_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "action",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "project_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "environment_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 7,
+        "name": "secret_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "source_ip?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "occurred_at: Ts",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      null,
+      false
+    ]
+  },
+  "hash": "ebddcc6d428fe165df5df3bd0504c27db66a43918be5053d80fc212c0a4abca7"
+}

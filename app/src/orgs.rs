@@ -179,21 +179,16 @@ pub async fn create_invite(org_id: String, email: String, role: Role) -> Result<
     let token = crate::server::org::create_invite(&state.db, &ctx, &email, role).await?;
     let org = crate::server::org::get(&state.db, &ctx).await?;
 
-    crate::server::org_email::send_invitation(
-        state,
-        &org.name,
-        &email,
-        &token,
-    )
-    .await
-    .map_err(|e| {
-        // The invitation exists but nobody was told. Say so rather than
-        // reporting success — an admin who thinks the mail went out will
-        // wait instead of resending.
-        ServerFnError::from(AppError::Internal(format!(
-            "Invitation created, but the email could not be sent: {e}"
-        )))
-    })?;
+    crate::server::org_email::send_invitation(state, &org.name, &email, &token)
+        .await
+        .map_err(|e| {
+            // The invitation exists but nobody was told. Say so rather than
+            // reporting success — an admin who thinks the mail went out will
+            // wait instead of resending.
+            ServerFnError::from(AppError::Internal(format!(
+                "Invitation created, but the email could not be sent: {e}"
+            )))
+        })?;
     Ok(())
 }
 

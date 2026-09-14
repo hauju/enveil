@@ -10,6 +10,7 @@ mod orgs;
 mod pages;
 mod passkeys;
 pub mod routes;
+mod secrets;
 mod subscription;
 mod waitlist;
 

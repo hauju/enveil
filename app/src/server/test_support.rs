@@ -59,7 +59,9 @@ pub fn test_state(db: Database) -> AppState {
 
     let secrets = Secrets {
         session_secret: vec![0u8; 64],
-        encryption_key: None,
+        // A real key: tests exercise the envelope, and a fixed one across the
+        // suite would let a test accidentally read a value another test wrote.
+        encryption_key: crypto::encryption::generate_key(),
         ferriskey_client_secret: None,
         smtp_user: secrecy::SecretString::from(String::new()),
         smtp_password: secrecy::SecretString::from(String::new()),

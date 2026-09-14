@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO secrets (project_id, key) VALUES ($1, $2)\n           ON CONFLICT (project_id, key) DO UPDATE SET updated_at = NOW()\n           RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e6c91798890f1f2a436fbd2f19f67c4fba434d05fd13ade1dac0d0d3c0b94ae9"
+}

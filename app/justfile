@@ -30,6 +30,11 @@ ferriskey:
     docker compose --profile ferriskey up -d
     scripts/ferriskey-bootstrap.sh
 
+# Mint an ENCRYPTION_KEY for .env. This key wraps every project data key, so
+# losing it makes every stored secret unrecoverable: keep a backup.
+encryption-key:
+    @openssl rand -base64 32
+
 # Regenerate the Tailwind safelist for dx-auth's login pages after moving the pin.
 safelist:
     bun scripts/dx-auth-safelist.mjs

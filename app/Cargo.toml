@@ -10,6 +10,9 @@ repository.workspace = true
 
 [dependencies]
 billing = { package = "oxidt-billing", path = "../crates/oxidt-billing" }
+# Domain types and rules, kept out of the app crate so they stay testable
+# without a database.
+oxconf-core = { path = "../crates/oxconf-core" }
 stripe = { package = "oxidt-stripe", path = "../crates/oxidt-stripe", optional = true }
 
 # Framework

@@ -125,6 +125,22 @@ impl Principal {
     pub fn is_machine(self) -> bool {
         matches!(self, Self::Machine(_))
     }
+
+    /// Value stored in the `actor_kind` / `updated_by_kind` columns.
+    pub fn kind_str(self) -> &'static str {
+        match self {
+            Self::User(_) => "user",
+            Self::Machine(_) => "machine",
+        }
+    }
+
+    pub fn from_db(kind: &str, id: Uuid) -> Option<Self> {
+        match kind {
+            "user" => Some(Self::User(id)),
+            "machine" => Some(Self::Machine(id)),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -144,6 +160,18 @@ mod tests {
             last_used_at: None,
             revoked_at: None,
         }
+    }
+
+    #[test]
+    fn principals_round_trip_through_the_database() {
+        let id = Uuid::new_v4();
+        for principal in [Principal::User(id), Principal::Machine(id)] {
+            assert_eq!(
+                Principal::from_db(principal.kind_str(), principal.id()),
+                Some(principal)
+            );
+        }
+        assert_eq!(Principal::from_db("other", Uuid::new_v4()), None);
     }
 
     #[test]

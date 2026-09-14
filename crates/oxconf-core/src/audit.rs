@@ -32,6 +32,40 @@ pub enum AuditAction {
 }
 
 impl AuditAction {
+    /// Value stored in the `action` column.
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            Self::SecretRead => "secret_read",
+            Self::SecretCreated => "secret_created",
+            Self::SecretUpdated => "secret_updated",
+            Self::SecretDeleted => "secret_deleted",
+            Self::EnvironmentExported => "environment_exported",
+            Self::ProjectCreated => "project_created",
+            Self::ProjectDeleted => "project_deleted",
+            Self::EnvironmentCreated => "environment_created",
+            Self::EnvironmentDeleted => "environment_deleted",
+            Self::IdentityCreated => "identity_created",
+            Self::IdentityRevoked => "identity_revoked",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Option<Self> {
+        Some(match value {
+            "secret_read" => Self::SecretRead,
+            "secret_created" => Self::SecretCreated,
+            "secret_updated" => Self::SecretUpdated,
+            "secret_deleted" => Self::SecretDeleted,
+            "environment_exported" => Self::EnvironmentExported,
+            "project_created" => Self::ProjectCreated,
+            "project_deleted" => Self::ProjectDeleted,
+            "environment_created" => Self::EnvironmentCreated,
+            "environment_deleted" => Self::EnvironmentDeleted,
+            "identity_created" => Self::IdentityCreated,
+            "identity_revoked" => Self::IdentityRevoked,
+            _ => return None,
+        })
+    }
+
     /// Whether the action exposed secret material. Used to filter the trail
     /// down to "who has seen this" without enumerating every variant.
     pub fn discloses_secrets(self) -> bool {
@@ -59,6 +93,28 @@ pub struct AuditEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_action_survives_a_round_trip_through_the_database() {
+        // A variant added without a string mapping would otherwise be written
+        // and then fail to read back.
+        for action in [
+            AuditAction::SecretRead,
+            AuditAction::SecretCreated,
+            AuditAction::SecretUpdated,
+            AuditAction::SecretDeleted,
+            AuditAction::EnvironmentExported,
+            AuditAction::ProjectCreated,
+            AuditAction::ProjectDeleted,
+            AuditAction::EnvironmentCreated,
+            AuditAction::EnvironmentDeleted,
+            AuditAction::IdentityCreated,
+            AuditAction::IdentityRevoked,
+        ] {
+            assert_eq!(AuditAction::from_db_str(action.as_db_str()), Some(action));
+        }
+        assert_eq!(AuditAction::from_db_str("nonsense"), None);
+    }
 
     #[test]
     fn disclosing_actions_are_the_reads() {

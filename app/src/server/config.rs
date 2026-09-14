@@ -129,7 +129,10 @@ impl Config {
 #[allow(dead_code)]
 pub struct Secrets {
     pub session_secret: Vec<u8>,
-    pub encryption_key: Option<[u8; 32]>,
+    /// Master key for the secret envelope (`ENCRYPTION_KEY`). Required: this
+    /// product cannot store a secret without one, so a missing key is a failed
+    /// startup rather than a feature that silently degrades to plaintext.
+    pub encryption_key: [u8; 32],
     pub ferriskey_client_secret: Option<String>,
     pub smtp_user: secrecy::SecretString,
     pub smtp_password: secrecy::SecretString,
@@ -162,12 +165,17 @@ impl Secrets {
             ));
         }
 
-        let encryption_key = get_env_optional("ENCRYPTION_KEY")
-            .map(|k| {
-                crypto::encryption::parse_key(&k)
-                    .map_err(|e| AppError::Internal(format!("Invalid ENCRYPTION_KEY: {e}")))
-            })
-            .transpose()?;
+        let encryption_key = {
+            let raw = get_env_optional("ENCRYPTION_KEY").ok_or_else(|| {
+                AppError::Internal(
+                    "ENCRYPTION_KEY is required: it wraps every project data key. \
+                     Generate one with `just encryption-key`."
+                        .to_string(),
+                )
+            })?;
+            crypto::encryption::parse_key(&raw)
+                .map_err(|e| AppError::Internal(format!("Invalid ENCRYPTION_KEY: {e}")))?
+        };
 
         Ok(Self {
             session_secret,

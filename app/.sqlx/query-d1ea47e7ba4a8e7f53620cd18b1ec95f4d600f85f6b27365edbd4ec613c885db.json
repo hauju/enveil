@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO secret_values\n             (secret_id, environment_id, ciphertext, version, updated_by_kind, updated_by)\n           VALUES ($1, $2, $3, $4, $5, $6)\n           ON CONFLICT (secret_id, environment_id) DO UPDATE\n             SET ciphertext = EXCLUDED.ciphertext,\n                 version = EXCLUDED.version,\n                 updated_at = NOW(),\n                 updated_by_kind = EXCLUDED.updated_by_kind,\n                 updated_by = EXCLUDED.updated_by",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int4",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d1ea47e7ba4a8e7f53620cd18b1ec95f4d600f85f6b27365edbd4ec613c885db"
+}

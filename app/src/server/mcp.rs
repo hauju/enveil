@@ -31,6 +31,7 @@ use rmcp::{tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::models::AppError;
 use crate::server::api_auth::{self, ApiAuth, AuthVia};
 use crate::server::security::{IpRateLimiter, ip_rate_limit};
 use crate::server::state::AppState;
@@ -78,6 +79,46 @@ impl McpTools {
 pub struct EchoInput {
     /// The message to echo back.
     pub message: String,
+}
+
+/// Projects and environments are addressed by slug, never by UUID: an agent has
+/// the name a human used, not an id, and a slug is what appears in the CLI and
+/// the dashboard too.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ProjectInput {
+    /// Project slug, e.g. "acme-api". Use list_projects to discover it.
+    pub project: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct EnvironmentInput {
+    /// Project slug, e.g. "acme-api".
+    pub project: String,
+    /// Environment slug: "dev", "staging" or "prod" unless the project renamed them.
+    pub environment: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetSecretInput {
+    /// Project slug, e.g. "acme-api".
+    pub project: String,
+    /// Environment slug, e.g. "prod".
+    pub environment: String,
+    /// Secret key, e.g. "DATABASE_URL".
+    pub key: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetSecretInput {
+    /// Project slug, e.g. "acme-api".
+    pub project: String,
+    /// Environment slug, e.g. "dev".
+    pub environment: String,
+    /// Secret key. Must be a shell identifier: letters, digits and underscores,
+    /// not starting with a digit.
+    pub key: String,
+    /// The secret value. Stored encrypted; it is never logged.
+    pub value: String,
 }
 
 #[tool_router]
@@ -133,6 +174,287 @@ impl McpTools {
             params.0.message,
         )]))
     }
+
+    /// List the projects the credential can reach.
+    #[tool(
+        description = "List the projects in the authenticated organization, with the slug to pass to the other tools."
+    )]
+    pub async fn list_projects(
+        &self,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<CallToolResult, McpError> {
+        let auth = self.authenticate(&parts).await?;
+        let projects = crate::server::project::list(&self.state.db, &auth.org)
+            .await
+            .map_err(to_mcp_error)?;
+
+        if projects.is_empty() {
+            return Ok(CallToolResult::success(vec![ContentBlock::text(
+                "No projects in this organization yet.".to_string(),
+            )]));
+        }
+
+        let text = projects
+            .iter()
+            .map(|p| match &p.description {
+                Some(description) => format!("{} — {} ({})", p.slug, p.name, description),
+                None => format!("{} — {}", p.slug, p.name),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+    }
+
+    /// List a project's environments.
+    #[tool(description = "List the environments of a project, by slug.")]
+    pub async fn list_environments(
+        &self,
+        Extension(parts): Extension<Parts>,
+        params: Parameters<ProjectInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let auth = self.authenticate(&parts).await?;
+        let project = self.resolve_project(&auth, &params.0.project).await?;
+        let envs = crate::server::project::environments(&self.state.db, &auth.org, project.id)
+            .await
+            .map_err(to_mcp_error)?;
+
+        let text = envs
+            .iter()
+            .map(|e| format!("{} — {}", e.slug, e.name))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+    }
+
+    /// List secret keys without disclosing any value.
+    #[tool(
+        description = "List the secret keys in a project and which environments have a value. Returns key names only, never values."
+    )]
+    pub async fn list_secrets(
+        &self,
+        Extension(parts): Extension<Parts>,
+        params: Parameters<ProjectInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let auth = self.authenticate(&parts).await?;
+        let project = self.resolve_project(&auth, &params.0.project).await?;
+        let envs = crate::server::project::environments(&self.state.db, &auth.org, project.id)
+            .await
+            .map_err(to_mcp_error)?;
+        let secrets = crate::server::secret::list(&self.state.db, &auth.org, project.id)
+            .await
+            .map_err(to_mcp_error)?;
+
+        if secrets.is_empty() {
+            return Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+                "No secrets in project {}.",
+                project.slug
+            ))]));
+        }
+
+        let text = secrets
+            .iter()
+            .map(|s| {
+                let set_in = envs
+                    .iter()
+                    .filter(|e| s.set_in.contains(&e.id))
+                    .map(|e| e.slug.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let set_in = if set_in.is_empty() {
+                    "not set".to_string()
+                } else {
+                    set_in
+                };
+                format!("{} [{}]", s.key, set_in)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+    }
+
+    /// Read one secret value. Recorded in the audit trail.
+    #[tool(
+        description = "Read one secret value. This discloses a credential and is recorded in the audit trail with the caller's identity."
+    )]
+    pub async fn get_secret(
+        &self,
+        Extension(parts): Extension<Parts>,
+        params: Parameters<GetSecretInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let auth = self.authenticate(&parts).await?;
+        let (project, environment) = self
+            .resolve_environment(&auth, &params.0.project, &params.0.environment)
+            .await?;
+
+        let value = crate::server::secret::get(
+            &self.state.db,
+            &auth.org,
+            oxconf_core::identity::Principal::User(auth.user.id),
+            project.id,
+            environment.id,
+            &params.0.key,
+            &self.state.secrets.encryption_key,
+            None,
+        )
+        .await
+        .map_err(to_mcp_error)?;
+
+        Ok(CallToolResult::success(vec![ContentBlock::text(value)]))
+    }
+
+    /// Create or update one secret value.
+    #[tool(
+        description = "Create or replace a secret value in one environment. The previous value is archived, not discarded."
+    )]
+    pub async fn set_secret(
+        &self,
+        Extension(parts): Extension<Parts>,
+        params: Parameters<SetSecretInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let auth = self.authenticate(&parts).await?;
+        let (project, environment) = self
+            .resolve_environment(&auth, &params.0.project, &params.0.environment)
+            .await?;
+
+        let version = crate::server::secret::set(
+            &self.state.db,
+            &auth.org,
+            oxconf_core::identity::Principal::User(auth.user.id),
+            project.id,
+            environment.id,
+            &params.0.key,
+            &params.0.value,
+            &self.state.secrets.encryption_key,
+            None,
+        )
+        .await
+        .map_err(to_mcp_error)?;
+
+        // The value is deliberately not echoed back: a tool result is written
+        // into a transcript, and this one would put the secret there.
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+            "Wrote {} in {}/{} as version {}.",
+            params.0.key, project.slug, environment.slug, version
+        ))]))
+    }
+
+    /// Export a whole environment as .env text. Recorded in the audit trail.
+    #[tool(
+        description = "Export every secret in one environment as .env text. This discloses every credential in that environment and is recorded as a single export event."
+    )]
+    pub async fn export_environment(
+        &self,
+        Extension(parts): Extension<Parts>,
+        params: Parameters<EnvironmentInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let auth = self.authenticate(&parts).await?;
+        let (project, environment) = self
+            .resolve_environment(&auth, &params.0.project, &params.0.environment)
+            .await?;
+
+        let values = crate::server::secret::export(
+            &self.state.db,
+            &auth.org,
+            oxconf_core::identity::Principal::User(auth.user.id),
+            project.id,
+            environment.id,
+            &self.state.secrets.encryption_key,
+            None,
+        )
+        .await
+        .map_err(to_mcp_error)?;
+
+        let text = values
+            .iter()
+            .map(|(key, value)| format!("{key}={}", dotenv_quote(value)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+    }
+}
+
+/// Map a store error onto the MCP error the client should see.
+///
+/// `NotFound` stays `invalid_request` rather than becoming an internal error:
+/// asking for a project in another tenant and asking for one that does not
+/// exist must look the same from outside.
+fn to_mcp_error(error: AppError) -> McpError {
+    match error {
+        AppError::NotFound => McpError::invalid_request("Not found.", None),
+        AppError::Validation(message) => McpError::invalid_params(message, None),
+        AppError::Unauthorized => {
+            McpError::invalid_request("This credential may not perform that action.", None)
+        }
+        other => McpError::internal_error(other.to_string(), None),
+    }
+}
+
+/// Quote a value for `.env` output when it would not survive unquoted.
+fn dotenv_quote(value: &str) -> String {
+    let needs_quotes = value.is_empty()
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '#' | '$' | '`' | '\\'));
+    if !needs_quotes {
+        return value.to_string();
+    }
+    let escaped = value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    format!("\"{escaped}\"")
+}
+
+impl McpTools {
+    /// Resolve a project slug within the caller's organization.
+    async fn resolve_project(
+        &self,
+        auth: &ApiAuth,
+        slug: &str,
+    ) -> Result<oxconf_core::project::Project, McpError> {
+        crate::server::project::get_by_slug(&self.state.db, &auth.org, slug)
+            .await
+            .map_err(|e| match e {
+                AppError::NotFound => McpError::invalid_request(
+                    format!("No project with slug '{slug}'. Use list_projects to see them."),
+                    None,
+                ),
+                other => to_mcp_error(other),
+            })
+    }
+
+    /// Resolve a project and one of its environments, both by slug.
+    async fn resolve_environment(
+        &self,
+        auth: &ApiAuth,
+        project_slug: &str,
+        environment_slug: &str,
+    ) -> Result<
+        (
+            oxconf_core::project::Project,
+            oxconf_core::project::Environment,
+        ),
+        McpError,
+    > {
+        let project = self.resolve_project(auth, project_slug).await?;
+        let environment = crate::server::project::environment_by_slug(
+            &self.state.db,
+            &auth.org,
+            project.id,
+            environment_slug,
+        )
+        .await
+        .map_err(|e| match e {
+            AppError::NotFound => McpError::invalid_request(
+                format!(
+                    "Project '{project_slug}' has no environment '{environment_slug}'. Use list_environments to see them."
+                ),
+                None,
+            ),
+            other => to_mcp_error(other),
+        })?;
+        Ok((project, environment))
+    }
 }
 
 /// `#[tool_handler]` generates `call_tool`, `list_tools`, and `get_tool`. The
@@ -152,12 +474,18 @@ impl ServerHandler for McpTools {
     fn get_info(&self) -> ServerInfo {
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(
-                Implementation::new("oxconf", env!("CARGO_PKG_VERSION"))
-                    .with_title("oxconf MCP"),
+                Implementation::new("oxconf", env!("CARGO_PKG_VERSION")).with_title("oxconf MCP"),
             )
             .with_instructions(
-                "Authenticate with an API key via 'Authorization: Bearer <token>' or \
-                 'X-API-Key: <token>'. Tools: whoami, echo.",
+                "oxconf stores secrets per project and environment. Authenticate with an \
+                 API key via 'Authorization: Bearer <token>' or 'X-API-Key: <token>'.\n\n\
+                 Start with list_projects to get a project slug, then list_environments and \
+                 list_secrets — neither discloses a value. get_secret and export_environment \
+                 return credentials and are recorded in the audit trail against the calling \
+                 identity, so read only what the task needs. set_secret archives the value it \
+                 replaces rather than discarding it.\n\n\
+                 Tools: whoami, echo, list_projects, list_environments, list_secrets, \
+                 get_secret, set_secret, export_environment.",
             )
     }
 }

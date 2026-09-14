@@ -1,0 +1,147 @@
+//! Writing and reading the audit trail.
+//!
+//! [`record`] is deliberately infallible from the caller's point of view: it
+//! returns `()` and logs on failure rather than propagating. A failed audit
+//! write must not turn a successful secret read into an error response — the
+//! read already happened, and reporting failure would be a lie. The failure is
+//! logged at `error` so it is still visible to whoever runs the deployment.
+//!
+//! The counterpart rule lives at the call sites: audit is written inside the
+//! same function that decrypts, never left to the handler, so a new endpoint
+//! cannot read a secret without also recording it.
+
+use oxconf_core::audit::{AuditAction, AuditEvent};
+use oxconf_core::identity::Principal;
+use uuid::Uuid;
+
+use crate::models::AppError;
+use crate::server::db::Database;
+use crate::server::org_context::OrgContext;
+
+type Ts = chrono::DateTime<chrono::Utc>;
+
+/// One audit row to write.
+pub struct Record<'a> {
+    pub org_id: Uuid,
+    pub actor: Principal,
+    pub action: AuditAction,
+    pub project_id: Option<Uuid>,
+    pub environment_id: Option<Uuid>,
+    pub secret_key: Option<&'a str>,
+    pub source_ip: Option<&'a str>,
+}
+
+/// Append an event. Never fails the operation it describes.
+pub async fn record(db: &Database, entry: Record<'_>) {
+    let result = sqlx::query(
+        r#"INSERT INTO audit_events
+             (org_id, actor_kind, actor_id, action, project_id, environment_id, secret_key, source_ip)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::TEXT::INET)"#,
+    )
+    .bind(entry.org_id)
+    .bind(entry.actor.kind_str())
+    .bind(entry.actor.id())
+    .bind(entry.action.as_db_str())
+    .bind(entry.project_id)
+    .bind(entry.environment_id)
+    .bind(entry.secret_key)
+    .bind(entry.source_ip)
+    .execute(&db.pool)
+    .await;
+
+    if let Err(error) = result {
+        tracing::error!(
+            %error,
+            action = entry.action.as_db_str(),
+            org_id = %entry.org_id,
+            "audit write failed; the action itself succeeded"
+        );
+    }
+}
+
+/// Most recent events for an organization, newest first.
+pub async fn list(
+    db: &Database,
+    ctx: &OrgContext,
+    limit: i64,
+) -> Result<Vec<AuditEvent>, AppError> {
+    let limit = limit.clamp(1, 500);
+    let rows = sqlx::query!(
+        r#"SELECT id, org_id, actor_kind, actor_id, action, project_id, environment_id,
+                  secret_key, host(source_ip) as "source_ip?", occurred_at as "occurred_at: Ts"
+           FROM audit_events
+           WHERE org_id = $1
+           ORDER BY occurred_at DESC
+           LIMIT $2"#,
+        ctx.org_id(),
+        limit
+    )
+    .fetch_all(&db.pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            // A row whose action or actor kind no longer parses is skipped
+            // rather than failing the whole listing: one unreadable historical
+            // row should not hide the rest of the trail.
+            Some(AuditEvent {
+                id: row.id,
+                org_id: row.org_id,
+                actor: Principal::from_db(&row.actor_kind, row.actor_id)?,
+                action: AuditAction::from_db_str(&row.action)?,
+                project_id: row.project_id,
+                environment_id: row.environment_id,
+                secret_key: row.secret_key,
+                source_ip: row.source_ip,
+                occurred_at: row.occurred_at,
+            })
+        })
+        .collect())
+}
+
+/// Everyone who has read a specific secret key, newest first — the question an
+/// incident starts with.
+pub async fn readers_of(
+    db: &Database,
+    ctx: &OrgContext,
+    project_id: Uuid,
+    secret_key: &str,
+    limit: i64,
+) -> Result<Vec<AuditEvent>, AppError> {
+    let limit = limit.clamp(1, 500);
+    let rows = sqlx::query!(
+        r#"SELECT a.id, a.org_id, a.actor_kind, a.actor_id, a.action, a.project_id,
+                  a.environment_id, a.secret_key, host(a.source_ip) as "source_ip?", a.occurred_at as "occurred_at: Ts"
+           FROM audit_events a
+           JOIN projects p ON p.id = a.project_id
+           WHERE a.org_id = $1 AND a.project_id = $2 AND a.secret_key = $3
+             AND a.action IN ('secret_read', 'environment_exported')
+             AND p.org_id = $1
+           ORDER BY a.occurred_at DESC
+           LIMIT $4"#,
+        ctx.org_id(),
+        project_id,
+        secret_key,
+        limit
+    )
+    .fetch_all(&db.pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            Some(AuditEvent {
+                id: row.id,
+                org_id: row.org_id,
+                actor: Principal::from_db(&row.actor_kind, row.actor_id)?,
+                action: AuditAction::from_db_str(&row.action)?,
+                project_id: row.project_id,
+                environment_id: row.environment_id,
+                secret_key: row.secret_key,
+                source_ip: row.source_ip,
+                occurred_at: row.occurred_at,
+            })
+        })
+        .collect())
+}

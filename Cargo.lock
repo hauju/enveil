@@ -3747,6 +3747,7 @@ dependencies = [
  "gloo-timers 0.3.0",
  "governor",
  "hex",
+ "oxconf-core",
  "oxidt-billing",
  "oxidt-polar",
  "oxidt-stripe",

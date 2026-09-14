@@ -1,0 +1,350 @@
+//! Secret management server functions.
+//!
+//! Every endpoint resolves an `OrgContext` before touching anything, so a
+//! project id from the client is a request, not authority. Values are returned
+//! only by [`reveal_secret`], which is the one function here that discloses a
+//! credential — and which audits itself in the store rather than here, so a
+//! future caller cannot skip the record.
+
+use dioxus::prelude::*;
+use serde::{Deserialize, Serialize};
+
+#[cfg(feature = "server")]
+use crate::models::AppError;
+
+/// A project, as the browser sees it. Carries no key material.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectInfo {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnvironmentInfo {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+}
+
+/// A secret's metadata and where it has a value. Never the value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SecretInfo {
+    pub key: String,
+    pub note: Option<String>,
+    /// Environment ids that hold a value.
+    pub set_in: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    /// "user" or "machine".
+    pub actor_kind: String,
+    pub actor_id: String,
+    pub action: String,
+    pub project_id: Option<String>,
+    pub environment_id: Option<String>,
+    pub secret_key: Option<String>,
+    pub source_ip: Option<String>,
+    pub occurred_at: String,
+    /// Whether this action disclosed secret material.
+    pub disclosing: bool,
+}
+
+/// Resolve the caller and the organization they are acting in.
+#[cfg(feature = "server")]
+async fn caller_org(
+    session: auth::UserSession,
+    org_id: Option<String>,
+) -> Result<
+    (
+        &'static crate::server::state::AppState,
+        crate::server::org_context::OrgContext,
+    ),
+    ServerFnError,
+> {
+    let data = session
+        .data()
+        .map_err(|_| ServerFnError::from(AppError::Unauthorized))?;
+    let state = crate::server::state::AppState::global();
+    let user_id = uuid::Uuid::parse_str(&data.id)
+        .map_err(|e| ServerFnError::from(AppError::Validation(format!("invalid user id: {e}"))))?;
+    let org_id = org_id
+        .map(|id| uuid::Uuid::parse_str(&id))
+        .transpose()
+        .map_err(|e| {
+            ServerFnError::from(AppError::Validation(format!(
+                "invalid organization id: {e}"
+            )))
+        })?;
+
+    let ctx =
+        crate::server::org_context::OrgContext::resolve_or_personal(&state.db, user_id, org_id)
+            .await
+            .map_err(ServerFnError::from)?;
+    Ok((state, ctx))
+}
+
+#[cfg(feature = "server")]
+fn parse_id(label: &str, value: &str) -> Result<uuid::Uuid, ServerFnError> {
+    uuid::Uuid::parse_str(value)
+        .map_err(|e| ServerFnError::from(AppError::Validation(format!("invalid {label}: {e}"))))
+}
+
+/// The principal behind a browser session.
+#[cfg(feature = "server")]
+fn actor(ctx: &crate::server::org_context::OrgContext) -> oxconf_core::identity::Principal {
+    oxconf_core::identity::Principal::User(ctx.user_id())
+}
+
+#[post("/api/projects", session: auth::UserSession)]
+pub async fn list_projects(org_id: Option<String>) -> Result<Vec<ProjectInfo>, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let projects = crate::server::project::list(&state.db, &ctx).await?;
+    Ok(projects
+        .into_iter()
+        .map(|p| ProjectInfo {
+            id: p.id.to_string(),
+            slug: p.slug,
+            name: p.name,
+            description: p.description,
+            created_at: p.created_at.to_rfc3339(),
+        })
+        .collect())
+}
+
+#[post("/api/projects/create", session: auth::UserSession)]
+pub async fn create_project(
+    org_id: Option<String>,
+    name: String,
+    description: Option<String>,
+) -> Result<ProjectInfo, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project = crate::server::project::create(
+        &state.db,
+        &ctx,
+        &name,
+        description.as_deref(),
+        &state.secrets.encryption_key,
+    )
+    .await?;
+
+    crate::server::audit::record(
+        &state.db,
+        crate::server::audit::Record {
+            org_id: ctx.org_id(),
+            actor: actor(&ctx),
+            action: oxconf_core::audit::AuditAction::ProjectCreated,
+            project_id: Some(project.id),
+            environment_id: None,
+            secret_key: None,
+            source_ip: None,
+        },
+    )
+    .await;
+
+    Ok(ProjectInfo {
+        id: project.id.to_string(),
+        slug: project.slug,
+        name: project.name,
+        description: project.description,
+        created_at: project.created_at.to_rfc3339(),
+    })
+}
+
+#[post("/api/projects/delete", session: auth::UserSession)]
+pub async fn delete_project(
+    org_id: Option<String>,
+    project_id: String,
+) -> Result<(), ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    crate::server::project::delete(&state.db, &ctx, project_id).await?;
+
+    crate::server::audit::record(
+        &state.db,
+        crate::server::audit::Record {
+            org_id: ctx.org_id(),
+            actor: actor(&ctx),
+            action: oxconf_core::audit::AuditAction::ProjectDeleted,
+            project_id: None,
+            environment_id: None,
+            secret_key: None,
+            source_ip: None,
+        },
+    )
+    .await;
+    Ok(())
+}
+
+#[post("/api/projects/environments", session: auth::UserSession)]
+pub async fn list_environments(
+    org_id: Option<String>,
+    project_id: String,
+) -> Result<Vec<EnvironmentInfo>, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    let envs = crate::server::project::environments(&state.db, &ctx, project_id).await?;
+    Ok(envs
+        .into_iter()
+        .map(|e| EnvironmentInfo {
+            id: e.id.to_string(),
+            slug: e.slug,
+            name: e.name,
+        })
+        .collect())
+}
+
+#[post("/api/secrets", session: auth::UserSession)]
+pub async fn list_secrets(
+    org_id: Option<String>,
+    project_id: String,
+) -> Result<Vec<SecretInfo>, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    let secrets = crate::server::secret::list(&state.db, &ctx, project_id).await?;
+    Ok(secrets
+        .into_iter()
+        .map(|s| SecretInfo {
+            key: s.key,
+            note: s.note,
+            set_in: s.set_in.iter().map(uuid::Uuid::to_string).collect(),
+        })
+        .collect())
+}
+
+#[post("/api/secrets/set", session: auth::UserSession)]
+pub async fn set_secret(
+    org_id: Option<String>,
+    project_id: String,
+    environment_id: String,
+    key: String,
+    value: String,
+) -> Result<i32, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    let environment_id = parse_id("environment id", &environment_id)?;
+    let version = crate::server::secret::set(
+        &state.db,
+        &ctx,
+        actor(&ctx),
+        project_id,
+        environment_id,
+        &key,
+        &value,
+        &state.secrets.encryption_key,
+        None,
+    )
+    .await?;
+    Ok(version)
+}
+
+/// Reveal one secret value.
+///
+/// Separate from [`list_secrets`] on purpose: the list view renders without
+/// ever fetching a value, so opening the dashboard does not read every
+/// credential in the project into the browser — and does not fill the audit
+/// trail with reads nobody asked for.
+#[post("/api/secrets/reveal", session: auth::UserSession)]
+pub async fn reveal_secret(
+    org_id: Option<String>,
+    project_id: String,
+    environment_id: String,
+    key: String,
+) -> Result<String, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    let environment_id = parse_id("environment id", &environment_id)?;
+    let value = crate::server::secret::get(
+        &state.db,
+        &ctx,
+        actor(&ctx),
+        project_id,
+        environment_id,
+        &key,
+        &state.secrets.encryption_key,
+        None,
+    )
+    .await?;
+    Ok(value)
+}
+
+#[post("/api/secrets/delete", session: auth::UserSession)]
+pub async fn delete_secret(
+    org_id: Option<String>,
+    project_id: String,
+    key: String,
+) -> Result<(), ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    crate::server::secret::delete(&state.db, &ctx, actor(&ctx), project_id, &key, None).await?;
+    Ok(())
+}
+
+/// Export one environment as `.env` text.
+#[post("/api/secrets/export", session: auth::UserSession)]
+pub async fn export_environment(
+    org_id: Option<String>,
+    project_id: String,
+    environment_id: String,
+) -> Result<String, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    let environment_id = parse_id("environment id", &environment_id)?;
+    let values = crate::server::secret::export(
+        &state.db,
+        &ctx,
+        actor(&ctx),
+        project_id,
+        environment_id,
+        &state.secrets.encryption_key,
+        None,
+    )
+    .await?;
+    Ok(values
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+#[post("/api/audit", session: auth::UserSession)]
+pub async fn recent_audit(
+    org_id: Option<String>,
+    limit: i64,
+) -> Result<Vec<AuditEntry>, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let events = crate::server::audit::list(&state.db, &ctx, limit).await?;
+    Ok(events.into_iter().map(to_entry).collect())
+}
+
+/// Who has read one secret — the question an incident starts with.
+#[post("/api/audit/readers", session: auth::UserSession)]
+pub async fn secret_readers(
+    org_id: Option<String>,
+    project_id: String,
+    key: String,
+    limit: i64,
+) -> Result<Vec<AuditEntry>, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    let events = crate::server::audit::readers_of(&state.db, &ctx, project_id, &key, limit).await?;
+    Ok(events.into_iter().map(to_entry).collect())
+}
+
+#[cfg(feature = "server")]
+fn to_entry(event: oxconf_core::audit::AuditEvent) -> AuditEntry {
+    AuditEntry {
+        actor_kind: event.actor.kind_str().to_string(),
+        actor_id: event.actor.id().to_string(),
+        action: event.action.as_db_str().to_string(),
+        project_id: event.project_id.map(|id| id.to_string()),
+        environment_id: event.environment_id.map(|id| id.to_string()),
+        secret_key: event.secret_key,
+        source_ip: event.source_ip,
+        occurred_at: event.occurred_at.to_rfc3339(),
+        disclosing: event.action.discloses_secrets(),
+    }
+}

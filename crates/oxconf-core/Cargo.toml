@@ -11,7 +11,13 @@ repository.workspace = true
 serde = { workspace = true }
 chrono = { workspace = true }
 thiserror = { workspace = true }
-uuid = { version = "1", features = ["v4", "serde"] }
+# No `v4` here: this crate only mints UUIDs in its own tests, and enabling v4
+# for the library pulls a randomness source that will not build for
+# wasm32-unknown-unknown, where these types are also compiled.
+uuid = { version = "1", features = ["serde"] }
+
+[dev-dependencies]
+uuid = { version = "1", features = ["v4"] }
 
 [features]
 default = []
