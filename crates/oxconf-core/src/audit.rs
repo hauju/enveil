@@ -1,0 +1,88 @@
+//! The audit trail.
+//!
+//! Every secret read is recorded, not just every write. For a secret manager
+//! the read is the interesting event: a write is something a person did on
+//! purpose, a read is how a credential actually escapes. Recording reads is
+//! also what makes an agent's access reviewable after the fact, which is the
+//! whole reason scoped machine identities are worth having.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::identity::Principal;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditAction {
+    SecretRead,
+    SecretCreated,
+    SecretUpdated,
+    SecretDeleted,
+    /// A whole environment was read at once — a CLI pull or an agent fetching
+    /// a `.env`. Recorded separately so one bulk export is not indistinguishable
+    /// from a hundred individual reads.
+    EnvironmentExported,
+    ProjectCreated,
+    ProjectDeleted,
+    EnvironmentCreated,
+    EnvironmentDeleted,
+    IdentityCreated,
+    IdentityRevoked,
+}
+
+impl AuditAction {
+    /// Whether the action exposed secret material. Used to filter the trail
+    /// down to "who has seen this" without enumerating every variant.
+    pub fn discloses_secrets(self) -> bool {
+        matches!(self, Self::SecretRead | Self::EnvironmentExported)
+    }
+}
+
+/// One recorded action. Never carries secret values — only what was touched,
+/// by whom, and from where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEvent {
+    pub id: Uuid,
+    pub org_id: Uuid,
+    pub actor: Principal,
+    pub action: AuditAction,
+    pub project_id: Option<Uuid>,
+    pub environment_id: Option<Uuid>,
+    /// The secret key, when the action concerned one. The key is not secret;
+    /// the value is, and it is never stored here.
+    pub secret_key: Option<String>,
+    pub source_ip: Option<String>,
+    pub occurred_at: DateTime<Utc>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disclosing_actions_are_the_reads() {
+        assert!(AuditAction::SecretRead.discloses_secrets());
+        assert!(AuditAction::EnvironmentExported.discloses_secrets());
+        assert!(!AuditAction::SecretUpdated.discloses_secrets());
+        assert!(!AuditAction::IdentityRevoked.discloses_secrets());
+    }
+
+    #[test]
+    fn an_event_distinguishes_an_agent_from_its_creator() {
+        let machine = Uuid::new_v4();
+        let event = AuditEvent {
+            id: Uuid::new_v4(),
+            org_id: Uuid::new_v4(),
+            actor: Principal::Machine(machine),
+            action: AuditAction::SecretRead,
+            project_id: Some(Uuid::new_v4()),
+            environment_id: Some(Uuid::new_v4()),
+            secret_key: Some("DATABASE_URL".into()),
+            source_ip: None,
+            occurred_at: Utc::now(),
+        };
+        assert!(event.actor.is_machine());
+        assert_eq!(event.actor.id(), machine);
+    }
+}

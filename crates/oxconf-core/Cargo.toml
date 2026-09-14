@@ -1,0 +1,17 @@
+[package]
+name = "oxconf-core"
+description = "oxconf domain types and rules: projects, environments, secrets, machine identities and audit events."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+chrono = { workspace = true }
+thiserror = { workspace = true }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[features]
+default = []
