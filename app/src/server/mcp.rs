@@ -326,11 +326,13 @@ impl McpTools {
     ) -> Result<CallToolResult, McpError> {
         let caller = self.authenticate(&parts).await?;
         let (project, environment) = self
-            .resolve_environment(&caller, &params.0.project, &params.0.environment)
+            .resolve_environment(
+                &caller,
+                &params.0.project,
+                &params.0.environment,
+                Capability::Read,
+            )
             .await?;
-        caller
-            .require(project.id, environment.id, Capability::Read)
-            .map_err(|_| denied(&caller, "read", &project.slug, &environment.slug))?;
 
         let value = crate::server::secret::get(
             &self.state.db,
@@ -359,11 +361,13 @@ impl McpTools {
     ) -> Result<CallToolResult, McpError> {
         let caller = self.authenticate(&parts).await?;
         let (project, environment) = self
-            .resolve_environment(&caller, &params.0.project, &params.0.environment)
+            .resolve_environment(
+                &caller,
+                &params.0.project,
+                &params.0.environment,
+                Capability::Write,
+            )
             .await?;
-        caller
-            .require(project.id, environment.id, Capability::Write)
-            .map_err(|_| denied(&caller, "write", &project.slug, &environment.slug))?;
 
         let version = crate::server::secret::set(
             &self.state.db,
@@ -398,11 +402,13 @@ impl McpTools {
     ) -> Result<CallToolResult, McpError> {
         let caller = self.authenticate(&parts).await?;
         let (project, environment) = self
-            .resolve_environment(&caller, &params.0.project, &params.0.environment)
+            .resolve_environment(
+                &caller,
+                &params.0.project,
+                &params.0.environment,
+                Capability::Read,
+            )
             .await?;
-        caller
-            .require(project.id, environment.id, Capability::Read)
-            .map_err(|_| denied(&caller, "read", &project.slug, &environment.slug))?;
 
         let values = crate::server::secret::export(
             &self.state.db,
@@ -477,13 +483,13 @@ fn dotenv_quote(value: &str) -> String {
 }
 
 impl McpTools {
-    /// Resolve a project slug within the caller's organization.
+    /// Resolve a project slug the caller may see.
     async fn resolve_project(
         &self,
         caller: &Caller,
         slug: &str,
     ) -> Result<oxconf_core::project::Project, McpError> {
-        let project = crate::server::project::get_by_slug(&self.state.db, caller.org(), slug)
+        crate::server::access::project_by_slug(&self.state.db, caller, slug)
             .await
             .map_err(|e| match e {
                 AppError::NotFound => McpError::invalid_request(
@@ -491,25 +497,17 @@ impl McpTools {
                     None,
                 ),
                 other => to_mcp_error(other),
-            })?;
-
-        // An out-of-scope project reads as absent, not as forbidden: an agent
-        // that can tell the two apart can map the organization by guessing.
-        if !caller.can_see_project(project.id) {
-            return Err(McpError::invalid_request(
-                format!("No project with slug '{slug}'. Use list_projects to see them."),
-                None,
-            ));
-        }
-        Ok(project)
+            })
     }
 
-    /// Resolve a project and one of its environments, both by slug.
+    /// Resolve a project and environment, confirming the caller holds
+    /// `capability` there.
     async fn resolve_environment(
         &self,
         caller: &Caller,
         project_slug: &str,
         environment_slug: &str,
+        capability: Capability,
     ) -> Result<
         (
             oxconf_core::project::Project,
@@ -517,12 +515,15 @@ impl McpTools {
         ),
         McpError,
     > {
-        let project = self.resolve_project(caller, project_slug).await?;
-        let environment = crate::server::project::environment_by_slug(
+        // Resolve the project first so a missing one is reported as a missing
+        // project rather than as a missing environment.
+        self.resolve_project(caller, project_slug).await?;
+        crate::server::access::environment_for(
             &self.state.db,
-            caller.org(),
-            project.id,
+            caller,
+            project_slug,
             environment_slug,
+            capability,
         )
         .await
         .map_err(|e| match e {
@@ -532,9 +533,17 @@ impl McpTools {
                 ),
                 None,
             ),
+            AppError::Unauthorized => denied(
+                caller,
+                match capability {
+                    Capability::Read => "read",
+                    Capability::Write => "write",
+                },
+                project_slug,
+                environment_slug,
+            ),
             other => to_mcp_error(other),
-        })?;
-        Ok((project, environment))
+        })
     }
 }
 

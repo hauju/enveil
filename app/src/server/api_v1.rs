@@ -1,0 +1,413 @@
+//! Token-authenticated HTTP API.
+//!
+//! The surface the CLI and CI use. Browser server functions authenticate with a
+//! session cookie and are not reachable with a token; the MCP endpoint speaks
+//! JSON-RPC and is shaped for a model rather than a script. This is the third
+//! front end onto the same store, and like the other two it resolves a
+//! [`Caller`] and goes through [`access`], so the scope check is not something
+//! each route remembers to do.
+//!
+//! Every response is JSON except the `.env` export, which is `text/plain` so
+//! `curl … > .env` does the obvious thing.
+
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use oxconf_core::identity::Capability;
+use serde::{Deserialize, Serialize};
+
+use crate::models::AppError;
+use crate::server::api_auth::{Caller, authenticate_caller};
+use crate::server::security::{IpRateLimiter, ip_rate_limit};
+use crate::server::state::AppState;
+use crate::server::{access, project, secret};
+
+#[derive(Serialize)]
+struct ProjectBody {
+    slug: String,
+    name: String,
+    description: Option<String>,
+}
+
+#[derive(Serialize)]
+struct EnvironmentBody {
+    slug: String,
+    name: String,
+}
+
+#[derive(Serialize)]
+struct SecretBody {
+    key: String,
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SetBody {
+    value: String,
+}
+
+#[derive(Serialize)]
+struct VersionBody {
+    version: i32,
+}
+
+pub fn router(state: AppState, trust_proxy: bool) -> Router {
+    // Secret reads are the abuse-worthy path: a leaked token plus an unbounded
+    // request rate is how an attacker enumerates an environment quickly.
+    let limiter = IpRateLimiter::per_minute(120, trust_proxy);
+
+    Router::new()
+        .route("/api/v1/projects", get(list_projects))
+        .route(
+            "/api/v1/projects/{project}/environments",
+            get(list_environments),
+        )
+        .route(
+            "/api/v1/projects/{project}/environments/{environment}/secrets",
+            get(list_secrets),
+        )
+        .route(
+            "/api/v1/projects/{project}/environments/{environment}/export",
+            get(export_environment),
+        )
+        .route(
+            "/api/v1/projects/{project}/environments/{environment}/secrets/{key}",
+            get(get_secret).put(set_secret).delete(delete_secret),
+        )
+        .layer(axum::middleware::from_fn_with_state(limiter, ip_rate_limit))
+        .with_state(state)
+}
+
+/// Resolve the caller, or the 401 an API client can act on.
+async fn caller(state: &AppState, headers: &HeaderMap) -> Result<Caller, Response> {
+    authenticate_caller(state, headers).await.map_err(|_| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "Missing or invalid credential. Send 'Authorization: Bearer <token>'."
+            })),
+        )
+            .into_response()
+    })
+}
+
+/// Map a store error to a status, keeping NotFound and Unauthorized distinct
+/// from anything internal.
+fn fail(error: AppError) -> Response {
+    let status =
+        StatusCode::from_u16(error.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (
+        status,
+        Json(serde_json::json!({ "error": error.to_string() })),
+    )
+        .into_response()
+}
+
+/// The address a request came from, for the audit trail.
+fn source_ip(headers: &HeaderMap, trust_proxy: bool) -> Option<String> {
+    if !trust_proxy {
+        return None;
+    }
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+async fn list_projects(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    match project::list(&state.db, caller.org()).await {
+        Ok(projects) => Json(
+            projects
+                .into_iter()
+                .filter(|p| caller.can_see_project(p.id))
+                .map(|p| ProjectBody {
+                    slug: p.slug,
+                    name: p.name,
+                    description: p.description,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+async fn list_environments(
+    State(state): State<AppState>,
+    Path(project_slug): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let project = match access::project_by_slug(&state.db, &caller, &project_slug).await {
+        Ok(project) => project,
+        Err(error) => return fail(error),
+    };
+    match project::environments(&state.db, caller.org(), project.id).await {
+        Ok(envs) => Json(
+            envs.into_iter()
+                .map(|e| EnvironmentBody {
+                    slug: e.slug,
+                    name: e.name,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+/// Key names only. Listing discloses no value, so it needs Read on the
+/// environment but writes no audit row.
+async fn list_secrets(
+    State(state): State<AppState>,
+    Path((project_slug, environment_slug)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let (project, environment) = match access::environment_for(
+        &state.db,
+        &caller,
+        &project_slug,
+        &environment_slug,
+        Capability::Read,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => return fail(error),
+    };
+
+    match secret::list(&state.db, caller.org(), project.id).await {
+        Ok(secrets) => Json(
+            secrets
+                .into_iter()
+                .filter(|s| s.set_in.contains(&environment.id))
+                .map(|s| SecretBody {
+                    key: s.key,
+                    note: s.note,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+/// `.env` text, so `oxconf pull` and `curl … > .env` are the same operation.
+async fn export_environment(
+    State(state): State<AppState>,
+    Path((project_slug, environment_slug)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let (project, environment) = match access::environment_for(
+        &state.db,
+        &caller,
+        &project_slug,
+        &environment_slug,
+        Capability::Read,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => return fail(error),
+    };
+
+    let ip = source_ip(&headers, state.config.trust_proxy_headers);
+    match secret::export(
+        &state.db,
+        caller.org(),
+        caller.principal(),
+        project.id,
+        environment.id,
+        &state.secrets.encryption_key,
+        ip.as_deref(),
+    )
+    .await
+    {
+        Ok(values) => {
+            let body = values
+                .iter()
+                .map(|(key, value)| format!("{key}={}", dotenv_quote(value)))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (
+                StatusCode::OK,
+                [("content-type", "text/plain; charset=utf-8")],
+                body,
+            )
+                .into_response()
+        }
+        Err(error) => fail(error),
+    }
+}
+
+async fn get_secret(
+    State(state): State<AppState>,
+    Path((project_slug, environment_slug, key)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let (project, environment) = match access::environment_for(
+        &state.db,
+        &caller,
+        &project_slug,
+        &environment_slug,
+        Capability::Read,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => return fail(error),
+    };
+
+    let ip = source_ip(&headers, state.config.trust_proxy_headers);
+    match secret::get(
+        &state.db,
+        caller.org(),
+        caller.principal(),
+        project.id,
+        environment.id,
+        &key,
+        &state.secrets.encryption_key,
+        ip.as_deref(),
+    )
+    .await
+    {
+        Ok(value) => Json(serde_json::json!({ "key": key, "value": value })).into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+async fn set_secret(
+    State(state): State<AppState>,
+    Path((project_slug, environment_slug, key)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<SetBody>,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let (project, environment) = match access::environment_for(
+        &state.db,
+        &caller,
+        &project_slug,
+        &environment_slug,
+        Capability::Write,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => return fail(error),
+    };
+
+    let ip = source_ip(&headers, state.config.trust_proxy_headers);
+    match secret::set(
+        &state.db,
+        caller.org(),
+        caller.principal(),
+        project.id,
+        environment.id,
+        &key,
+        &body.value,
+        &state.secrets.encryption_key,
+        ip.as_deref(),
+    )
+    .await
+    {
+        Ok(version) => Json(VersionBody { version }).into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+async fn delete_secret(
+    State(state): State<AppState>,
+    Path((project_slug, environment_slug, key)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    // Deleting removes the key from every environment, so it needs Write on the
+    // one named rather than being a read-shaped operation.
+    let (project, _environment) = match access::environment_for(
+        &state.db,
+        &caller,
+        &project_slug,
+        &environment_slug,
+        Capability::Write,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => return fail(error),
+    };
+
+    let ip = source_ip(&headers, state.config.trust_proxy_headers);
+    match secret::delete(
+        &state.db,
+        caller.org(),
+        caller.principal(),
+        project.id,
+        &key,
+        ip.as_deref(),
+    )
+    .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+/// Quote a value for `.env` output when it would not survive unquoted.
+pub fn dotenv_quote(value: &str) -> String {
+    let needs_quotes = value.is_empty()
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '#' | '$' | '`' | '\\'));
+    if !needs_quotes {
+        return value.to_string();
+    }
+    let escaped = value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    format!("\"{escaped}\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_that_would_break_a_dotenv_file_are_quoted() {
+        assert_eq!(dotenv_quote("simple"), "simple");
+        assert_eq!(dotenv_quote("has space"), "\"has space\"");
+        assert_eq!(dotenv_quote(""), "\"\"");
+        assert_eq!(dotenv_quote("with\"quote"), "\"with\\\"quote\"");
+        assert_eq!(dotenv_quote("line\nbreak"), "\"line\\nbreak\"");
+        assert_eq!(dotenv_quote("a$b"), "\"a$b\"");
+    }
+}

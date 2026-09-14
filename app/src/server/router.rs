@@ -106,6 +106,8 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
         // OAuth 2.1 authorization server + MCP connector (see src/server/oauth, mcp).
         .merge(server::oauth::oauth_router(pool.clone(), trust_proxy))
         .merge(server::mcp::mcp_router(app_state.clone(), trust_proxy))
+        // Token API for the CLI and CI (see src/server/api_v1).
+        .merge(server::api_v1::router(app_state.clone(), trust_proxy))
         // Polar billing webhook (see src/server/billing).
         .merge(server::billing::billing_router(pool, trust_proxy))
         // PWA manifest, service worker, and app icons (see src/server/pwa).
@@ -906,6 +908,58 @@ mod tests {
             !after["error"].is_null(),
             "a revoked identity must stop working immediately, got {after}"
         );
+    }
+
+    /// The token API is the surface the CLI uses, so it enforces the same scope
+    /// rules as MCP rather than trusting that callers arrive through one door.
+    #[sqlx::test]
+    async fn the_token_api_exports_only_the_scoped_environment(pool: PgPool) {
+        let (token, project) =
+            seed_machine_identity(&pool, oxconf_core::identity::Capability::Read).await;
+        let base = serve(pool).await;
+
+        let granted = client()
+            .get(format!(
+                "{base}/api/v1/projects/{project}/environments/dev/export"
+            ))
+            .header("authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(granted.status(), 200);
+        let body = granted.text().await.unwrap();
+        assert!(
+            body.contains("DATABASE_URL=postgres://seeded"),
+            "got {body}"
+        );
+
+        let refused = client()
+            .get(format!(
+                "{base}/api/v1/projects/{project}/environments/prod/export"
+            ))
+            .header("authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            refused.status(),
+            401,
+            "production is outside the identity's scope"
+        );
+    }
+
+    /// Without a credential the API says so plainly, rather than behaving as if
+    /// the resource did not exist — an unauthenticated CLI should be told to
+    /// log in.
+    #[sqlx::test]
+    async fn the_token_api_refuses_an_anonymous_request(pool: PgPool) {
+        let base = serve(pool).await;
+        let response = client()
+            .get(format!("{base}/api/v1/projects"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 401);
     }
 
     /// The server must answer with the version the *client* asked for, not its
