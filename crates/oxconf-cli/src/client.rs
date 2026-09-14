@@ -1,0 +1,197 @@
+//! HTTP client for the oxconf token API.
+
+use std::collections::BTreeMap;
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+pub struct Client {
+    http: reqwest::Client,
+    base: String,
+    token: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Project {
+    pub slug: String,
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Environment {
+    pub slug: String,
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Secret {
+    pub key: String,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SecretValue {
+    value: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiError {
+    error: String,
+}
+
+impl Client {
+    pub fn new(base: &str, token: String) -> Result<Self> {
+        Ok(Self {
+            http: reqwest::Client::builder()
+                .user_agent(concat!("oxconf-cli/", env!("CARGO_PKG_VERSION")))
+                .build()?,
+            base: base.trim_end_matches('/').to_string(),
+            token,
+        })
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+
+    /// Turn a non-2xx response into the message the server sent.
+    ///
+    /// The server's text names the missing scope, which is the one thing that
+    /// tells an operator what to change; replacing it with "request failed"
+    /// would throw that away.
+    async fn check(response: reqwest::Response, context: &str) -> Result<reqwest::Response> {
+        if response.status().is_success() {
+            return Ok(response);
+        }
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        let message = serde_json::from_str::<ApiError>(&body)
+            .map(|e| e.error)
+            .unwrap_or(body);
+        if message.trim().is_empty() {
+            bail!("{context}: {status}");
+        }
+        bail!("{context}: {message}");
+    }
+
+    pub async fn projects(&self) -> Result<Vec<Project>> {
+        let response = self
+            .http
+            .get(self.url("/api/v1/projects"))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("contacting the server")?;
+        Ok(Self::check(response, "listing projects")
+            .await?
+            .json()
+            .await?)
+    }
+
+    pub async fn environments(&self, project: &str) -> Result<Vec<Environment>> {
+        let response = self
+            .http
+            .get(self.url(&format!("/api/v1/projects/{project}/environments")))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("contacting the server")?;
+        Ok(Self::check(response, "listing environments")
+            .await?
+            .json()
+            .await?)
+    }
+
+    pub async fn secrets(&self, project: &str, environment: &str) -> Result<Vec<Secret>> {
+        let response = self
+            .http
+            .get(self.url(&format!(
+                "/api/v1/projects/{project}/environments/{environment}/secrets"
+            )))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("contacting the server")?;
+        Ok(Self::check(response, "listing secrets")
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// Every value in an environment, as a map.
+    ///
+    /// Uses the export endpoint, so the server records one export event rather
+    /// than one read per key.
+    pub async fn export(
+        &self,
+        project: &str,
+        environment: &str,
+    ) -> Result<BTreeMap<String, String>> {
+        let response = self
+            .http
+            .get(self.url(&format!(
+                "/api/v1/projects/{project}/environments/{environment}/export"
+            )))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("contacting the server")?;
+        let text = Self::check(response, "exporting the environment")
+            .await?
+            .text()
+            .await?;
+        crate::dotenv::parse(&text)
+    }
+
+    pub async fn get(&self, project: &str, environment: &str, key: &str) -> Result<String> {
+        let response = self
+            .http
+            .get(self.url(&format!(
+                "/api/v1/projects/{project}/environments/{environment}/secrets/{key}"
+            )))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("contacting the server")?;
+        let value: SecretValue = Self::check(response, &format!("reading {key}"))
+            .await?
+            .json()
+            .await?;
+        Ok(value.value)
+    }
+
+    pub async fn set(
+        &self,
+        project: &str,
+        environment: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<()> {
+        let response = self
+            .http
+            .put(self.url(&format!(
+                "/api/v1/projects/{project}/environments/{environment}/secrets/{key}"
+            )))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({ "value": value }))
+            .send()
+            .await
+            .context("contacting the server")?;
+        Self::check(response, &format!("writing {key}")).await?;
+        Ok(())
+    }
+
+    pub async fn delete(&self, project: &str, environment: &str, key: &str) -> Result<()> {
+        let response = self
+            .http
+            .delete(self.url(&format!(
+                "/api/v1/projects/{project}/environments/{environment}/secrets/{key}"
+            )))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("contacting the server")?;
+        Self::check(response, &format!("deleting {key}")).await?;
+        Ok(())
+    }
+}

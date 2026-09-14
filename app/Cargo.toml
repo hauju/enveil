@@ -2,11 +2,19 @@
 name = "oxconf"
 description = "Fullstack Dioxus 0.7 SaaS template with FerrisKey auth, PostgreSQL, Polar billing, and embedded docs."
 readme = "README.md"
+# The CLI in crates/oxconf-cli owns the `oxconf` binary name — that is what a
+# developer types. Naming this one too would have the two overwrite each other
+# in the shared target directory.
+default-run = "oxconf-server"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+
+[[bin]]
+name = "oxconf-server"
+path = "src/main.rs"
 
 [dependencies]
 billing = { package = "oxidt-billing", path = "../crates/oxidt-billing" }

@@ -1,0 +1,27 @@
+[package]
+name = "oxconf-cli"
+description = "Command-line client for oxconf: pull, push and run with secrets from a project environment."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "oxconf"
+path = "src/main.rs"
+
+[dependencies]
+oxconf-core = { path = "../oxconf-core" }
+clap = { version = "4.5", features = ["derive", "env"] }
+# rustls rather than native-tls: it keeps the binary off OpenSSL, so a static
+# build drops into a scratch CI image without a system library to match.
+reqwest = { version = "0.12", default-features = false, features = [
+    "json",
+    "rustls-tls",
+] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = "0.9"
+anyhow = "1"

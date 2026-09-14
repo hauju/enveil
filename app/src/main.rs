@@ -129,6 +129,19 @@ async fn main() {
         .expect("Failed to initialize AppState");
     tracing::info!("AppState initialized");
 
+    // `oxconf seed-demo` creates a local fixture and exits. Debug builds only,
+    // so a deployment has no path to minting a credential from the CLI.
+    #[cfg(debug_assertions)]
+    if std::env::args().nth(1).as_deref() == Some("seed-demo") {
+        match server::seed::run(&app_state).await {
+            Ok(()) => return,
+            Err(error) => {
+                eprintln!("seed-demo failed: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     let (jobs_stop, jobs_worker) = server::jobs::spawn(app_state.clone());
 
     // Every route and middleware layer lives in server::router so the HTTP

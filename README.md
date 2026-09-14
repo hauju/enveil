@@ -1,34 +1,103 @@
 # oxconf
 
-Generated from Oxidt Teams. Your application is in `app/`; its 6 bundled Rust dependencies are in `crates/`. This project builds independently of the purchased bundle.
+Secret management for projects that are worked on by agents as well as people.
 
-## Start
+A project holds environments (`dev`, `staging`, `prod`); each environment holds
+versioned secret values. Values are encrypted at rest under a per-project data
+key, every disclosure is recorded against the identity that asked, and an agent
+gets a credential scoped to exactly the environments it needs rather than a copy
+of its author's access.
 
-Install Rust (the pinned toolchain includes WASM), Dioxus CLI 0.7.10, Bun, Docker and just. Start Docker, then run from this directory:
+## Why it is shaped this way
+
+**An agent is not a user.** A personal API key inherits everything its owner can
+reach — in a secret manager, every project in the organization. That is more
+authority than something running unattended should hold. oxconf issues *machine
+identities* instead: a token with an explicit scope list, its own expiry, and
+revocation that does not disturb the person who created it.
+
+**The read is the interesting event.** A write is something someone did
+deliberately; a read is how a credential actually leaves the system. Every read
+is recorded — who, what, when, from where — and the audit write lives inside the
+same function that decrypts, so a new endpoint cannot return a secret without
+recording it.
+
+**Secrets should not need to touch disk.** `oxconf run -- your-command` puts the
+environment into a child process and writes nothing. `oxconf pull` exists for
+tooling that insists on a real `.env`, and warns when the file it just wrote is
+not gitignored.
+
+## Using it
 
 ```sh
-just init
+oxconf init --project acme-api --environment dev
+export OXCONF_TOKEN=oxm_...          # from the dashboard, or `seed-demo` locally
+
+oxconf list                          # key names; no values fetched
+oxconf get DATABASE_URL              # one value, recorded in the trail
+oxconf run -- cargo test             # secrets in the child's environment only
+oxconf pull                          # write .env (0600) when you must
+oxconf push --dry-run                # show what would change, never the values
+```
+
+Agents reach the same store over MCP. Point an MCP client at `/mcp` with a
+machine identity token; the tools are `list_projects`, `list_environments`,
+`list_secrets`, `get_secret`, `set_secret` and `export_environment`. Tool
+descriptions say which calls disclose credentials and that they are attributed,
+so a model can prefer the ones that do not. A project the identity holds no
+scope for is reported as absent rather than forbidden, so an agent cannot map
+the organization by guessing slugs.
+
+CI and scripts use the same surface over plain HTTP:
+
+```sh
+curl -H "Authorization: Bearer $OXCONF_TOKEN" \
+  https://oxconf.example/api/v1/projects/acme-api/environments/prod/export > .env
+```
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `app/` | Dioxus 0.7 fullstack app: dashboard, MCP server, token API, auth, billing |
+| `crates/oxconf-core/` | Domain types and rules — scopes, capabilities, audit actions. No database, no HTTP |
+| `crates/oxconf-cli/` | The `oxconf` binary |
+| `crates/oxidt-*/` | Billing adapters bundled from the Oxidt starter |
+
+Auth, crypto and SMTP come from [dx-kit](https://github.com/hauju/dx-kit) by
+pinned tag, so a fix lands once rather than once per app.
+
+## Running it locally
+
+Needs Rust (pinned toolchain), Dioxus CLI 0.7.10, Bun, Docker and `just`.
+
+```sh
+just init                            # PostgreSQL + Mailpit
+just encryption-key                  # put the result in app/.env as ENCRYPTION_KEY
 just assets
-just serve
+just serve                           # http://localhost:8080
 ```
 
-Open http://localhost:8080. Sign in with your email; find its one-time code in Mailpit at http://localhost:8096. PostgreSQL migrations run automatically when the app starts. The generated `app/.env` already contains a unique session secret; do not run bootstrap again or commit this file. The checked-in `.env.example` has no secret.
+`ENCRYPTION_KEY` is required — it wraps every project data key, and the app
+refuses to start without one rather than silently storing plaintext. **Back it
+up somewhere that is not this database**: losing it makes every stored secret
+unrecoverable. Rotating it re-wraps one column per project; the values
+themselves are never re-encrypted.
 
-The local PostgreSQL username, password and database are `oxconf`. The port is 5496. Stop local services with `cd app && docker compose down`. These development ports are shared defaults; stop other template instances before starting this one.
-
-Edit public company details in `app/src/company.rs` and page content in `app/src/pages/legal.rs`. Legal text remains marked as a placeholder even when company details were supplied. Replace that text before clearing the preview flag. Branding is initialized to your display name; fonts, images and page copy are yours to customize.
-
-## Build and check
+For a project, secrets and an agent token to try the CLI against:
 
 ```sh
-cargo check -p oxconf --no-default-features --features server
-cargo check -p oxconf --target wasm32-unknown-unknown --no-default-features --features web
-just check
-docker build -f app/Dockerfile -t oxconf .
+cargo run -p oxconf --features server -- seed-demo
 ```
 
-Run `just check` after `just init`: the generated app justfile loads `app/.env` automatically; tests need that PostgreSQL role and permission to create test databases. First Cargo resolution prunes unused registry entries from the copied lockfile while preserving version pins.
+That command is compiled out of release builds.
 
-`app/README.md` contains template-specific details. Keep `app/.sqlx`, `.cargo/config.toml` and the local crates when moving the project. `oxidt-source.json` records the source template and bundled crate names; merge future updates deliberately. Setup does not initialize Git, connect billing providers or deploy the app.
+## Checks
 
-`just safelist` regenerates auth CSS classes with Bun. The setup CLI is not included or required by this application.
+```sh
+just check                           # fmt, clippy, wasm, tests
+cargo test -p oxconf-core            # domain rules, no database needed
+```
+
+Tests need `DATABASE_URL` pointing at a PostgreSQL role that may create
+databases; `#[sqlx::test]` gives each case its own.

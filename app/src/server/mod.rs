@@ -22,6 +22,8 @@ pub mod rate_limit;
 pub mod router;
 pub mod secret;
 pub mod security;
+#[cfg(debug_assertions)]
+pub mod seed;
 pub mod state;
 pub mod user;
 pub mod waitlist;

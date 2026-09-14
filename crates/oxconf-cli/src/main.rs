@@ -1,0 +1,314 @@
+//! oxconf — fetch, publish and run with the secrets for a project environment.
+//!
+//! The command worth reaching for is `oxconf run`: it puts the environment into
+//! a child process and never writes it to disk. `pull` exists because some
+//! tooling insists on a real `.env`, but a file is a copy that outlives the
+//! process and gets committed by accident, which is the failure this product is
+//! meant to remove.
+
+mod client;
+mod config;
+mod dotenv;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+
+use crate::client::Client;
+use crate::config::ProjectConfig;
+
+#[derive(Parser)]
+#[command(name = "oxconf", version, about = "Secrets for a project environment")]
+struct Cli {
+    /// Environment slug, overriding the one in .oxconf.toml.
+    #[arg(short, long, global = true)]
+    environment: Option<String>,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Write .oxconf.toml for a project in this directory.
+    Init {
+        #[arg(long)]
+        project: String,
+        #[arg(long, default_value = "dev")]
+        environment: String,
+        #[arg(long, env = "OXCONF_SERVER", default_value = "http://localhost:8080")]
+        server: String,
+    },
+    /// List the projects this credential can reach.
+    Projects,
+    /// List the environments of the configured project.
+    Environments,
+    /// List secret keys in the environment. Values are not fetched.
+    List,
+    /// Print one secret value.
+    Get { key: String },
+    /// Create or replace one secret value.
+    Set { key: String, value: String },
+    /// Delete a secret from every environment of the project.
+    Delete { key: String },
+    /// Write the environment to a .env file.
+    Pull {
+        /// Destination file.
+        #[arg(long, default_value = ".env")]
+        out: PathBuf,
+        /// Overwrite the file if it already exists.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Publish a .env file into the environment.
+    Push {
+        #[arg(long, default_value = ".env")]
+        file: PathBuf,
+        /// Report what would change without writing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Run a command with the environment's secrets in its environment.
+    ///
+    /// Nothing is written to disk.
+    Run {
+        /// The command, after `--`.
+        #[arg(trailing_var_arg = true, required = true)]
+        argv: Vec<String>,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+
+    // `init` is the one command that runs without an existing config.
+    if let Command::Init {
+        project,
+        environment,
+        server,
+    } = &cli.command
+    {
+        let path = std::env::current_dir()?.join(config::FILE_NAME);
+        if path.exists() {
+            bail!("{} already exists", path.display());
+        }
+        ProjectConfig {
+            server: server.clone(),
+            project: project.clone(),
+            environment: environment.clone(),
+        }
+        .write(&path)?;
+        println!("Wrote {}", path.display());
+        println!("Set OXCONF_TOKEN, then run `oxconf list`.");
+        return Ok(());
+    }
+
+    let (config, path) = ProjectConfig::find(&std::env::current_dir()?)?;
+    let environment = cli
+        .environment
+        .clone()
+        .unwrap_or_else(|| config.environment.clone());
+    let client = Client::new(&config.server, config::token()?)?;
+    let project = config.project.as_str();
+
+    match cli.command {
+        Command::Init { .. } => unreachable!("handled above"),
+
+        Command::Projects => {
+            for project in client.projects().await? {
+                println!("{}\t{}", project.slug, project.name);
+            }
+        }
+
+        Command::Environments => {
+            for environment in client.environments(project).await? {
+                println!("{}\t{}", environment.slug, environment.name);
+            }
+        }
+
+        Command::List => {
+            let secrets = client.secrets(project, &environment).await?;
+            if secrets.is_empty() {
+                println!("No secrets in {project}/{environment}.");
+            }
+            for secret in secrets {
+                match secret.note {
+                    Some(note) => println!("{}\t{note}", secret.key),
+                    None => println!("{}", secret.key),
+                }
+            }
+        }
+
+        Command::Get { key } => {
+            // Bare value with no trailing decoration, so `$(oxconf get X)`
+            // yields exactly the secret.
+            print!("{}", client.get(project, &environment, &key).await?);
+        }
+
+        Command::Set { key, value } => {
+            client.set(project, &environment, &key, &value).await?;
+            println!("Wrote {key} to {project}/{environment}.");
+        }
+
+        Command::Delete { key } => {
+            client.delete(project, &environment, &key).await?;
+            println!("Deleted {key} from {project}.");
+        }
+
+        Command::Pull { out, force } => {
+            if out.exists() && !force {
+                bail!(
+                    "{} already exists. Pass --force to overwrite it.",
+                    out.display()
+                );
+            }
+            let values = client.export(project, &environment).await?;
+            let body = dotenv::render(&values);
+            std::fs::write(&out, format!("{body}\n"))
+                .with_context(|| format!("writing {}", out.display()))?;
+            restrict_permissions(&out)?;
+            println!(
+                "Wrote {} secret(s) from {project}/{environment} to {}.",
+                values.len(),
+                out.display()
+            );
+            warn_if_unignored(&out, &path);
+        }
+
+        Command::Push { file, dry_run } => {
+            let text = std::fs::read_to_string(&file)
+                .with_context(|| format!("reading {}", file.display()))?;
+            let local = dotenv::parse(&text)?;
+            let remote = client.export(project, &environment).await?;
+
+            let changes: Vec<_> = local
+                .iter()
+                .filter(|(key, value)| remote.get(*key) != Some(value))
+                .collect();
+
+            if changes.is_empty() {
+                println!(
+                    "{project}/{environment} already matches {}.",
+                    file.display()
+                );
+                return Ok(());
+            }
+
+            for (key, _) in &changes {
+                // Never the value: this output lands in CI logs.
+                let verb = if remote.contains_key(*key) {
+                    "update"
+                } else {
+                    "create"
+                };
+                println!("{verb} {key}");
+            }
+
+            if dry_run {
+                println!("\n--dry-run: nothing was written.");
+                return Ok(());
+            }
+
+            for (key, value) in &changes {
+                client.set(project, &environment, key, value).await?;
+            }
+            println!(
+                "\nWrote {} secret(s) to {project}/{environment}.",
+                changes.len()
+            );
+
+            // Keys held remotely but absent locally are left alone: a .env
+            // trimmed for local development should not delete production keys.
+            let missing: Vec<_> = remote.keys().filter(|k| !local.contains_key(*k)).collect();
+            if !missing.is_empty() {
+                println!(
+                    "\n{} key(s) exist in {environment} but not in {}: {}.",
+                    missing.len(),
+                    file.display(),
+                    missing
+                        .iter()
+                        .map(|k| k.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                println!("They were left untouched; use `oxconf delete <KEY>` to remove one.");
+            }
+        }
+
+        Command::Run { argv } => {
+            let values = client.export(project, &environment).await?;
+            let status = run_with(&argv, &values).await?;
+            // Propagate the child's exit code so this is transparent in a
+            // pipeline: `oxconf run -- cargo test` must fail when the tests do.
+            std::process::exit(status);
+        }
+    }
+
+    Ok(())
+}
+
+async fn run_with(argv: &[String], values: &BTreeMap<String, String>) -> Result<i32> {
+    let (program, args) = argv.split_first().expect("clap requires at least one");
+    let mut command = tokio::process::Command::new(program);
+    command.args(args);
+    for (key, value) in values {
+        command.env(key, value);
+    }
+
+    let status = command
+        .status()
+        .await
+        .with_context(|| format!("running {program}"))?;
+
+    Ok(status
+        .code()
+        .unwrap_or(if status.success() { 0 } else { 1 }))
+}
+
+/// Make a written `.env` readable only by its owner.
+#[cfg(unix)]
+fn restrict_permissions(path: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = std::fs::metadata(path)?.permissions();
+    permissions.set_mode(0o600);
+    std::fs::set_permissions(path, permissions)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn restrict_permissions(_path: &std::path::Path) -> Result<()> {
+    Ok(())
+}
+
+/// Say something if the file just written is not ignored by git.
+///
+/// Pulling secrets into a tracked file is the exact accident this tool exists
+/// to prevent, and the moment to catch it is the moment it is created.
+fn warn_if_unignored(written: &std::path::Path, config_path: &std::path::Path) {
+    let Some(root) = config_path.parent() else {
+        return;
+    };
+    let gitignore = root.join(".gitignore");
+    let ignored = std::fs::read_to_string(&gitignore)
+        .map(|text| {
+            let name = written
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            text.lines()
+                .map(str::trim)
+                .any(|line| line == name || line == format!("/{name}") || line == "*.env")
+        })
+        .unwrap_or(false);
+
+    if !ignored {
+        eprintln!(
+            "warning: {} does not appear in {}. Add it before committing.",
+            written.display(),
+            gitignore.display()
+        );
+    }
+}
