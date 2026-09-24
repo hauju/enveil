@@ -51,7 +51,7 @@ enum Command {
     Get { key: String },
     /// Create or replace one secret value.
     Set { key: String, value: String },
-    /// Delete a secret from every environment of the project.
+    /// Delete a secret from the environment, with its history there.
     Delete { key: String },
     /// Show a secret's version history. Values are not fetched.
     History { key: String },
@@ -166,7 +166,7 @@ async fn main() -> Result<()> {
 
         Command::Delete { key } => {
             client.delete(project, &environment, &key).await?;
-            println!("Deleted {key} from {project}.");
+            println!("Deleted {key} from {project}/{environment}.");
         }
 
         Command::History { key } => {
@@ -282,6 +282,21 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// Replace this process with the command, so signals reach it directly, its
+/// exit status (a signal included) is the one the caller sees, and killing
+/// `oxconf` cannot orphan a child that holds the secrets.
+#[cfg(unix)]
+async fn run_with(argv: &[String], values: &BTreeMap<String, String>) -> Result<i32> {
+    use std::os::unix::process::CommandExt;
+    let (program, args) = argv.split_first().expect("clap requires at least one");
+    let error = std::process::Command::new(program)
+        .args(args)
+        .envs(values)
+        .exec();
+    Err(error).with_context(|| format!("running {program}"))
+}
+
+#[cfg(not(unix))]
 async fn run_with(argv: &[String], values: &BTreeMap<String, String>) -> Result<i32> {
     let (program, args) = argv.split_first().expect("clap requires at least one");
     let mut command = tokio::process::Command::new(program);

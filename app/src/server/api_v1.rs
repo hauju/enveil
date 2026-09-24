@@ -92,10 +92,8 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
     let exchange_limiter = IpRateLimiter::per_minute(20, trust_proxy);
     let exchange = Router::new()
         .route("/api/v1/oidc/token", axum::routing::post(exchange_token))
-        .layer(axum::middleware::from_fn_with_state(
-            exchange_limiter,
-            ip_rate_limit,
-        ))
+        .layer(axum::middleware::from_fn(ip_rate_limit))
+        .layer(axum::Extension(exchange_limiter))
         .with_state(state.clone());
 
     Router::new()
@@ -128,7 +126,8 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
             "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/rollback",
             axum::routing::post(rollback_secret),
         )
-        .layer(axum::middleware::from_fn_with_state(limiter, ip_rate_limit))
+        .layer(axum::middleware::from_fn(ip_rate_limit))
+        .layer(axum::Extension(limiter))
         .with_state(state)
         .merge(exchange)
 }
@@ -426,9 +425,8 @@ async fn delete_secret(
         Ok(caller) => caller,
         Err(response) => return response,
     };
-    // Deleting removes the key from every environment, so it needs Write on the
-    // one named rather than being a read-shaped operation.
-    let (project, _environment) = match access::environment_for(
+    // Scoped to the environment named: Write on `dev` must not reach `prod`.
+    let (project, environment) = match access::environment_for(
         &state.db,
         &caller,
         &project_slug,
@@ -447,6 +445,7 @@ async fn delete_secret(
         caller.org(),
         caller.principal(),
         project.id,
+        Some(environment.id),
         &key,
         ip.as_deref(),
     )

@@ -606,26 +606,69 @@ async fn archived_ciphertext(
     .ok_or(AppError::NotFound)
 }
 
-/// Delete a secret and every value it held, across all environments.
+/// Delete a secret's values. With an environment, only that environment's
+/// current and archived values go, and the key itself only once no environment
+/// holds a value; without one, the key goes from every environment.
+///
+/// Callers authorised for a single environment must pass it: a token allowed to
+/// write `dev` must not be able to erase `prod`.
 pub async fn delete(
     db: &Database,
     ctx: &OrgContext,
     actor: Principal,
     project_id: Uuid,
+    environment_id: Option<Uuid>,
     key: &str,
     source_ip: Option<&str>,
 ) -> Result<(), AppError> {
     ctx.require_role(Role::Member)?;
     project::get(db, ctx, project_id).await?;
 
-    let deleted = sqlx::query!(
-        "DELETE FROM secrets WHERE project_id = $1 AND key = $2",
-        project_id,
-        key
-    )
-    .execute(&db.pool)
-    .await?
-    .rows_affected();
+    let deleted = match environment_id {
+        None => sqlx::query!(
+            "DELETE FROM secrets WHERE project_id = $1 AND key = $2",
+            project_id,
+            key
+        )
+        .execute(&db.pool)
+        .await?
+        .rows_affected(),
+        Some(environment_id) => {
+            let mut tx = db.pool.begin().await?;
+            let deleted = sqlx::query!(
+                r#"DELETE FROM secret_values v USING secrets s
+                   WHERE v.secret_id = s.id AND s.project_id = $1 AND s.key = $2
+                     AND v.environment_id = $3"#,
+                project_id,
+                key,
+                environment_id
+            )
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            sqlx::query!(
+                r#"DELETE FROM secret_versions v USING secrets s
+                   WHERE v.secret_id = s.id AND s.project_id = $1 AND s.key = $2
+                     AND v.environment_id = $3"#,
+                project_id,
+                key,
+                environment_id
+            )
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query!(
+                r#"DELETE FROM secrets s
+                   WHERE s.project_id = $1 AND s.key = $2
+                     AND NOT EXISTS (SELECT 1 FROM secret_values v WHERE v.secret_id = s.id)"#,
+                project_id,
+                key
+            )
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            deleted
+        }
+    };
 
     if deleted == 0 {
         return Err(AppError::NotFound);
@@ -638,7 +681,7 @@ pub async fn delete(
             actor,
             action: AuditAction::SecretDeleted,
             project_id: Some(project_id),
-            environment_id: None,
+            environment_id,
             secret_key: Some(key),
             secret_version: None,
             source_ip,
@@ -1197,7 +1240,7 @@ mod tests {
         )
         .await
         .unwrap();
-        delete(&db, &ctx, actor, project, "GONE", None)
+        delete(&db, &ctx, actor, project, None, "GONE", None)
             .await
             .unwrap();
 
@@ -1213,5 +1256,83 @@ mod tests {
                 .iter()
                 .any(|e| e.secret_key.as_deref() == Some("GONE"))
         );
+    }
+
+    #[sqlx::test]
+    async fn deleting_in_one_environment_leaves_the_others(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (ctx, project, dev) = fixture(&db, &master).await;
+        let prod = project::environments(&db, &ctx, project)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|e| e.slug == "prod")
+            .unwrap()
+            .id;
+        let actor = Principal::User(ctx.user_id());
+
+        for env in [dev, prod] {
+            set(&db, &ctx, actor, project, env, "KEY", "v1", &master, None)
+                .await
+                .unwrap();
+        }
+        delete(&db, &ctx, actor, project, Some(dev), "KEY", None)
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            get(&db, &ctx, actor, project, dev, "KEY", &master, None).await,
+            Err(AppError::NotFound)
+        ));
+        let kept = get(&db, &ctx, actor, project, prod, "KEY", &master, None)
+            .await
+            .unwrap();
+        assert_eq!(kept, "v1");
+
+        // The last environment's delete takes the key itself.
+        delete(&db, &ctx, actor, project, Some(prod), "KEY", None)
+            .await
+            .unwrap();
+        let keys: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM secrets WHERE project_id = $1")
+            .bind(project)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(keys, 0);
+    }
+
+    #[sqlx::test]
+    async fn concurrent_first_writes_each_get_their_own_version(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (ctx, project, dev) = fixture(&db, &master).await;
+        let actor = Principal::User(ctx.user_id());
+
+        let writes = (0..8).map(|i| {
+            let (db, ctx) = (db.clone(), ctx.clone());
+            tokio::spawn(async move {
+                set(
+                    &db,
+                    &ctx,
+                    actor,
+                    project,
+                    dev,
+                    "RACE",
+                    &format!("v{i}"),
+                    &master,
+                    None,
+                )
+                .await
+                .unwrap()
+            })
+        });
+        let mut versions = Vec::new();
+        for write in writes {
+            versions.push(write.await.unwrap());
+        }
+        versions.sort();
+        // No value lost: every write got a distinct version, the others archived.
+        assert_eq!(versions, (1..=8).collect::<Vec<_>>());
     }
 }

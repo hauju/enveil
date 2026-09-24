@@ -183,6 +183,25 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn the_oidc_exchange_has_its_own_tighter_rate_limit(pool: PgPool) {
+        let base = serve(pool).await;
+        let client = client();
+        let mut statuses = Vec::new();
+        for _ in 0..21 {
+            let res = client
+                .post(format!("{base}/api/v1/oidc/token"))
+                .json(&serde_json::json!({ "token": "not-a-jwt" }))
+                .send()
+                .await
+                .unwrap();
+            statuses.push(res.status().as_u16());
+        }
+        // 20 per minute, not the global 600: the 21st is refused.
+        assert!(statuses[..20].iter().all(|s| *s != 429), "{statuses:?}");
+        assert_eq!(statuses[20], 429);
+    }
+
+    #[sqlx::test]
     async fn health_reports_ok_when_the_database_is_reachable(pool: PgPool) {
         let base = serve(pool).await;
         let res = client().get(format!("{base}/health")).send().await.unwrap();

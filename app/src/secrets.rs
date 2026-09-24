@@ -371,7 +371,8 @@ pub async fn delete_secret(
 ) -> Result<(), ServerFnError> {
     let (state, ctx) = caller_org(session, org_id).await?;
     let project_id = parse_id("project id", &project_id)?;
-    crate::server::secret::delete(&state.db, &ctx, actor(&ctx), project_id, &key, None).await?;
+    crate::server::secret::delete(&state.db, &ctx, actor(&ctx), project_id, None, &key, None)
+        .await?;
     Ok(())
 }
 
