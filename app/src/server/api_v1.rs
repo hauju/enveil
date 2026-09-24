@@ -203,12 +203,7 @@ fn source_ip(headers: &HeaderMap, trust_proxy: bool) -> Option<String> {
     if !trust_proxy {
         return None;
     }
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+    crate::server::security::forwarded_ip(headers).map(|ip| ip.to_string())
 }
 
 /// Create a project. People only: a machine identity is scoped to projects

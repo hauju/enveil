@@ -159,16 +159,28 @@ impl IpRateLimiter {
     }
 }
 
+/// The client address reported by the reverse proxy in front of us: the
+/// **last** `X-Forwarded-For` entry, the one that proxy appended. Everything
+/// before it arrived inside the client's own request, so taking the first
+/// would let a caller pick their rate-limit bucket and their audit-trail IP.
+pub fn forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
+    headers
+        .get("x-forwarded-for")?
+        .to_str()
+        .ok()?
+        .split(',')
+        .next_back()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 pub fn rate_limit_key(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
     trust_proxy_headers: bool,
 ) -> String {
-    if trust_proxy_headers
-        && let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
-        && let Some(first) = xff.split(',').next()
-        && let Ok(ip) = first.trim().parse::<IpAddr>()
-    {
+    if trust_proxy_headers && let Some(ip) = forwarded_ip(headers) {
         return format!("fwd:{ip}");
     }
 
@@ -230,10 +242,14 @@ mod tests {
     }
 
     #[test]
-    fn takes_leftmost_forwarded_hop() {
+    fn takes_the_hop_our_proxy_appended() {
+        // The client sent "198.51.100.9" itself; our proxy appended 203.0.113.5.
         let mut headers = HeaderMap::new();
-        headers.insert("x-forwarded-for", "198.51.100.9, 10.0.0.1".parse().unwrap());
-        assert_eq!(rate_limit_key(&headers, None, true), "fwd:198.51.100.9");
+        headers.insert(
+            "x-forwarded-for",
+            "198.51.100.9, 203.0.113.5".parse().unwrap(),
+        );
+        assert_eq!(rate_limit_key(&headers, None, true), "fwd:203.0.113.5");
     }
 
     #[test]

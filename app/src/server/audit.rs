@@ -1,10 +1,13 @@
 //! Writing and reading the audit trail.
 //!
-//! [`record`] is deliberately infallible from the caller's point of view: it
-//! returns `()` and logs on failure rather than propagating. A failed audit
-//! write must not turn a successful secret read into an error response — the
-//! read already happened, and reporting failure would be a lie. The failure is
-//! logged at `error` so it is still visible to whoever runs the deployment.
+//! Two ways in, by what is at stake:
+//!
+//! - [`record_disclosure`] fails the operation when the row cannot be written.
+//!   A read is how a credential leaves the system; one that cannot be recorded
+//!   is refused, so there is no unrecorded disclosure.
+//! - [`record`] is infallible from the caller's point of view, for everything
+//!   else. A write has already committed by the time it is recorded, and
+//!   reporting it as failed would be a lie; the failure is logged at `error`.
 //!
 //! The counterpart rule lives at the call sites: audit is written inside the
 //! same function that decrypts, never left to the handler, so a new endpoint
@@ -35,7 +38,36 @@ pub struct Record<'a> {
 
 /// Append an event. Never fails the operation it describes.
 pub async fn record(db: &Database, entry: Record<'_>) {
-    let result = sqlx::query(
+    let action = entry.action.as_db_str();
+    let org_id = entry.org_id;
+    if let Err(error) = insert(db, entry).await {
+        tracing::error!(
+            %error,
+            action,
+            org_id = %org_id,
+            "audit write failed; the action itself succeeded"
+        );
+    }
+}
+
+/// Append the event for a disclosure, or fail: the caller must not hand out
+/// the value unless this returned `Ok`.
+pub async fn record_disclosure(db: &Database, entry: Record<'_>) -> Result<(), AppError> {
+    let action = entry.action.as_db_str();
+    let org_id = entry.org_id;
+    insert(db, entry).await.map_err(|error| {
+        tracing::error!(
+            %error,
+            action,
+            org_id = %org_id,
+            "audit write failed; refusing the disclosure"
+        );
+        AppError::Internal("could not record this read, so it was refused".to_string())
+    })
+}
+
+async fn insert(db: &Database, entry: Record<'_>) -> Result<(), sqlx::Error> {
+    sqlx::query(
         r#"INSERT INTO audit_events
              (org_id, actor_kind, actor_id, action, project_id, environment_id, secret_key,
               secret_version, source_ip)
@@ -51,16 +83,8 @@ pub async fn record(db: &Database, entry: Record<'_>) {
     .bind(entry.secret_version)
     .bind(entry.source_ip)
     .execute(&db.pool)
-    .await;
-
-    if let Err(error) = result {
-        tracing::error!(
-            %error,
-            action = entry.action.as_db_str(),
-            org_id = %entry.org_id,
-            "audit write failed; the action itself succeeded"
-        );
-    }
+    .await?;
+    Ok(())
 }
 
 /// Most recent events for an organization, newest first.

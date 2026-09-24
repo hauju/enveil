@@ -252,7 +252,7 @@ pub async fn get(
 
     let plaintext = decrypt_value(&current.ciphertext, &dek)?;
 
-    audit::record(
+    audit::record_disclosure(
         db,
         Record {
             org_id: ctx.org_id(),
@@ -265,7 +265,7 @@ pub async fn get(
             source_ip,
         },
     )
-    .await;
+    .await?;
 
     Ok(plaintext)
 }
@@ -324,7 +324,7 @@ pub async fn export(
         out.insert(row.key, decrypt_value(&row.ciphertext, &dek)?);
     }
 
-    audit::record(
+    audit::record_disclosure(
         db,
         Record {
             org_id: ctx.org_id(),
@@ -337,7 +337,7 @@ pub async fn export(
             source_ip,
         },
     )
-    .await;
+    .await?;
 
     Ok(out)
 }
@@ -473,7 +473,7 @@ pub async fn version_value(
 
     let plaintext = decrypt_value(&ciphertext, &dek)?;
 
-    audit::record(
+    audit::record_disclosure(
         db,
         Record {
             org_id: ctx.org_id(),
@@ -486,7 +486,7 @@ pub async fn version_value(
             source_ip,
         },
     )
-    .await;
+    .await?;
 
     Ok(plaintext)
 }
@@ -1349,5 +1349,35 @@ mod tests {
         versions.sort();
         // No value lost: every write got a distinct version, the others archived.
         assert_eq!(versions, (1..=8).collect::<Vec<_>>());
+    }
+
+    #[sqlx::test]
+    async fn a_read_that_cannot_be_audited_is_refused(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (ctx, project, dev) = fixture(&db, &master).await;
+        let actor = Principal::User(ctx.user_id());
+        set(
+            &db, &ctx, actor, project, dev, "KEY", "value", &master, None,
+        )
+        .await
+        .unwrap();
+
+        // Stand-in for a full disk or a failing audit table.
+        sqlx::query("DROP TABLE audit_events CASCADE")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+
+        assert!(
+            get(&db, &ctx, actor, project, dev, "KEY", &master, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            export(&db, &ctx, actor, project, dev, &master, None)
+                .await
+                .is_err()
+        );
     }
 }
