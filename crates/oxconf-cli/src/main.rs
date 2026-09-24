@@ -41,6 +41,9 @@ enum Command {
         environment: String,
         #[arg(long, env = "OXCONF_SERVER", default_value = "http://localhost:8080")]
         server: String,
+        /// Create the project on the server if it does not exist yet.
+        #[arg(long)]
+        create: bool,
     },
     /// Sign in through the browser and keep the token in the OS keychain.
     Login {
@@ -89,6 +92,17 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Push every .env file here into its environment.
+    ///
+    /// `.env` goes to the default environment and `.env.<name>` to the
+    /// environment of that name (`production` → `prod`, `development` → `dev`,
+    /// `stage` → `staging`). Example and template files are skipped, as is any
+    /// file with no matching environment.
+    Import {
+        /// Report what would change without writing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Run a command with the environment's secrets in its environment.
     ///
     /// Nothing is written to disk.
@@ -108,15 +122,24 @@ async fn main() -> Result<()> {
         project,
         environment,
         server,
+        create,
     } = &cli.command
     {
         let path = std::env::current_dir()?.join(config::FILE_NAME);
         if path.exists() {
             bail!("{} already exists", path.display());
         }
+        let mut project = project.clone();
+        if *create {
+            let client = Client::new(server, config::token(server).await?)?;
+            if client.projects().await?.iter().all(|p| p.slug != project) {
+                project = client.create_project(&project).await?.slug;
+                println!("Created project {project}.");
+            }
+        }
         ProjectConfig {
             server: server.clone(),
-            project: project.clone(),
+            project,
             environment: environment.clone(),
         }
         .write(&path)?;
@@ -242,62 +265,30 @@ async fn main() -> Result<()> {
         }
 
         Command::Push { file, dry_run } => {
-            let text = std::fs::read_to_string(&file)
-                .with_context(|| format!("reading {}", file.display()))?;
-            let local = dotenv::parse(&text)?;
-            let remote = client.export(project, &environment).await?;
+            push_file(&client, project, &environment, &file, dry_run).await?;
+        }
 
-            let changes: Vec<_> = local
-                .iter()
-                .filter(|(key, value)| remote.get(*key) != Some(value))
+        Command::Import { dry_run } => {
+            let known: Vec<String> = client
+                .environments(project)
+                .await?
+                .into_iter()
+                .map(|e| e.slug)
                 .collect();
-
-            if changes.is_empty() {
-                println!(
-                    "{project}/{environment} already matches {}.",
-                    file.display()
-                );
-                return Ok(());
-            }
-
-            for (key, _) in &changes {
-                // Never the value: this output lands in CI logs.
-                let verb = if remote.contains_key(*key) {
-                    "update"
-                } else {
-                    "create"
-                };
-                println!("{verb} {key}");
-            }
-
-            if dry_run {
-                println!("\n--dry-run: nothing was written.");
-                return Ok(());
-            }
-
-            for (key, value) in &changes {
-                client.set(project, &environment, key, value).await?;
-            }
-            println!(
-                "\nWrote {} secret(s) to {project}/{environment}.",
-                changes.len()
-            );
-
-            // Keys held remotely but absent locally are left alone: a .env
-            // trimmed for local development should not delete production keys.
-            let missing: Vec<_> = remote.keys().filter(|k| !local.contains_key(*k)).collect();
-            if !missing.is_empty() {
-                println!(
-                    "\n{} key(s) exist in {environment} but not in {}: {}.",
-                    missing.len(),
-                    file.display(),
-                    missing
-                        .iter()
-                        .map(|k| k.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                );
-                println!("They were left untouched; use `oxconf delete <KEY>` to remove one.");
+            let dir = path.parent().expect("config file has a directory");
+            let mut names: Vec<String> = std::fs::read_dir(dir)?
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .filter(|name| name == ".env" || name.starts_with(".env."))
+                .collect();
+            names.sort();
+            for name in names {
+                match import_target(&name, &config.environment, &known) {
+                    Some(target) => {
+                        println!("== {name} -> {project}/{target}");
+                        push_file(&client, project, &target, &dir.join(&name), dry_run).await?;
+                    }
+                    None => println!("== {name}: skipped, no matching environment"),
+                }
             }
         }
 
@@ -311,6 +302,93 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Publish a .env file into one environment, writing only what differs.
+async fn push_file(
+    client: &Client,
+    project: &str,
+    environment: &str,
+    file: &std::path::Path,
+    dry_run: bool,
+) -> Result<()> {
+    let text =
+        std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+    let local = dotenv::parse(&text)?;
+    let remote = client.export(project, environment).await?;
+
+    let changes: Vec<_> = local
+        .iter()
+        .filter(|(key, value)| remote.get(*key) != Some(value))
+        .collect();
+
+    if changes.is_empty() {
+        println!(
+            "{project}/{environment} already matches {}.",
+            file.display()
+        );
+        return Ok(());
+    }
+
+    for (key, _) in &changes {
+        // Never the value: this output lands in CI logs.
+        let verb = if remote.contains_key(*key) {
+            "update"
+        } else {
+            "create"
+        };
+        println!("{verb} {key}");
+    }
+
+    if dry_run {
+        println!("\n--dry-run: nothing was written.");
+        return Ok(());
+    }
+
+    for (key, value) in &changes {
+        client.set(project, environment, key, value).await?;
+    }
+    println!(
+        "\nWrote {} secret(s) to {project}/{environment}.",
+        changes.len()
+    );
+
+    // Keys held remotely but absent locally are left alone: a .env
+    // trimmed for local development should not delete production keys.
+    let missing: Vec<_> = remote.keys().filter(|k| !local.contains_key(*k)).collect();
+    if !missing.is_empty() {
+        println!(
+            "\n{} key(s) exist in {environment} but not in {}: {}.",
+            missing.len(),
+            file.display(),
+            missing
+                .iter()
+                .map(|k| k.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        println!("They were left untouched; use `oxconf delete <KEY>` to remove one.");
+    }
+    Ok(())
+}
+
+/// The environment a `.env*` file belongs in, if any.
+fn import_target(file_name: &str, default: &str, known: &[String]) -> Option<String> {
+    let suffix = match file_name.strip_prefix(".env") {
+        Some("") => return Some(default.to_string()),
+        Some(rest) => rest.strip_prefix('.')?,
+        None => return None,
+    };
+    if matches!(suffix, "example" | "sample" | "template" | "dist") {
+        return None;
+    }
+    let slug = match suffix {
+        "production" => "prod",
+        "development" => "dev",
+        "stage" => "staging",
+        other => other,
+    };
+    known.iter().any(|k| k == slug).then(|| slug.to_string())
 }
 
 /// Replace this process with the command, so signals reach it directly, its
@@ -388,5 +466,23 @@ fn warn_if_unignored(written: &std::path::Path, config_path: &std::path::Path) {
             written.display(),
             gitignore.display()
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::import_target;
+
+    #[test]
+    fn env_files_map_to_their_environments() {
+        let known = ["dev", "staging", "prod"].map(String::from);
+        let target = |name| import_target(name, "dev", &known);
+        assert_eq!(target(".env").as_deref(), Some("dev"));
+        assert_eq!(target(".env.production").as_deref(), Some("prod"));
+        assert_eq!(target(".env.prod").as_deref(), Some("prod"));
+        assert_eq!(target(".env.stage").as_deref(), Some("staging"));
+        assert_eq!(target(".env.example"), None);
+        assert_eq!(target(".env.local"), None);
+        assert_eq!(target(".envrc"), None);
     }
 }

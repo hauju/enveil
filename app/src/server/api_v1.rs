@@ -24,6 +24,12 @@ use crate::server::security::{IpRateLimiter, ip_rate_limit};
 use crate::server::state::AppState;
 use crate::server::{access, project, secret};
 
+#[derive(Deserialize)]
+struct CreateProjectBody {
+    name: String,
+    description: Option<String>,
+}
+
 #[derive(Serialize)]
 struct ProjectBody {
     slug: String,
@@ -97,7 +103,7 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
         .with_state(state.clone());
 
     Router::new()
-        .route("/api/v1/projects", get(list_projects))
+        .route("/api/v1/projects", get(list_projects).post(create_project))
         .route(
             "/api/v1/projects/{project}/environments",
             get(list_environments),
@@ -203,6 +209,46 @@ fn source_ip(headers: &HeaderMap, trust_proxy: bool) -> Option<String> {
         .and_then(|v| v.split(',').next())
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
+}
+
+/// Create a project. People only: a machine identity is scoped to projects
+/// that already exist, and minting new ones would be reach it was not given.
+async fn create_project(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateProjectBody>,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    if matches!(caller, Caller::Machine(_)) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Machine identities cannot create projects." })),
+        )
+            .into_response();
+    }
+    match project::create(
+        &state.db,
+        caller.org(),
+        &body.name,
+        body.description.as_deref(),
+        &state.secrets.encryption_key,
+    )
+    .await
+    {
+        Ok(p) => (
+            StatusCode::CREATED,
+            Json(ProjectBody {
+                slug: p.slug,
+                name: p.name,
+                description: p.description,
+            }),
+        )
+            .into_response(),
+        Err(error) => fail(error),
+    }
 }
 
 async fn list_projects(State(state): State<AppState>, headers: HeaderMap) -> Response {

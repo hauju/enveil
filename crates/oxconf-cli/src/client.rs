@@ -97,6 +97,22 @@ impl Client {
             .await?)
     }
 
+    /// Create a project; the server picks the slug, which it returns.
+    pub async fn create_project(&self, name: &str) -> Result<Project> {
+        let response = self
+            .http
+            .post(self.url("/api/v1/projects"))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({ "name": name }))
+            .send()
+            .await
+            .context("contacting the server")?;
+        Ok(Self::check(response, &format!("creating project {name}"))
+            .await?
+            .json()
+            .await?)
+    }
+
     pub async fn environments(&self, project: &str) -> Result<Vec<Environment>> {
         let response = self
             .http

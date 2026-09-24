@@ -56,6 +56,19 @@ oxconf pull                          # write .env (0600) when you must
 oxconf push --dry-run                # show what would change, never the values
 ```
 
+To move a project's existing `.env` files in — `.env` to the default
+environment, `.env.<name>` to the environment of that name (`production` →
+`prod`), templates skipped:
+
+```sh
+oxconf init --project my-app --create   # creates the project if it is missing
+oxconf import --dry-run                  # then without --dry-run
+
+# every project under ~/projects at once
+for d in ~/projects/*/; do (cd "$d" && [ -f .env ] && \
+  oxconf init --project "$(basename "$d")" --create && oxconf import); done
+```
+
 `OXCONF_TOKEN` takes precedence over the keychain, so an agent or script given
 a machine identity (`oxm_…`, from the dashboard) acts as that identity rather
 than as the person who logged in.
