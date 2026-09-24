@@ -31,3 +31,5 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "linux-
 base64 = { workspace = true }
 rand = "0.9"
 sha2 = "0.10"
+# `oxconf set KEY` prompts for the value without echoing it.
+rpassword = "7"

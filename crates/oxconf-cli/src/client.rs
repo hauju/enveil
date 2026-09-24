@@ -53,6 +53,10 @@ impl Client {
         Ok(Self {
             http: reqwest::Client::builder()
                 .user_agent(concat!("oxconf-cli/", env!("CARGO_PKG_VERSION")))
+                // Without these, a server that drops packets hangs every
+                // command, including a `run` that someone is waiting on.
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(60))
                 .build()?,
             base: base.trim_end_matches('/').to_string(),
             token,

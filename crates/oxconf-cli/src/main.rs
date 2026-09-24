@@ -65,7 +65,10 @@ enum Command {
     /// Print one secret value.
     Get { key: String },
     /// Create or replace one secret value.
-    Set { key: String, value: String },
+    ///
+    /// Leave out VALUE to type it at a hidden prompt or pipe it in on stdin,
+    /// which keeps it out of shell history and the process list.
+    Set { key: String, value: Option<String> },
     /// Delete a secret from the environment, with its history there.
     Delete { key: String },
     /// Show a secret's version history. Values are not fetched.
@@ -214,6 +217,10 @@ async fn main() -> Result<()> {
         }
 
         Command::Set { key, value } => {
+            let value = match value {
+                Some(value) => value,
+                None => read_value(&key)?,
+            };
             client.set(project, &environment, &key, &value).await?;
             println!("Wrote {key} to {project}/{environment}.");
         }
@@ -253,9 +260,8 @@ async fn main() -> Result<()> {
             }
             let values = client.export(project, &environment).await?;
             let body = dotenv::render(&values);
-            std::fs::write(&out, format!("{body}\n"))
+            write_private(&out, &format!("{body}\n"))
                 .with_context(|| format!("writing {}", out.display()))?;
-            restrict_permissions(&out)?;
             println!(
                 "Wrote {} secret(s) from {project}/{environment} to {}.",
                 values.len(),
@@ -424,18 +430,39 @@ async fn run_with(argv: &[String], values: &BTreeMap<String, String>) -> Result<
         .unwrap_or(if status.success() { 0 } else { 1 }))
 }
 
-/// Make a written `.env` readable only by its owner.
+/// Read a secret value from a hidden prompt, or from stdin when it is piped.
+fn read_value(key: &str) -> Result<String> {
+    use std::io::{IsTerminal, Read};
+    if std::io::stdin().is_terminal() {
+        return rpassword::prompt_password(format!("{key}: ")).context("reading the value");
+    }
+    let mut value = String::new();
+    std::io::stdin().read_to_string(&mut value)?;
+    // `echo value | oxconf set KEY` adds a newline nobody meant to store.
+    Ok(value.strip_suffix('\n').unwrap_or(&value).to_string())
+}
+
+/// Write a file only its owner can read. The mode is set when the file is
+/// created, so the contents are never readable by others, even briefly.
 #[cfg(unix)]
-fn restrict_permissions(path: &std::path::Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let mut permissions = std::fs::metadata(path)?.permissions();
-    permissions.set_mode(0o600);
-    std::fs::set_permissions(path, permissions)?;
+fn write_private(path: &std::path::Path, contents: &str) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    // An existing file keeps its old mode through `open`; tighten it first.
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(contents.as_bytes())?;
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn restrict_permissions(_path: &std::path::Path) -> Result<()> {
+fn write_private(path: &std::path::Path, contents: &str) -> Result<()> {
+    std::fs::write(path, contents)?;
     Ok(())
 }
 
@@ -447,31 +474,27 @@ fn warn_if_unignored(written: &std::path::Path, config_path: &std::path::Path) {
     let Some(root) = config_path.parent() else {
         return;
     };
-    let gitignore = root.join(".gitignore");
-    let ignored = std::fs::read_to_string(&gitignore)
-        .map(|text| {
-            let name = written
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            text.lines()
-                .map(str::trim)
-                .any(|line| line == name || line == format!("/{name}") || line == "*.env")
-        })
-        .unwrap_or(false);
-
-    if !ignored {
+    // Ask git rather than reading .gitignore: it knows about patterns, nested
+    // and global ignores. Exit 0 is ignored, 1 is not; anything else (not a
+    // repository, no git) means there is nothing to commit it to.
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["check-ignore", "-q", "--"])
+        .arg(written)
+        .stderr(std::process::Stdio::null())
+        .status();
+    if matches!(status.map(|s| s.code()), Ok(Some(1))) {
         eprintln!(
-            "warning: {} does not appear in {}. Add it before committing.",
-            written.display(),
-            gitignore.display()
+            "warning: {} is not ignored by git. Add it to .gitignore before committing.",
+            written.display()
         );
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::import_target;
+    use super::{import_target, write_private};
 
     #[test]
     fn env_files_map_to_their_environments() {
@@ -484,5 +507,21 @@ mod tests {
         assert_eq!(target(".env.example"), None);
         assert_eq!(target(".env.local"), None);
         assert_eq!(target(".envrc"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pulled_file_is_private_even_if_it_existed() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("oxconf-test-{}.env", std::process::id()));
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        write_private(&path, "A=1\n").unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "A=1\n");
+        std::fs::remove_file(&path).unwrap();
     }
 }
