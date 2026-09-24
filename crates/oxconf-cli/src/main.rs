@@ -9,6 +9,7 @@
 mod client;
 mod config;
 mod dotenv;
+mod login;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -40,6 +41,17 @@ enum Command {
         environment: String,
         #[arg(long, env = "OXCONF_SERVER", default_value = "http://localhost:8080")]
         server: String,
+    },
+    /// Sign in through the browser and keep the token in the OS keychain.
+    Login {
+        /// Server to sign in to; defaults to the one in .oxconf.toml.
+        #[arg(long, env = "OXCONF_SERVER")]
+        server: Option<String>,
+    },
+    /// Remove the token `login` stored for a server.
+    Logout {
+        #[arg(long, env = "OXCONF_SERVER")]
+        server: Option<String>,
     },
     /// List the projects this credential can reach.
     Projects,
@@ -109,11 +121,28 @@ async fn main() -> Result<()> {
         }
         .write(&path)?;
         println!("Wrote {}", path.display());
-        println!("Set OXCONF_TOKEN, then run `oxconf list`.");
+        println!("Run `oxconf login`, then `oxconf list`.");
         println!(
             "In GitHub Actions, grant `permissions: id-token: write` instead and register a \
              trust policy — no stored token needed."
         );
+        return Ok(());
+    }
+
+    if let Command::Login { server } | Command::Logout { server } = &cli.command {
+        let server = match server {
+            Some(server) => server.clone(),
+            None => ProjectConfig::find(&std::env::current_dir()?)
+                .map(|(config, _)| config.server)
+                .context("pass --server, or run this inside a project with .oxconf.toml")?,
+        };
+        if matches!(cli.command, Command::Login { .. }) {
+            login::login(&server).await?;
+        } else if login::logout(&server)? {
+            println!("Signed out of {server}.");
+        } else {
+            println!("No stored token for {server}.");
+        }
         return Ok(());
     }
 
@@ -126,7 +155,9 @@ async fn main() -> Result<()> {
     let project = config.project.as_str();
 
     match cli.command {
-        Command::Init { .. } => unreachable!("handled above"),
+        Command::Init { .. } | Command::Login { .. } | Command::Logout { .. } => {
+            unreachable!("handled above")
+        }
 
         Command::Projects => {
             for project in client.projects().await? {

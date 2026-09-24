@@ -1,8 +1,8 @@
-//! Project configuration: `.oxconf.toml`, plus the token from the environment.
+//! Project configuration: `.oxconf.toml`, plus the token.
 //!
 //! The file is committed; it names a project and a default environment, which
-//! are not secrets. The token is read from `OXCONF_TOKEN` and never written to
-//! the file — a credential in a repository is the problem this tool exists to
+//! are not secrets. The token comes from `OXCONF_TOKEN` or the keychain and is
+//! never written to the file — a credential in a repository is the problem this tool exists to
 //! solve.
 
 use std::path::{Path, PathBuf};
@@ -50,7 +50,9 @@ impl ProjectConfig {
 
 /// Resolve the API token.
 ///
-/// `OXCONF_TOKEN` wins when it is set. Otherwise, inside a CI run that can mint
+/// `OXCONF_TOKEN` wins when it is set, so an agent or script given a machine
+/// identity uses that rather than the person's login. Next is the token
+/// `oxconf login` stored in the keychain. Otherwise, inside a CI run that can mint
 /// an OIDC token, one is fetched and exchanged for a short-lived identity —
 /// which is the point: a workflow then needs no stored credential at all, and
 /// the thing this tool manages stops having to be managed by hand in someone
@@ -62,13 +64,17 @@ pub async fn token(server: &str) -> Result<String> {
         return Ok(token.trim().to_string());
     }
 
+    if let Some(token) = crate::login::stored_token(server)? {
+        return Ok(token);
+    }
+
     if let Some(federated) = github_actions_token(server).await? {
         return Ok(federated);
     }
 
     bail!(
-        "No credential. Either set OXCONF_TOKEN to a machine identity, or run inside a \
-         workflow with `permissions: id-token: write` and register a trust policy for it."
+        "No credential. Run `oxconf login`, set OXCONF_TOKEN to a machine identity, or run \
+         inside a workflow with `permissions: id-token: write` and register a trust policy for it."
     )
 }
 

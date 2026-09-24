@@ -44,8 +44,8 @@ not gitignored.
 ## Using it
 
 ```sh
-oxconf init --project acme-api --environment dev
-export OXCONF_TOKEN=oxm_...          # from the dashboard, or `seed-demo` locally
+oxconf init --project acme-api --environment dev --server https://oxconf.example
+oxconf login                         # browser sign-in; token goes to the OS keychain
 
 oxconf list                          # key names; no values fetched
 oxconf get DATABASE_URL              # one value, recorded in the trail
@@ -55,6 +55,10 @@ oxconf rollback DATABASE_URL 3       # undo a bad rotation without seeing it
 oxconf pull                          # write .env (0600) when you must
 oxconf push --dry-run                # show what would change, never the values
 ```
+
+`OXCONF_TOKEN` takes precedence over the keychain, so an agent or script given
+a machine identity (`oxm_…`, from the dashboard) acts as that identity rather
+than as the person who logged in.
 
 Agents reach the same store over MCP. Point an MCP client at `/mcp` with a
 machine identity token; the tools are `list_projects`, `list_environments`,

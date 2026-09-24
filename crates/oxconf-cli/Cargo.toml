@@ -25,3 +25,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 toml = "0.9"
 anyhow = "1"
+# `oxconf login` keeps its token in the OS keychain rather than a file.
+keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
+# PKCE for the browser login.
+base64 = { workspace = true }
+rand = "0.9"
+sha2 = "0.10"
