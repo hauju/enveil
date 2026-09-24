@@ -270,15 +270,29 @@ pub async fn consume_read_budget(
     .ok_or(AppError::Unauthorized)?;
 
     let limits = ReadLimits::resolve(row.max_reads_per_minute, row.max_reads_per_hour);
-    let key = identity_id.to_string();
+    consume(db, &identity_id.to_string(), limits, secrets).await
+}
+
+/// Charge `secrets` against the budget counted under `key`, refusing once
+/// either window is over `limits`. Shared by machine identities and by the
+/// person's tokens metered through [`OrgContext::metered`].
+pub async fn consume(
+    db: &Database,
+    key: &str,
+    limits: ReadLimits,
+    secrets: i32,
+) -> Result<(), AppError> {
+    if secrets <= 0 {
+        return Ok(());
+    }
 
     let minute = SharedRateLimiter::counter(db.pool.clone(), "identity-reads-minute", 60.0);
     let hour = SharedRateLimiter::counter(db.pool.clone(), "identity-reads-hour", 3600.0);
 
     // Both windows are charged even when the first is already blown, so the
     // hour counter stays a true account of what was attempted.
-    let (_, minute_count) = minute.consume(&key, secrets).await?;
-    let (_, hour_count) = hour.consume(&key, secrets).await?;
+    let (_, minute_count) = minute.consume(key, secrets).await?;
+    let (_, hour_count) = hour.consume(key, secrets).await?;
 
     match limits.exceeded(minute_count, hour_count) {
         None => Ok(()),
@@ -290,14 +304,14 @@ pub async fn consume_read_budget(
             // At `warn`, not `info`: this is the signal that an agent is
             // looping, and it should be reachable from an alert rule.
             tracing::warn!(
-                identity = %identity_id,
+                meter = %key,
                 window = window.label(),
                 count,
                 cap,
-                "machine identity is over its read budget; refusing"
+                "credential is over its read budget; refusing"
             );
             Err(AppError::LimitExceeded(format!(
-                "This identity has read {count} secrets in the last {}, over its limit of {cap}. It is being throttled; an organization admin can raise the limit or revoke it.",
+                "This credential has read {count} secrets in the last {}, over its limit of {cap}. It is being throttled; an organization admin can raise the limit or revoke it.",
                 window.label()
             )))
         }
@@ -910,6 +924,29 @@ mod budget_tests {
                 .await
                 .unwrap();
         }
+    }
+
+    #[sqlx::test]
+    async fn a_persons_token_is_metered(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let (ctx, project, dev, _identity, master) = budgeted(&db, 1, Some(1)).await;
+        let actor = Principal::User(ctx.user_id());
+        let token_ctx = ctx.clone().metered("key:test".to_string());
+
+        // Spend the whole default minute budget, then one more read is refused.
+        let limits = ReadLimits::resolve(None, None);
+        consume(&db, "key:test", limits, limits.per_minute)
+            .await
+            .unwrap();
+        let err = secret::get(&db, &token_ctx, actor, project, dev, "KEY_0", &master, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::LimitExceeded(_)), "{err:?}");
+
+        // The same person in the browser is not held to the token's budget.
+        secret::get(&db, &ctx, actor, project, dev, "KEY_0", &master, None)
+            .await
+            .unwrap();
     }
 
     #[sqlx::test]

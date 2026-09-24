@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 
 use oxconf_core::audit::AuditAction;
-use oxconf_core::identity::Principal;
+use oxconf_core::identity::{Principal, ReadLimits};
 use oxconf_core::secret::{SecretVersion, validate_key};
 use uuid::Uuid;
 
@@ -32,20 +32,32 @@ use crate::server::{machine_identity, project};
 
 type Ts = chrono::DateTime<chrono::Utc>;
 
-/// Charge a machine identity's read budget before anything is disclosed, and
-/// record the refusal if it is over.
+/// Charge the caller's read budget before anything is disclosed, and record the
+/// refusal if it is over.
 ///
-/// A person's credential is not metered here: a human clicking Reveal is
-/// bounded by being a human, and the organization role already governs what
-/// they may reach.
+/// Machine identities are metered against their own limits; a person acting
+/// through a token (see [`OrgContext::metered`]) against the defaults. A person
+/// in the browser is not metered: a human clicking Reveal is bounded by being a
+/// human, and the organization role already governs what they may reach.
 /// `refusal` is the audit row to write if the budget is blown; it carries the
 /// actor, so there is no separate principal argument to get out of step with it.
-async fn meter(db: &Database, secrets: i32, refusal: Record<'_>) -> Result<(), AppError> {
-    let Principal::Machine(identity_id) = refusal.actor else {
-        return Ok(());
+async fn meter(
+    db: &Database,
+    ctx: &OrgContext,
+    secrets: i32,
+    refusal: Record<'_>,
+) -> Result<(), AppError> {
+    let charged = match (refusal.actor, ctx.read_meter()) {
+        (Principal::Machine(identity_id), _) => {
+            machine_identity::consume_read_budget(db, identity_id, secrets).await
+        }
+        (Principal::User(_), Some(key)) => {
+            machine_identity::consume(db, key, ReadLimits::resolve(None, None), secrets).await
+        }
+        (Principal::User(_), None) => return Ok(()),
     };
 
-    match machine_identity::consume_read_budget(db, identity_id, secrets).await {
+    match charged {
         Ok(()) => Ok(()),
         Err(error) => {
             // Recorded, not just refused: an operator learns a runaway agent
@@ -223,6 +235,7 @@ pub async fn get(
 
     meter(
         db,
+        ctx,
         1,
         Record {
             org_id: ctx.org_id(),
@@ -288,6 +301,7 @@ pub async fn export(
 
     meter(
         db,
+        ctx,
         // An export discloses as many secrets as it carries; charging it one
         // unit would make the cheapest way to drain a project the one the
         // budget barely notices.
@@ -442,6 +456,7 @@ pub async fn version_value(
 
     meter(
         db,
+        ctx,
         1,
         Record {
             org_id: ctx.org_id(),

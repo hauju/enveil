@@ -27,6 +27,10 @@ pub struct OrgContext {
     org_id: Uuid,
     user_id: Uuid,
     role: Role,
+    /// Set when the request came in on a bearer token rather than a browser
+    /// session: the key its secret reads are metered against. See
+    /// [`metered`](Self::metered).
+    read_meter: Option<String>,
     /// Blocks construction outside this module. Without it, any code in the
     /// crate could write `OrgContext { .. }` and invent access.
     _sealed: Sealed,
@@ -68,6 +72,7 @@ impl OrgContext {
             org_id,
             user_id,
             role,
+            read_meter: None,
             _sealed: Sealed,
         })
     }
@@ -93,6 +98,21 @@ impl OrgContext {
             .ok_or(AppError::NotFound)?,
         };
         Self::resolve(db, user_id, org_id).await
+    }
+
+    /// Meter this context's secret reads against `key`.
+    ///
+    /// A token is how an agent acts as a person — the CLI login, an MCP
+    /// connector — and it reaches everything its owner can. Metering it bounds
+    /// how fast that reach can be drained, the way a machine identity's budget
+    /// does; a person clicking Reveal in the browser is not metered.
+    pub fn metered(mut self, key: String) -> Self {
+        self.read_meter = Some(key);
+        self
+    }
+
+    pub fn read_meter(&self) -> Option<&str> {
+        self.read_meter.as_deref()
     }
 
     pub fn org_id(&self) -> Uuid {

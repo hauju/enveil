@@ -201,6 +201,35 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn an_oauth_token_reaches_the_api_only_with_the_api_scope(pool: PgPool) {
+        let db = Database::from_pool(pool.clone());
+        let user = crate::server::test_support::seed_user(&db, "scoped").await;
+        let org = crate::server::org::create(&db, user, "Acme").await.unwrap();
+        let ctx = crate::server::org_context::OrgContext::resolve(&db, user, org.id)
+            .await
+            .unwrap();
+        let base = serve(pool).await;
+
+        for (scope, expected) in [("mcp", 403), ("api", 200)] {
+            let binding = crate::server::api_key::ClientBinding {
+                client_id: "test-client",
+                scope,
+                ttl_seconds: 60.0,
+            };
+            let (token, _) = crate::server::api_key::create_for_client(&db, &ctx, "test", binding)
+                .await
+                .unwrap();
+            let res = client()
+                .get(format!("{base}/api/v1/projects"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), expected, "scope {scope}");
+        }
+    }
+
+    #[sqlx::test]
     async fn health_reports_ok_when_the_database_is_reachable(pool: PgPool) {
         let base = serve(pool).await;
         let res = client().get(format!("{base}/health")).send().await.unwrap();

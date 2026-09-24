@@ -157,7 +157,7 @@ async fn exchange_token(State(state): State<AppState>, Json(body): Json<Exchange
 
 /// Resolve the caller, or the 401 an API client can act on.
 async fn caller(state: &AppState, headers: &HeaderMap) -> Result<Caller, Response> {
-    authenticate_caller(state, headers).await.map_err(|_| {
+    let caller = authenticate_caller(state, headers).await.map_err(|_| {
         (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
@@ -165,7 +165,19 @@ async fn caller(state: &AppState, headers: &HeaderMap) -> Result<Caller, Respons
             })),
         )
             .into_response()
-    })
+    })?;
+    // A token an OAuth client obtained works only for what it was granted: an
+    // MCP connector's token is not also a key to this API.
+    if let Caller::User(auth) = &caller
+        && !auth.allows("api")
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "This token was not granted the 'api' scope." })),
+        )
+            .into_response());
+    }
+    Ok(caller)
 }
 
 /// Map a store error to a status, keeping NotFound and Unauthorized distinct

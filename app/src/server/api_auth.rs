@@ -142,7 +142,8 @@ async fn resolve_api_key(state: &AppState, token: &str) -> Result<ApiAuth, AppEr
     // their key stops working, rather than outliving their access.
     let org = OrgContext::resolve(&state.db, entity.user_id, entity.org_id)
         .await
-        .map_err(|_| AppError::Unauthorized)?;
+        .map_err(|_| AppError::Unauthorized)?
+        .metered(format!("key:{}", entity.id));
 
     Ok(ApiAuth {
         user,
@@ -168,7 +169,9 @@ async fn resolve_jwt(
         .await?
         .ok_or(AppError::Unauthorized)?;
 
-    let org = resolve_requested_org(state, user.id, headers).await?;
+    let org = resolve_requested_org(state, user.id, headers)
+        .await?
+        .metered(format!("user:{}", user.id));
 
     Ok(ApiAuth {
         user,
