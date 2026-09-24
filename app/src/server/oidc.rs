@@ -41,6 +41,10 @@ const JWKS_TTL: Duration = Duration::from_secs(15 * 60);
 #[derive(Debug, Deserialize)]
 pub struct OidcClaims {
     pub sub: String,
+    /// Token id, recorded so each token is exchanged at most once. Required:
+    /// a token without one could not be protected from replay.
+    pub jti: String,
+    pub exp: i64,
 }
 
 #[derive(Deserialize)]
@@ -91,6 +95,7 @@ impl JwksCache {
 
         let key = DecodingKey::from_jwk(&jwk).map_err(|_| AppError::Unauthorized)?;
         let mut validation = Validation::new(Algorithm::RS256);
+        validation.validate_nbf = true;
         validation.set_issuer(&[issuer]);
         validation.set_audience(&[audience]);
         // `exp` is validated by default; requiring it explicitly means a token
@@ -176,13 +181,31 @@ pub async fn exchange(
         return Err(AppError::Unauthorized);
     }
 
+    let mut matched = Vec::new();
     for policy in candidates {
         let Ok(claims) = jwks.verify(token, &policy.issuer, &policy.audience).await else {
             continue;
         };
-        if !policy.subject.matches(&claims.sub) {
-            continue;
+        if policy.subject.matches(&claims.sub) {
+            matched.push((policy, claims));
         }
+    }
+
+    // Policies are per organization, so another org can register one that
+    // matches the same workflow. Picking either would let one org receive the
+    // other's CI, so a token that more than one org trusts is refused.
+    if let Some((first, _)) = matched.first()
+        && matched.iter().any(|(p, _)| p.org_id != first.org_id)
+    {
+        tracing::warn!(
+            issuer = %first.issuer,
+            "OIDC token matches trust policies in more than one organization; refusing"
+        );
+        return Err(AppError::Unauthorized);
+    }
+
+    if let Some((policy, claims)) = matched.into_iter().next() {
+        consume_token_id(db, &policy.issuer, &claims).await?;
         return mint(db, &policy, &claims).await;
     }
 
@@ -190,6 +213,36 @@ pub async fn exchange(
     // unmatched subject, no policy at all. Telling them apart would let a
     // caller enumerate which subjects an organization trusts.
     Err(AppError::Unauthorized)
+}
+
+/// Record the token's `jti`, refusing one that has been exchanged before.
+async fn consume_token_id(
+    db: &Database,
+    issuer: &str,
+    claims: &OidcClaims,
+) -> Result<(), AppError> {
+    let expires_at =
+        chrono::DateTime::from_timestamp(claims.exp, 0).ok_or(AppError::Unauthorized)?;
+    sqlx::query("DELETE FROM oidc_used_tokens WHERE expires_at < NOW()")
+        .execute(&db.pool)
+        .await?;
+    // Unchecked query: the macro maps TIMESTAMPTZ parameters to `time` here
+    // (see the `Ts` note in `server::user`), and this binds a chrono value.
+    let inserted = sqlx::query(
+        "INSERT INTO oidc_used_tokens (issuer, jti, expires_at) VALUES ($1, $2, $3)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(issuer)
+    .bind(&claims.jti)
+    .bind(expires_at)
+    .execute(&db.pool)
+    .await?
+    .rows_affected();
+    if inserted == 0 {
+        tracing::warn!(%issuer, "OIDC token replayed; refusing");
+        return Err(AppError::Unauthorized);
+    }
+    Ok(())
 }
 
 /// Read `iss` without verifying anything.
@@ -215,7 +268,8 @@ async fn policies_for_issuer(db: &Database, issuer: &str) -> Result<Vec<TrustPol
         r#"SELECT id, org_id, name, issuer, subject, audience, ttl_seconds,
                   created_at as "created_at: Ts", created_by,
                   last_used_at as "last_used_at: Ts"
-           FROM oidc_trust_policies WHERE issuer = $1"#,
+           FROM oidc_trust_policies WHERE issuer = $1
+           ORDER BY created_at, id"#,
         issuer
     )
     .fetch_all(&db.pool)
@@ -609,6 +663,7 @@ mod tests {
                 "aud": audience,
                 "exp": (chrono::Utc::now() + chrono::Duration::seconds(expires_in)).timestamp(),
                 "iat": chrono::Utc::now().timestamp(),
+                "jti": Uuid::new_v4().to_string(),
             });
             let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
             header.kid = Some(self.kid.clone());
@@ -984,5 +1039,53 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[sqlx::test]
+    async fn a_token_is_exchanged_only_once(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let provider = provider("k1").await;
+        let subject = "repo:acme/api:ref:refs/heads/main";
+        policy_for(&db, &provider.issuer, subject, "https://oxconf.example").await;
+
+        let token = provider.token(subject, "https://oxconf.example", 600);
+        let jwks = JwksCache::new();
+        exchange(&db, &jwks, &token).await.unwrap();
+        assert!(matches!(
+            exchange(&db, &jwks, &token).await,
+            Err(AppError::Unauthorized)
+        ));
+    }
+
+    #[sqlx::test]
+    async fn a_token_two_organizations_trust_is_refused(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let provider = provider("k1").await;
+        let subject = "repo:acme/api:ref:refs/heads/main";
+        policy_for(&db, &provider.issuer, subject, "https://oxconf.example").await;
+
+        // Another organization registers a policy for the same workflow.
+        let other = seed_user(&db, "other").await;
+        let other_org = org::create_personal(&db, other, "other@example.test")
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO oidc_trust_policies
+               (org_id, name, issuer, subject, audience, ttl_seconds, created_by)
+             VALUES ($1,'ci',$2,$3,'https://oxconf.example',900,$4)",
+        )
+        .bind(other_org.id)
+        .bind(&provider.issuer)
+        .bind(subject)
+        .bind(other)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+        let token = provider.token(subject, "https://oxconf.example", 600);
+        assert!(matches!(
+            exchange(&db, &JwksCache::new(), &token).await,
+            Err(AppError::Unauthorized)
+        ));
     }
 }
