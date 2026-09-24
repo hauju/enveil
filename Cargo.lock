@@ -3754,7 +3754,7 @@ dependencies = [
  "jsonwebtoken",
  "oxconf-core",
  "oxidt-auth",
- "oxidt-crypto",
+ "oxidt-crypto 0.1.1",
  "oxidt-smtp",
  "rand 0.8.8",
  "reqwest 0.12.28",
@@ -3822,7 +3822,7 @@ dependencies = [
  "governor",
  "js-sys",
  "jsonwebtoken",
- "oxidt-crypto",
+ "oxidt-crypto 0.1.0",
  "reqwest 0.13.4",
  "ring",
  "serde",
@@ -3842,7 +3842,21 @@ dependencies = [
 
 [[package]]
 name = "oxidt-crypto"
+version = "0.1.0"
+source = "git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-auth-v0.12.0#9940e7fbb0c12ea0df276d4f6c186c60a1a6cc29"
+dependencies = [
+ "aes-gcm",
+ "argon2",
+ "base64 0.22.1",
+ "rand 0.9.5",
+ "sha2",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "oxidt-crypto"
 version = "0.1.1"
+source = "git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-crypto-v0.1.1#e27a648b31cd1e9060ddaa910d7c7a43eb2ba1b6"
 dependencies = [
  "aes-gcm",
  "argon2",
