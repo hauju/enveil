@@ -104,9 +104,8 @@ curl -H "Authorization: Bearer $OXCONF_TOKEN" \
 | `app/` | Dioxus 0.7 fullstack app: dashboard, MCP server, token API, auth, billing |
 | `crates/oxconf-core/` | Domain types and rules — scopes, capabilities, audit actions. No database, no HTTP |
 | `crates/oxconf-cli/` | The `oxconf` binary |
-| `crates/oxidt-*/` | Billing adapters bundled from the Oxidt starter |
 
-Auth, crypto and SMTP come from [dx-kit](https://github.com/hauju/dx-kit) by
+Auth, crypto, SMTP and billing come from [oxidt-kit](https://github.com/oxidt/oxidt-kit) by
 pinned tag, so a fix lands once rather than once per app.
 
 ## Running it locally

@@ -72,11 +72,12 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
         open_registration: app_state.config.open_registration,
         allowed_registration_emails: app_state.config.allowed_registration_emails.clone(),
         allowed_registration_domains: app_state.config.allowed_registration_domains.clone(),
+        password_login: false,
     };
 
     let auth_state = auth::AuthState {
         user_store: Arc::new(AppAuthUserStore::new(app_state.clone())),
-        email_sender: Arc::new(AppEmailSender::new(app_state.clone())),
+        email_sender: Some(Arc::new(AppEmailSender::new(app_state.clone()))),
         jwks_cache: app_state.jwks.clone(),
         // Count auth attempts in PostgreSQL so the quota is enforced once
         // across every replica, not once per process.
