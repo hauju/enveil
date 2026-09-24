@@ -101,7 +101,7 @@ pub async fn set(
 
     // Resolves through the org filter, so an id from another tenant stops here.
     let dek = project::data_key(db, ctx, project_id, master).await?;
-    let ciphertext = encrypt_value(plaintext, &dek)?;
+    let ciphertext = encrypt_value(plaintext, &dek, environment_id, &key)?;
 
     let mut tx = db.pool.begin().await?;
 
@@ -250,7 +250,7 @@ pub async fn get(
     )
     .await?;
 
-    let plaintext = decrypt_value(&current.ciphertext, &dek)?;
+    let plaintext = decrypt_value(&current.ciphertext, &dek, environment_id, key)?;
 
     audit::record_disclosure(
         db,
@@ -321,7 +321,8 @@ pub async fn export(
 
     let mut out = BTreeMap::new();
     for row in rows {
-        out.insert(row.key, decrypt_value(&row.ciphertext, &dek)?);
+        let value = decrypt_value(&row.ciphertext, &dek, environment_id, &row.key)?;
+        out.insert(row.key, value);
     }
 
     audit::record_disclosure(
@@ -471,7 +472,7 @@ pub async fn version_value(
     )
     .await?;
 
-    let plaintext = decrypt_value(&ciphertext, &dek)?;
+    let plaintext = decrypt_value(&ciphertext, &dek, environment_id, key)?;
 
     audit::record_disclosure(
         db,
@@ -899,7 +900,7 @@ mod tests {
                 .fetch_one(&db.pool)
                 .await
                 .unwrap();
-        assert_eq!(decrypt_value(&archived, &dek).unwrap(), "first");
+        assert_eq!(decrypt_value(&archived, &dek, dev, "K").unwrap(), "first");
     }
 
     #[sqlx::test]

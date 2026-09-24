@@ -19,6 +19,7 @@ pub mod passkey_store;
 pub mod project;
 pub mod pwa;
 pub mod rate_limit;
+pub mod rotate;
 pub mod router;
 pub mod secret;
 pub mod security;

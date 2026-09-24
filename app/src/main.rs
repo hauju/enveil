@@ -141,6 +141,36 @@ async fn main() {
         }
     }
 
+    // `oxconf-server rotate-master-key`: re-wrap every project key under
+    // NEW_ENCRYPTION_KEY, then exit. See server::rotate.
+    if std::env::args().nth(1).as_deref() == Some("rotate-master-key") {
+        let new = std::env::var("NEW_ENCRYPTION_KEY")
+            .map_err(|_| "NEW_ENCRYPTION_KEY is not set".to_string())
+            .and_then(|k| crypto::encryption::parse_key(k.trim()).map_err(|e| e.to_string()));
+        let result = match new {
+            Ok(new) => server::rotate::rotate_master_key(
+                &app_state.db,
+                &app_state.secrets.encryption_key,
+                &new,
+            )
+            .await
+            .map(|n| (n, server::envelope::master_key_id(&new)))
+            .map_err(|e| e.to_string()),
+            Err(e) => Err(e),
+        };
+        match result {
+            Ok((n, id)) => {
+                println!("Re-wrapped {n} project key(s) under master key {id}.");
+                println!("Set ENCRYPTION_KEY to the new key, then start the app.");
+                return;
+            }
+            Err(error) => {
+                eprintln!("rotate-master-key failed: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     let (jobs_stop, jobs_worker) = server::jobs::spawn(app_state.clone());
 
     // Every route and middleware layer lives in server::router so the HTTP

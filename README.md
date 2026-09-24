@@ -140,7 +140,18 @@ just serve                           # http://localhost:8080
 refuses to start without one rather than silently storing plaintext. **Back it
 up somewhere that is not this database**: losing it makes every stored secret
 unrecoverable. Rotating it re-wraps one column per project; the values
-themselves are never re-encrypted.
+themselves are never re-encrypted:
+
+```sh
+# stop the app first; it holds the old key
+NEW_ENCRYPTION_KEY=$(openssl rand -base64 32) oxconf-server rotate-master-key
+# then set ENCRYPTION_KEY to the new key and start the app
+```
+
+Stored values are bound to their project, environment and key name, and each
+project key to its project and master key (AES-GCM associated data). Copying
+ciphertext between rows — `prod` into `dev`, one project's key into another —
+makes it fail to decrypt rather than disclose it somewhere else.
 
 For a project, secrets and an agent token to try the CLI against:
 

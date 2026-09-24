@@ -13,25 +13,62 @@
 //! Unwrapped key material is held in a [`SecretBox`] so it is zeroed when
 //! dropped rather than left in freed heap memory for the rest of the process's
 //! life.
+//!
+//! Both layers are bound to where they live with AES-GCM associated data, so
+//! someone who can write to the database still cannot move ciphertext around:
+//!
+//! - a wrapped key to its project and the master key that wrapped it — it
+//!   cannot be copied into another project's row;
+//! - a value to its project, environment and key name — `prod`'s value cannot
+//!   be copied into `dev`, where a wider-scoped agent could read it.
+//!
+//! Stored forms carry a version, and a wrapped key names its master key
+//! (`v2:<key id>:<ciphertext>`), so a mismatched `ENCRYPTION_KEY` is reported
+//! as exactly that.
 
 use crypto::encryption::{
-    KEY_LENGTH, decrypt_secret, encode_key, encrypt_secret, generate_key, parse_key,
+    KEY_LENGTH, decrypt_secret_with_aad, encode_key, encrypt_secret_with_aad, generate_key,
+    parse_key,
 };
 use secrecy::{ExposeSecret, SecretBox};
+use uuid::Uuid;
 
 use crate::models::AppError;
 
-/// An unwrapped project data key. Zeroed on drop.
-pub struct ProjectKey(SecretBox<[u8; KEY_LENGTH]>);
+const FORMAT: &str = "v2";
+
+/// An unwrapped project data key, and the project it belongs to. Zeroed on drop.
+pub struct ProjectKey {
+    key: SecretBox<[u8; KEY_LENGTH]>,
+    project_id: Uuid,
+}
 
 impl ProjectKey {
-    fn new(bytes: [u8; KEY_LENGTH]) -> Self {
-        Self(SecretBox::new(Box::new(bytes)))
+    fn new(bytes: [u8; KEY_LENGTH], project_id: Uuid) -> Self {
+        Self {
+            key: SecretBox::new(Box::new(bytes)),
+            project_id,
+        }
     }
 
     fn bytes(&self) -> &[u8; KEY_LENGTH] {
-        self.0.expose_secret()
+        self.key.expose_secret()
     }
+}
+
+/// A short, stable id for a master key: which `ENCRYPTION_KEY` wrapped a row.
+/// A hash, so it identifies the key without revealing anything usable.
+pub fn master_key_id(master: &[u8; KEY_LENGTH]) -> String {
+    let digest = crypto::sha256::hash_api_key(&format!("oxconf-master-key:{}", encode_key(master)));
+    digest[..16].to_string()
+}
+
+fn key_aad(project_id: Uuid, key_id: &str) -> String {
+    format!("oxconf:data-key:{project_id}:{key_id}")
+}
+
+fn value_aad(project_id: Uuid, environment_id: Uuid, key: &str) -> String {
+    format!("oxconf:value:{project_id}:{environment_id}:{key}")
 }
 
 /// Mint a data key for a new project and return it wrapped under `master`.
@@ -39,60 +76,104 @@ impl ProjectKey {
 /// The unwrapped key is deliberately not returned: a caller that needs it for
 /// an immediate write should [`unwrap_data_key`] the result, so there is one
 /// path that produces usable key material rather than two.
-pub fn wrap_new_data_key(master: &[u8; KEY_LENGTH]) -> Result<String, AppError> {
-    let dek = ProjectKey::new(generate_key());
-    wrap_data_key(&dek, master)
+pub fn wrap_new_data_key(master: &[u8; KEY_LENGTH], project_id: Uuid) -> Result<String, AppError> {
+    wrap_data_key(&ProjectKey::new(generate_key(), project_id), master)
 }
 
 fn wrap_data_key(dek: &ProjectKey, master: &[u8; KEY_LENGTH]) -> Result<String, AppError> {
-    encrypt_secret(&encode_key(dek.bytes()), master)
-        .map_err(|e| AppError::Internal(format!("Could not wrap project key: {e}")))
+    let key_id = master_key_id(master);
+    let sealed = encrypt_secret_with_aad(
+        &encode_key(dek.bytes()),
+        master,
+        key_aad(dek.project_id, &key_id).as_bytes(),
+    )
+    .map_err(|e| AppError::Internal(format!("Could not wrap project key: {e}")))?;
+    Ok(format!("{FORMAT}:{key_id}:{sealed}"))
 }
 
 /// Recover a project's data key from its stored wrapped form.
-pub fn unwrap_data_key(wrapped: &str, master: &[u8; KEY_LENGTH]) -> Result<ProjectKey, AppError> {
-    // A failure here means the master key does not match the one this row was
-    // written under — a misconfigured deployment, not a bad request. Saying so
-    // plainly beats surfacing it as "secret not found" three layers up.
-    let encoded = decrypt_secret(wrapped, master).map_err(|e| {
+pub fn unwrap_data_key(
+    wrapped: &str,
+    master: &[u8; KEY_LENGTH],
+    project_id: Uuid,
+) -> Result<ProjectKey, AppError> {
+    let Some((key_id, sealed)) = wrapped
+        .strip_prefix(FORMAT)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .and_then(|rest| rest.split_once(':'))
+    else {
+        return Err(AppError::Internal(
+            "Project key is in an unsupported format".to_string(),
+        ));
+    };
+    // A mismatch here means the deployment is configured with a different
+    // master key than this row was written under — say so, rather than
+    // surfacing it as "secret not found" three layers up.
+    let current = master_key_id(master);
+    if key_id != current {
+        return Err(AppError::Internal(format!(
+            "Project key was wrapped under master key {key_id}, but ENCRYPTION_KEY is {current}"
+        )));
+    }
+    let encoded = decrypt_secret_with_aad(sealed, master, key_aad(project_id, key_id).as_bytes())
+        .map_err(|e| {
         AppError::Internal(format!(
-            "Could not unwrap project key; is ENCRYPTION_KEY the one this data was written with? ({e})"
+            "Could not unwrap project key; it does not belong to this project ({e})"
         ))
     })?;
     let bytes = parse_key(&encoded)
         .map_err(|e| AppError::Internal(format!("Unwrapped project key is malformed: {e}")))?;
-    Ok(ProjectKey::new(bytes))
+    Ok(ProjectKey::new(bytes, project_id))
 }
 
-/// Encrypt one secret value under a project's data key.
-pub fn encrypt_value(plaintext: &str, dek: &ProjectKey) -> Result<String, AppError> {
-    encrypt_secret(plaintext, dek.bytes())
-        .map_err(|e| AppError::Internal(format!("Could not encrypt secret: {e}")))
+/// Encrypt one secret value under its project's data key, bound to the
+/// environment and key name it is stored under.
+pub fn encrypt_value(
+    plaintext: &str,
+    dek: &ProjectKey,
+    environment_id: Uuid,
+    key: &str,
+) -> Result<String, AppError> {
+    let sealed = encrypt_secret_with_aad(
+        plaintext,
+        dek.bytes(),
+        value_aad(dek.project_id, environment_id, key).as_bytes(),
+    )
+    .map_err(|e| AppError::Internal(format!("Could not encrypt secret: {e}")))?;
+    Ok(format!("{FORMAT}:{sealed}"))
 }
 
-/// Decrypt one secret value under a project's data key.
-pub fn decrypt_value(ciphertext: &str, dek: &ProjectKey) -> Result<String, AppError> {
-    decrypt_secret(ciphertext, dek.bytes())
-        .map_err(|e| AppError::Internal(format!("Could not decrypt secret: {e}")))
+/// Decrypt one secret value. Fails if the ciphertext was stored anywhere other
+/// than this project, environment and key.
+pub fn decrypt_value(
+    ciphertext: &str,
+    dek: &ProjectKey,
+    environment_id: Uuid,
+    key: &str,
+) -> Result<String, AppError> {
+    let sealed = ciphertext
+        .strip_prefix(FORMAT)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .ok_or_else(|| AppError::Internal("Secret is in an unsupported format".to_string()))?;
+    decrypt_secret_with_aad(
+        sealed,
+        dek.bytes(),
+        value_aad(dek.project_id, environment_id, key).as_bytes(),
+    )
+    .map_err(|e| AppError::Internal(format!("Could not decrypt secret: {e}")))
 }
 
 /// Re-wrap a project's data key under a new master key.
 ///
 /// Master-key rotation: unwrap with the old key, wrap with the new, write back
 /// the one column. The values themselves are untouched.
-///
-/// Kept without a caller on purpose. It is the recovery path for a leaked
-/// `ENCRYPTION_KEY`, and it is what makes the claim in this module's docs — that
-/// rotation costs one column per project — true rather than aspirational. The
-/// operator command that drives it is not written yet; the tests are what keep
-/// this honest in the meantime.
-#[allow(dead_code)]
 pub fn rewrap_data_key(
     wrapped: &str,
+    project_id: Uuid,
     old_master: &[u8; KEY_LENGTH],
     new_master: &[u8; KEY_LENGTH],
 ) -> Result<String, AppError> {
-    let dek = unwrap_data_key(wrapped, old_master)?;
+    let dek = unwrap_data_key(wrapped, old_master, project_id)?;
     wrap_data_key(&dek, new_master)
 }
 
@@ -100,15 +181,29 @@ pub fn rewrap_data_key(
 mod tests {
     use super::*;
 
+    const ENV: Uuid = Uuid::from_u128(1);
+
+    fn project() -> Uuid {
+        Uuid::new_v4()
+    }
+
+    fn key_for(master: &[u8; KEY_LENGTH], project_id: Uuid) -> ProjectKey {
+        unwrap_data_key(
+            &wrap_new_data_key(master, project_id).unwrap(),
+            master,
+            project_id,
+        )
+        .unwrap()
+    }
+
     #[test]
     fn a_value_round_trips_through_the_envelope() {
         let master = generate_key();
-        let wrapped = wrap_new_data_key(&master).unwrap();
-        let dek = unwrap_data_key(&wrapped, &master).unwrap();
+        let dek = key_for(&master, project());
 
-        let ciphertext = encrypt_value("postgres://user:pw@host/db", &dek).unwrap();
+        let ciphertext = encrypt_value("postgres://user:pw@host/db", &dek, ENV, "DB").unwrap();
         assert_eq!(
-            decrypt_value(&ciphertext, &dek).unwrap(),
+            decrypt_value(&ciphertext, &dek, ENV, "DB").unwrap(),
             "postgres://user:pw@host/db"
         );
     }
@@ -116,10 +211,11 @@ mod tests {
     #[test]
     fn ciphertext_does_not_contain_the_plaintext() {
         let master = generate_key();
-        let wrapped = wrap_new_data_key(&master).unwrap();
-        let dek = unwrap_data_key(&wrapped, &master).unwrap();
+        let id = project();
+        let wrapped = wrap_new_data_key(&master, id).unwrap();
+        let dek = unwrap_data_key(&wrapped, &master, id).unwrap();
 
-        let ciphertext = encrypt_value("hunter2", &dek).unwrap();
+        let ciphertext = encrypt_value("hunter2", &dek, ENV, "PW").unwrap();
         assert!(!ciphertext.contains("hunter2"));
         // The wrapped key must not leak either.
         assert!(!wrapped.contains("hunter2"));
@@ -130,32 +226,55 @@ mod tests {
         // A fresh nonce per write: otherwise equal values across environments
         // would be visibly equal in the database.
         let master = generate_key();
-        let dek = unwrap_data_key(&wrap_new_data_key(&master).unwrap(), &master).unwrap();
-        let a = encrypt_value("same", &dek).unwrap();
-        let b = encrypt_value("same", &dek).unwrap();
+        let dek = key_for(&master, project());
+        let a = encrypt_value("same", &dek, ENV, "K").unwrap();
+        let b = encrypt_value("same", &dek, ENV, "K").unwrap();
         assert_ne!(a, b);
         assert_eq!(
-            decrypt_value(&a, &dek).unwrap(),
-            decrypt_value(&b, &dek).unwrap()
+            decrypt_value(&a, &dek, ENV, "K").unwrap(),
+            decrypt_value(&b, &dek, ENV, "K").unwrap()
         );
     }
 
     #[test]
     fn the_wrong_master_key_cannot_unwrap() {
         let master = generate_key();
-        let wrapped = wrap_new_data_key(&master).unwrap();
+        let id = project();
+        let wrapped = wrap_new_data_key(&master, id).unwrap();
         let attacker = generate_key();
-        assert!(unwrap_data_key(&wrapped, &attacker).is_err());
+        assert!(unwrap_data_key(&wrapped, &attacker, id).is_err());
     }
 
     #[test]
     fn one_projects_key_cannot_read_anothers_values() {
         let master = generate_key();
-        let a = unwrap_data_key(&wrap_new_data_key(&master).unwrap(), &master).unwrap();
-        let b = unwrap_data_key(&wrap_new_data_key(&master).unwrap(), &master).unwrap();
+        let a = key_for(&master, project());
+        let b = key_for(&master, project());
 
-        let ciphertext = encrypt_value("project a secret", &a).unwrap();
-        assert!(decrypt_value(&ciphertext, &b).is_err());
+        let ciphertext = encrypt_value("project a secret", &a, ENV, "K").unwrap();
+        assert!(decrypt_value(&ciphertext, &b, ENV, "K").is_err());
+    }
+
+    #[test]
+    fn a_wrapped_key_cannot_be_moved_to_another_project() {
+        let master = generate_key();
+        let wrapped = wrap_new_data_key(&master, project()).unwrap();
+        assert!(unwrap_data_key(&wrapped, &master, project()).is_err());
+    }
+
+    #[test]
+    fn a_value_cannot_be_moved_to_another_environment_or_key() {
+        let master = generate_key();
+        let dek = key_for(&master, project());
+        let prod = Uuid::from_u128(2);
+        let ciphertext = encrypt_value("prod secret", &dek, prod, "DB").unwrap();
+
+        assert!(decrypt_value(&ciphertext, &dek, ENV, "DB").is_err());
+        assert!(decrypt_value(&ciphertext, &dek, prod, "OTHER").is_err());
+        assert_eq!(
+            decrypt_value(&ciphertext, &dek, prod, "DB").unwrap(),
+            "prod secret"
+        );
     }
 
     #[test]
@@ -163,34 +282,36 @@ mod tests {
         // AES-GCM authenticates; a flipped character must fail, not decrypt to
         // something plausible.
         let master = generate_key();
-        let dek = unwrap_data_key(&wrap_new_data_key(&master).unwrap(), &master).unwrap();
-        let ciphertext = encrypt_value("value", &dek).unwrap();
+        let dek = key_for(&master, project());
+        let ciphertext = encrypt_value("value", &dek, ENV, "K").unwrap();
 
         let mut tampered = ciphertext.clone();
         let last = tampered.pop().unwrap();
         tampered.push(if last == 'A' { 'B' } else { 'A' });
 
-        assert!(decrypt_value(&tampered, &dek).is_err());
+        assert!(decrypt_value(&tampered, &dek, ENV, "K").is_err());
     }
 
     #[test]
     fn master_key_rotation_preserves_existing_values() {
         let old = generate_key();
-        let wrapped = wrap_new_data_key(&old).unwrap();
+        let id = project();
+        let wrapped = wrap_new_data_key(&old, id).unwrap();
         let ciphertext = {
-            let dek = unwrap_data_key(&wrapped, &old).unwrap();
-            encrypt_value("survives rotation", &dek).unwrap()
+            let dek = unwrap_data_key(&wrapped, &old, id).unwrap();
+            encrypt_value("survives rotation", &dek, ENV, "K").unwrap()
         };
 
         let new = generate_key();
-        let rewrapped = rewrap_data_key(&wrapped, &old, &new).unwrap();
+        let rewrapped = rewrap_data_key(&wrapped, id, &old, &new).unwrap();
 
         // The value was never re-encrypted, only the key was re-wrapped.
-        let dek = unwrap_data_key(&rewrapped, &new).unwrap();
+        let dek = unwrap_data_key(&rewrapped, &new, id).unwrap();
         assert_eq!(
-            decrypt_value(&ciphertext, &dek).unwrap(),
+            decrypt_value(&ciphertext, &dek, ENV, "K").unwrap(),
             "survives rotation"
         );
-        assert!(unwrap_data_key(&rewrapped, &old).is_err());
+        let err = unwrap_data_key(&rewrapped, &old, id).err().unwrap();
+        assert!(err.to_string().contains("master key"), "{err}");
     }
 }

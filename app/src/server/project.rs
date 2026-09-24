@@ -31,7 +31,10 @@ pub async fn create(
 ) -> Result<Project, AppError> {
     ctx.require_role(Role::Member)?;
     let name = validate_name(name).map_err(|e| AppError::Validation(e.to_string()))?;
-    let wrapped = wrap_new_data_key(master)?;
+    // The id is chosen here rather than by the database: the data key is
+    // wrapped bound to it, before the row exists.
+    let project_id = Uuid::new_v4();
+    let wrapped = wrap_new_data_key(master, project_id)?;
 
     let mut tx = db.pool.begin().await?;
 
@@ -54,9 +57,10 @@ pub async fn create(
     }
 
     let row = sqlx::query!(
-        r#"INSERT INTO projects (org_id, name, slug, description, wrapped_data_key)
-           VALUES ($1, $2, $3, $4, $5)
+        r#"INSERT INTO projects (id, org_id, name, slug, description, wrapped_data_key)
+           VALUES ($1, $2, $3, $4, $5, $6)
            RETURNING id, org_id, name, slug, description, created_at as "created_at: Ts""#,
+        project_id,
         ctx.org_id(),
         name,
         slug,
@@ -257,5 +261,5 @@ pub async fn data_key(
     .await?
     .ok_or(AppError::NotFound)?;
 
-    unwrap_data_key(&wrapped, master)
+    unwrap_data_key(&wrapped, master, project_id)
 }

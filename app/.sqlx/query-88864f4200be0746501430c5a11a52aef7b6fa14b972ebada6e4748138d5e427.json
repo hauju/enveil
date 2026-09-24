@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO projects (org_id, name, slug, description, wrapped_data_key)\n           VALUES ($1, $2, $3, $4, $5)\n           RETURNING id, org_id, name, slug, description, created_at as \"created_at: Ts\"",
+  "query": "INSERT INTO projects (id, org_id, name, slug, description, wrapped_data_key)\n           VALUES ($1, $2, $3, $4, $5, $6)\n           RETURNING id, org_id, name, slug, description, created_at as \"created_at: Ts\"",
   "describe": {
     "columns": [
       {
@@ -37,6 +37,7 @@
     "parameters": {
       "Left": [
         "Uuid",
+        "Uuid",
         "Text",
         "Text",
         "Text",
@@ -52,5 +53,5 @@
       false
     ]
   },
-  "hash": "f871e69e79cd94dac4cc60c838c3e1263e2c73dcb2648cd7ba50fe99fc989d22"
+  "hash": "88864f4200be0746501430c5a11a52aef7b6fa14b972ebada6e4748138d5e427"
 }
