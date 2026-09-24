@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, name, slug, personal,\n                  subscription as \"subscription: Json<SubscriptionInfo>\"\n           FROM organizations WHERE id = $1",
+  "query": "SELECT id, name, slug, personal\n           FROM organizations WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -22,11 +22,6 @@
         "ordinal": 3,
         "name": "personal",
         "type_info": "Bool"
-      },
-      {
-        "ordinal": 4,
-        "name": "subscription: Json<SubscriptionInfo>",
-        "type_info": "Jsonb"
       }
     ],
     "parameters": {
@@ -38,9 +33,8 @@
       false,
       false,
       false,
-      false,
-      true
+      false
     ]
   },
-  "hash": "1f9ef72a1484cae6a67aed924a2e8e535cd62a8ceac9f4d9b209d87615a2820e"
+  "hash": "456d7ab5feb1be84c7a9cb13b96d5246189119f1997449e503a12db2430c2637"
 }

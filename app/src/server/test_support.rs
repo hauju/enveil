@@ -72,8 +72,6 @@ pub fn test_state(db: Database) -> AppState {
         ferriskey_client_secret: None,
         smtp_user: secrecy::SecretString::from(String::new()),
         smtp_password: secrecy::SecretString::from(String::new()),
-        polar_access_token: None,
-        polar_webhook_secret: None,
         captcha_secret_key: None,
     };
 
@@ -88,7 +86,6 @@ pub fn test_state(db: Database) -> AppState {
         db,
         config,
         secrets,
-        billing: super::billing_provider::BillingConfig::default(),
         jwks,
         oidc_jwks: super::oidc::JwksCache::new(),
     }

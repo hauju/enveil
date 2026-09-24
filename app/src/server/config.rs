@@ -136,8 +136,6 @@ pub struct Secrets {
     pub ferriskey_client_secret: Option<String>,
     pub smtp_user: secrecy::SecretString,
     pub smtp_password: secrecy::SecretString,
-    pub polar_access_token: Option<String>,
-    pub polar_webhook_secret: Option<String>,
     /// Bollwark secret for verifying the app's own forms (`server::captcha`);
     /// oxidt-auth reads the same variable itself for the login page.
     pub captcha_secret_key: Option<String>,
@@ -187,8 +185,6 @@ impl Secrets {
             smtp_password: secrecy::SecretString::from(
                 get_env_optional("SMTP_PASSWORD").unwrap_or_default(),
             ),
-            polar_access_token: get_env_optional("POLAR_ACCESS_TOKEN"),
-            polar_webhook_secret: get_env_optional("POLAR_WEBHOOK_SECRET"),
             captcha_secret_key: get_env_optional("CAPTCHA_SECRET_KEY"),
         })
     }

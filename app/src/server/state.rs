@@ -13,7 +13,6 @@ pub struct AppState {
     pub db: Database,
     pub config: Config,
     pub secrets: Secrets,
-    pub billing: super::billing_provider::BillingConfig,
     /// Shared JWKS cache for validating FerrisKey-issued bearer tokens. Held here
     /// so it's reused by both the auth router and the API dual-auth extractor.
     pub jwks: Arc<auth::JwksCache>,
@@ -30,7 +29,6 @@ impl AppState {
     pub async fn init() -> Result<Self, AppError> {
         let config = Config::load_from_env()?;
         let secrets = Secrets::load_from_env()?;
-        let billing = super::billing_provider::BillingConfig::load()?;
         let db = Database::new(&config.db_url).await?;
 
         let jwks = Arc::new(auth::JwksCache::new(
@@ -47,7 +45,6 @@ impl AppState {
             db,
             config,
             secrets,
-            billing,
             jwks,
             oidc_jwks: super::oidc::JwksCache::new(),
         };

@@ -2,7 +2,6 @@ pub mod api_key;
 pub mod error;
 pub mod org;
 pub mod passkey;
-pub mod subscription;
 pub mod user;
 pub mod waitlist;
 

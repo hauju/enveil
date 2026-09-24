@@ -50,7 +50,7 @@ src/
 └── server/          # Server-only (AppState, Config, Database)
 
 crates/
-└── ../crates/    # Shared auth, billing, Stripe, Polar, email and storage clients
+└── ../crates/    # Shared auth, email and storage clients
 
 # auth, crypto and smtp use the bundled oxidt-auth, oxidt-crypto and oxidt-smtp crates
 ```
@@ -70,7 +70,3 @@ crates/
   </Card>
 </CardGroup>
 
-
-## Organization subscriptions
-
-Settings includes owner-only checkout and a customer portal for Stripe or Polar. Billing is disabled until a provider, catalog, and signed webhook endpoint are configured. See `docs/BILLING.md` in the source bundle for setup and test-mode validation.

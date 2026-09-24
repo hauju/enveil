@@ -4,7 +4,6 @@ pub mod api_key;
 pub mod api_v1;
 pub mod audit;
 pub mod auth_store;
-pub mod billing;
 pub mod captcha;
 pub mod config;
 pub mod db;
@@ -31,8 +30,6 @@ pub mod waitlist;
 
 #[cfg(test)]
 pub mod test_support;
-
-pub mod billing_provider;
 
 pub mod jobs;
 pub mod machine_identity;

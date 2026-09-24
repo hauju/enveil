@@ -1,6 +1,6 @@
 # oxconf
 
-A fullstack Dioxus 0.7 application with PostgreSQL, self-owned email-code login and passkeys, optional FerrisKey, organization memberships/invitations/roles, plan-based seat limits, API keys, MCP/OAuth access, a waitlist, and Stripe or Polar subscriptions. It consumes the eight bundled crates by local path.
+A fullstack Dioxus 0.7 application with PostgreSQL, self-owned email-code login and passkeys, optional FerrisKey, organization memberships/invitations/roles, API keys, MCP/OAuth access, and a waitlist. It consumes the eight bundled crates by local path.
 
 ## Run locally
 
@@ -16,13 +16,9 @@ dx serve --addr 127.0.0.1
 
 Open `http://localhost:8080`. PostgreSQL runs on localhost:5496; local SMTP uses localhost:1096; Mailpit is at `http://localhost:8096`. Compose services bind to loopback. The local database credentials in `.env.example` are development-only.
 
-Sign in with a code from Mailpit. The first login creates a user and personal organization. Settings includes organization creation/selection, membership management, passkeys, API keys, and organization billing. SMTP must be configured for login and invitation email in production. Use a unique session secret, HTTPS, secure cookies, suitable registration controls, and your own legal pages.
+Sign in with a code from Mailpit. The first login creates a user and personal organization. Settings includes organization creation/selection, membership management, passkeys, and API keys. SMTP must be configured for login and invitation email in production. Use a unique session secret, HTTPS, secure cookies, suitable registration controls, and your own legal pages.
 
 `AUTH_MODE=local` is the default. For shared-identity deployments, use `AUTH_MODE=ferriskey` and configure its realm/client. An optional compose profile and bootstrap script are provided; the FerrisKey console uses port 8090, which conflicts with the separate marketing storefront if both run on their default ports.
-
-## Billing
-
-Billing starts disabled. Follow [billing setup](docs/BILLING.md) to configure Stripe or Polar. Plans and provider IDs are configured on the server; only the organization's current owner can initiate checkout or open its portal. A successful checkout redirect does not grant access. Webhooks commit subscription state and event receipts atomically.
 
 ## Build and validate
 

@@ -109,8 +109,6 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
         .merge(server::mcp::mcp_router(app_state.clone(), trust_proxy))
         // Token API for the CLI and CI (see src/server/api_v1).
         .merge(server::api_v1::router(app_state.clone(), trust_proxy))
-        // Polar billing webhook (see src/server/billing).
-        .merge(server::billing::billing_router(pool, trust_proxy))
         // PWA manifest, service worker, and app icons (see src/server/pwa).
         .merge(server::pwa::pwa_router())
         // GET /health — readiness probe used by the Docker HEALTHCHECK.

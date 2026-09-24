@@ -41,7 +41,7 @@ pub fn Home() -> Element {
                         span { class: "landing-gradient-text", {crate::i18n::tr("faster.")} }
                     }
                     p { class: "landing-hero-rise hero-delay-3 text-lg text-base-content/70 max-w-xl mb-9",
-                        {crate::i18n::tr("A production-ready Dioxus template with authentication, billing, and everything you need to ship.")}
+                        {crate::i18n::tr("A production-ready Dioxus template with authentication and everything you need to ship.")}
                     }
 
                     div { class: "landing-hero-rise hero-delay-4 flex flex-col sm:flex-row items-center gap-3",
@@ -71,11 +71,6 @@ pub fn Home() -> Element {
                         icon: rsx! { Icon { icon: LdCode, width: 22, height: 22 } },
                         title: "Fullstack Rust",
                         description: "Dioxus 0.7 with server functions, SSR, and hydration.",
-                    }
-                    FeatureCard {
-                        icon: rsx! { Icon { icon: LdCreditCard, width: 22, height: 22 } },
-                        title: "Billing Ready",
-                        description: "Polar integration for subscriptions and checkout.",
                     }
                 }
             }

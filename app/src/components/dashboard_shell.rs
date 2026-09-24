@@ -127,7 +127,7 @@ pub fn DashboardShell() -> Element {
                                     label: "Audit",
                                 }
                                 NavItem {
-                                    to: Route::Settings { billing_org: String::new() },
+                                    to: Route::Settings {},
                                     icon: rsx! { Icon { icon: LdSettings, width: 18, height: 18 } },
                                     label: "Settings",
                                 }
@@ -205,7 +205,7 @@ fn UserMenu(username: String, email: String, avatar_url: Option<String>) -> Elem
                 class: "dropdown-content menu bg-base-100 rounded-box w-full p-2 shadow-lg border border-base-300 mb-2",
                 li {
                     Link {
-                        to: Route::Settings { billing_org: String::new() },
+                        to: Route::Settings {},
                         Icon { icon: LdSettings, width: 16, height: 16 }
                         {crate::i18n::tr("Settings")}
                     }

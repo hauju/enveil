@@ -11,7 +11,6 @@ mod pages;
 mod passkeys;
 pub mod routes;
 mod secrets;
-mod subscription;
 mod waitlist;
 
 #[cfg(feature = "server")]

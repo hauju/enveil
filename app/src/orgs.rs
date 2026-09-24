@@ -147,13 +147,11 @@ pub async fn transfer_ownership(org_id: String, user_id: String) -> Result<(), S
     Ok(())
 }
 
-/// Seats used and included in the current plan.
+/// Members in the org.
 #[post("/api/orgs/seats", session: auth::UserSession)]
-pub async fn seat_usage(org_id: Option<String>) -> Result<(i64, Option<i64>), ServerFnError> {
+pub async fn seat_usage(org_id: Option<String>) -> Result<i64, ServerFnError> {
     let (state, ctx) = caller_org(session, org_id).await?;
-    let org = crate::server::org::get(&state.db, &ctx).await?;
-    let used = crate::server::org::seats_used(&state.db, ctx.org_id()).await?;
-    Ok((used, crate::server::billing::seat_limit(&org.subscription)))
+    Ok(crate::server::org::seats_used(&state.db, ctx.org_id()).await?)
 }
 
 #[post("/api/orgs/invites", session: auth::UserSession)]
@@ -234,15 +232,9 @@ pub async fn accept_invite(token: String) -> Result<OrgInfo, ServerFnError> {
 
 /// Settings card: switch organization, manage members and invitations.
 #[component]
-pub fn OrganizationCard(initial_org: String) -> Element {
+pub fn OrganizationCard() -> Element {
     let mut refresh = use_signal(|| 0u32);
-    let mut selected = use_signal(|| {
-        if initial_org.is_empty() {
-            None
-        } else {
-            Some(initial_org)
-        }
-    });
+    let mut selected = use_signal(|| None::<String>);
     let mut error = use_signal(|| None::<String>);
     let mut notice = use_signal(|| None::<String>);
 
@@ -271,7 +263,7 @@ pub fn OrganizationCard(initial_org: String) -> Element {
             div { class: "card-body",
                 h2 { class: "card-title text-lg mb-1", {crate::i18n::tr("Organization")} }
                 p { class: "text-sm text-base-content/70 mb-4",
-                    {crate::i18n::tr("Your data, API keys, and subscription belong to an organization.")}
+                    {crate::i18n::tr("Your data and API keys belong to an organization.")}
                 }
 
                 match orgs() {
@@ -298,7 +290,6 @@ pub fn OrganizationCard(initial_org: String) -> Element {
                 }
 
                 if let Some(org) = current {
-                    crate::subscription::SubscriptionCard { key: "billing-{org.id}", org_id: org.id.clone() }
                     if org.personal {
                         div { class: "alert alert-info mt-4 text-sm",
                             {crate::i18n::tr("This is your personal organization. Create a team to invite others.")}
@@ -431,14 +422,9 @@ fn MembersPanel(
         div { class: "mt-6",
             div { class: "flex items-baseline justify-between mb-2",
                 h3 { class: "font-semibold", {crate::i18n::tr("Members")} }
-                // Shown before the limit bites, so upgrading is a decision
-                // rather than a surprise when an invitation is refused.
-                if let Some(Ok((used, limit))) = seats() {
+                if let Some(Ok(used)) = seats() {
                     span { class: "text-xs text-base-content/60",
-                        match limit {
-                            Some(limit) => rsx! { {crate::i18n::tr("{used} of {limit} seats").replace("{used}", &crate::i18n::number(used as usize)).replace("{limit}", &crate::i18n::number(limit as usize))} },
-                            None => rsx! { {crate::i18n::tr("{used} seats").replace("{used}", &crate::i18n::number(used as usize))} },
-                        }
+                        {crate::i18n::tr("{used} seats").replace("{used}", &crate::i18n::number(used as usize))}
                     }
                 }
             }

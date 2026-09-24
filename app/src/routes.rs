@@ -50,8 +50,8 @@ pub enum Route {
         // Both query parameters empty means the unfiltered feed.
         #[route("/audit?:secret_key&:project")]
         Audit { secret_key: String, project: String },
-        #[route("/settings?:billing_org")]
-        Settings { billing_org: String },
+        #[route("/settings")]
+        Settings {},
     #[end_layout]
 
     #[layout(DocsShell)]

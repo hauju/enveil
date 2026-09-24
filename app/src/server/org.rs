@@ -8,12 +8,10 @@
 //!
 //! Timestamps are assigned by PostgreSQL, matching the rest of the app.
 
-use sqlx::types::Json;
 use uuid::Uuid;
 
 use crate::models::AppError;
 use crate::models::org::{OrgEntity, Role, slugify};
-use crate::models::subscription::SubscriptionInfo;
 use crate::server::db::Database;
 use crate::server::org_context::OrgContext;
 
@@ -115,7 +113,6 @@ async fn create_inner(
         name: name.to_string(),
         slug,
         personal,
-        subscription: None,
     })
 }
 
@@ -126,7 +123,6 @@ pub async fn list_for_user(
 ) -> Result<Vec<(OrgEntity, Role)>, AppError> {
     let rows = sqlx::query!(
         r#"SELECT o.id, o.name, o.slug, o.personal,
-                  o.subscription as "subscription: Json<SubscriptionInfo>",
                   m.role
            FROM organizations o
            JOIN organization_members m ON m.org_id = o.id
@@ -147,7 +143,6 @@ pub async fn list_for_user(
                     name: r.name,
                     slug: r.slug,
                     personal: r.personal,
-                    subscription: r.subscription.map(|j| j.0),
                 },
                 role,
             ))
@@ -158,8 +153,7 @@ pub async fn list_for_user(
 /// Read an org the caller belongs to.
 pub async fn get(db: &Database, ctx: &OrgContext) -> Result<OrgEntity, AppError> {
     let row = sqlx::query!(
-        r#"SELECT id, name, slug, personal,
-                  subscription as "subscription: Json<SubscriptionInfo>"
+        r#"SELECT id, name, slug, personal
            FROM organizations WHERE id = $1"#,
         ctx.org_id()
     )
@@ -172,7 +166,6 @@ pub async fn get(db: &Database, ctx: &OrgContext) -> Result<OrgEntity, AppError>
         name: row.name,
         slug: row.slug,
         personal: row.personal,
-        subscription: row.subscription.map(|j| j.0),
     })
 }
 
@@ -427,10 +420,6 @@ pub async fn create_invite(
         return Err(AppError::Validation("Invalid email address".to_string()));
     }
 
-    // Checked before the invitation is created, so the org learns it is out of
-    // seats now rather than when the invitee tries to accept.
-    crate::server::billing::require_seat_available(db, ctx).await?;
-
     let token = crypto::generate_invitation_token()
         .map_err(|e| AppError::Internal(format!("token generation failed: {e}")))?;
     let hash = crypto::hash_secret(&token)
@@ -587,49 +576,11 @@ pub async fn seats_used(db: &Database, org_id: Uuid) -> Result<i64, AppError> {
     Ok(used)
 }
 
-/// Seats already committed: current members plus invitations still outstanding.
-///
-/// Pending invites count. Otherwise an org at its limit could invite any number
-/// of people, and the overage would only surface when they tried to accept —
-/// after they had been told they were welcome.
-pub async fn seats_committed(db: &Database, org_id: Uuid) -> Result<i64, AppError> {
-    let committed = sqlx::query_scalar!(
-        "SELECT (SELECT count(*) FROM organization_members WHERE org_id = $1) \
-              + (SELECT count(*) FROM organization_invites \
-                 WHERE org_id = $1 AND accepted_at IS NULL AND expires_at > NOW())",
-        org_id
-    )
-    .fetch_one(&db.pool)
-    .await?
-    .unwrap_or(0);
-    Ok(committed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::server::test_support::seed_user;
     use sqlx::PgPool;
-
-    /// Give an org a plan with room to invite.
-    ///
-    /// Seats are enforced at invite time, so any test about invitations needs a
-    /// paid org — on the free tier the owner already occupies the only seat.
-    async fn grant_seats(db: &Database, org_id: Uuid) {
-        sqlx::query("UPDATE organizations SET subscription = $1 WHERE id = $2")
-            .bind(sqlx::types::Json(serde_json::json!({
-                "subscription_id": "sub_test",
-                "customer_id": "cus_test",
-                "status": "active",
-                "tier": "pro",
-                "current_period_end": null,
-                "updated_at": "2026-01-01T00:00:00Z"
-            })))
-            .bind(org_id)
-            .execute(&db.pool)
-            .await
-            .unwrap();
-    }
 
     async fn ctx_for(db: &Database, user: Uuid, org: Uuid) -> OrgContext {
         OrgContext::resolve(db, user, org).await.unwrap()
@@ -851,7 +802,6 @@ mod tests {
         let owner = seed_user(&db, "owner").await;
         let invitee = seed_user(&db, "invitee").await;
         let team = create(&db, owner, "Acme").await.unwrap();
-        grant_seats(&db, team.id).await;
         let ctx = ctx_for(&db, owner, team.id).await;
 
         let token = create_invite(&db, &ctx, "Invitee@Example.test", Role::Member)
@@ -880,7 +830,6 @@ mod tests {
         let owner = seed_user(&db, "owner").await;
         let outsider = seed_user(&db, "outsider").await;
         let team = create(&db, owner, "Acme").await.unwrap();
-        grant_seats(&db, team.id).await;
         let ctx = ctx_for(&db, owner, team.id).await;
 
         let token = create_invite(&db, &ctx, "invitee@example.test", Role::Member)
@@ -916,7 +865,6 @@ mod tests {
         let owner = seed_user(&db, "owner").await;
         let invitee = seed_user(&db, "invitee").await;
         let team = create(&db, owner, "Acme").await.unwrap();
-        grant_seats(&db, team.id).await;
         let ctx = ctx_for(&db, owner, team.id).await;
 
         let first = create_invite(&db, &ctx, "invitee@example.test", Role::Member)
@@ -943,7 +891,6 @@ mod tests {
         let owner = seed_user(&db, "owner").await;
         let invitee = seed_user(&db, "invitee").await;
         let team = create(&db, owner, "Acme").await.unwrap();
-        grant_seats(&db, team.id).await;
         let ctx = ctx_for(&db, owner, team.id).await;
 
         let token = create_invite(&db, &ctx, "invitee@example.test", Role::Member)
@@ -961,7 +908,6 @@ mod tests {
         let db = Database::from_pool(pool);
         let owner = seed_user(&db, "owner").await;
         let team = create(&db, owner, "Acme").await.unwrap();
-        grant_seats(&db, team.id).await;
         let ctx = ctx_for(&db, owner, team.id).await;
         create_invite(&db, &ctx, "invitee@example.test", Role::Member)
             .await
@@ -983,20 +929,5 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((members, invites), (0, 0));
-    }
-
-    #[sqlx::test]
-    async fn a_free_org_cannot_invite_anyone(pool: PgPool) {
-        let db = Database::from_pool(pool);
-        let owner = seed_user(&db, "owner").await;
-        let team = create(&db, owner, "Acme").await.unwrap();
-        let ctx = ctx_for(&db, owner, team.id).await;
-
-        // No plan means one seat, already taken by the owner. Refusing here
-        // rather than at acceptance means nobody is invited and then turned away.
-        assert!(matches!(
-            create_invite(&db, &ctx, "someone@example.test", Role::Member).await,
-            Err(AppError::SubscriptionRequired(_))
-        ));
     }
 }

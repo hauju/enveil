@@ -106,8 +106,6 @@ pub struct OrgEntity {
     pub name: String,
     pub slug: String,
     pub personal: bool,
-    /// Current plan, synced from Polar webhooks. The org is what gets billed.
-    pub subscription: Option<crate::models::subscription::SubscriptionInfo>,
 }
 
 /// Turn a display name into a URL-safe slug.

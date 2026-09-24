@@ -27,12 +27,6 @@ pub fn Terms() -> Element {
                 "Do not use the Service to break the law, to infringe others' rights, or to "
                 "attack, overload or probe the Service or anyone else's systems."
             }
-            h2 { "Subscriptions and billing" }
-            p {
-                "Paid plans renew automatically until cancelled. Fees are non-refundable except "
-                "where the law requires otherwise. Prices may change with notice before your "
-                "next renewal."
-            }
             h2 { "Termination" }
             p {
                 "You may close your account at any time. We may suspend or close accounts that "
@@ -68,7 +62,6 @@ pub fn Privacy() -> Element {
                     "Passkey public keys, if you enroll one. The private half never leaves your "
                     "device."
                 }
-                li { "Subscription state from our billing provider, so we know what you can use." }
                 li { "Server logs with IP addresses, kept briefly for security and abuse prevention." }
             }
             h2 { "What we do not do" }

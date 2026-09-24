@@ -20,9 +20,6 @@ pub enum AppError {
 
     #[error("Limit exceeded: {0}")]
     LimitExceeded(String),
-
-    #[error("Subscription required: {0}")]
-    SubscriptionRequired(String),
 }
 
 impl AppError {
@@ -39,7 +36,6 @@ impl AppError {
             AppError::Conflict(_) => 409,
             AppError::Internal(_) => 500,
             AppError::LimitExceeded(_) => 429,
-            AppError::SubscriptionRequired(_) => 402,
         }
     }
 }
@@ -109,7 +105,6 @@ mod tests {
     #[test]
     fn business_rule_refusals_keep_their_status_through_server_functions() {
         let cases = [
-            (AppError::SubscriptionRequired("upgrade".into()), 402),
             (AppError::NotFound, 404),
             (AppError::Unauthorized, 401),
             (AppError::Conflict("exists".into()), 409),

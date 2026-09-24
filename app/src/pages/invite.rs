@@ -67,7 +67,7 @@ pub fn InvitePage(token: String) -> Element {
                             RedeemState::Joined(name) => rsx! {
                                 h1 { class: "card-title", {crate::i18n::tr("Welcome to {name}").replace("{name}", name)} }
                                 p { class: "text-base-content/70", {crate::i18n::tr("You're now a member.")} }
-                                Link { class: "btn btn-primary mt-4", to: Route::Settings { billing_org: String::new() }, {crate::i18n::tr("Go to settings")} }
+                                Link { class: "btn btn-primary mt-4", to: Route::Settings {}, {crate::i18n::tr("Go to settings")} }
                             },
                             RedeemState::Failed(err) => rsx! {
                                 h1 { class: "card-title", {crate::i18n::tr("That invitation didn't work")} }

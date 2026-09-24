@@ -42,4 +42,4 @@ SELECT id, kind, attempts, last_error, created_at
 FROM background_jobs WHERE status = 'failed' ORDER BY created_at DESC;
 ```
 
-OTP and organization invitation emails retain their immediate request flow. Their language is localized. The queued email is a separate end-to-end example. Scheduled billing reconciliation is not included; add it only with provider-specific identity checks and ordering rules.
+OTP and organization invitation emails retain their immediate request flow. Their language is localized. The queued email is a separate end-to-end example.

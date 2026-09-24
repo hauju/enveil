@@ -1,15 +1,11 @@
-//! User store: read helpers shared by auth, API auth, billing, and the
-//! subscription endpoints. Centralises the `users` row → [`UserEntity`] mapping
-//! (including the JSONB `subscription` column) so it lives in one place.
+//! User store: read helpers shared by auth and API auth. Centralises the
+//! `users` row → [`UserEntity`] mapping so it lives in one place.
 //!
 //! Queries use the `query_as!` macro, so column names and types are checked
 //! against the schema at compile time. The `: Ts` annotations pin `TIMESTAMPTZ`
 //! to chrono: the session store enables sqlx's `time` feature, and because
 //! Cargo unifies features the macro would otherwise map timestamps to
 //! `time::OffsetDateTime`.
-//!
-//! Subscriptions are not here — they belong to the organization (see
-//! `server::org`), because a team buys one plan covering its members.
 
 use uuid::Uuid;
 
@@ -108,7 +104,6 @@ mod tests {
         let by_id = find_by_id(&db, id).await.unwrap().expect("found by id");
         assert_eq!(by_id.sub, "sub-lookup");
         assert_eq!(by_id.email, "lookup@example.test");
-        // Subscriptions live on the organization now, not here.
 
         assert_eq!(
             find_by_sub(&db, "sub-lookup").await.unwrap().unwrap().id,

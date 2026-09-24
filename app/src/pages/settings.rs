@@ -7,7 +7,7 @@ use crate::passkeys::PasskeysCard;
 
 /// Settings page — user account settings.
 #[component]
-pub fn Settings(billing_org: String) -> Element {
+pub fn Settings() -> Element {
     let user_auth = use_context::<Memo<UserAuthState>>();
 
     let (email, username) = match &*user_auth.read() {
@@ -48,7 +48,7 @@ pub fn Settings(billing_org: String) -> Element {
                 }
             }
 
-            OrganizationCard { initial_org: billing_org }
+            OrganizationCard {}
             PasskeysCard {}
             crate::jobs::JobsCard {}
             ApiKeysCard {}
