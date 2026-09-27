@@ -59,7 +59,7 @@ Keep these components in the template so buyers can customize the markup without
 
 ## Logo
 
-`assets/oxidt-logo.svg` is the original Oxidt mark. It supplies the favicon, hero and login branding; `components/brand_logo.rs` reuses it in navigation and dashboard layouts. Replace that SVG with your own logo when branding a generated app. Installed-app PNG icons are separate assets under `assets/pwa/`.
+`assets/enveil-logo.svg` is Enveil's Fold mark. It supplies the favicon and login branding; `components/brand_logo.rs` reuses it in navigation and dashboard layouts. Installed-app PNG icons are separate assets under `assets/pwa/`. When changing those icons, update their version query in the manifest and Apple touch link, and bump the service-worker cache version.
 
 Run `just safelist` after updating oxidt-auth. It reads the local Cargo dependency and regenerates auth CSS tokens with Bun; Python is not required.
 

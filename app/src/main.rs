@@ -19,7 +19,7 @@ mod server;
 use components::toast::{ToastManager, ToastProvider};
 use models::user::LoggedInData;
 
-pub const BRAND_LOGO: Asset = asset!("/assets/oxidt-logo.svg");
+pub const BRAND_LOGO: Asset = asset!("/assets/enveil-logo.svg");
 pub const FAVICON: Asset = BRAND_LOGO;
 pub const MAIN_CSS: Asset = asset!("/assets/main.css");
 pub const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
@@ -284,7 +284,7 @@ fn App() -> Element {
         document::Link { rel: "stylesheet", href: TAILWIND_CSS }
         // PWA: installable web app metadata (see src/server/pwa.rs).
         document::Link { rel: "manifest", href: "/manifest.webmanifest" }
-        document::Link { rel: "apple-touch-icon", href: "/apple-touch-icon.png" }
+        document::Link { rel: "apple-touch-icon", href: "/apple-touch-icon.png?v=fold-1" }
         document::Meta { name: "theme-color", content: "#0a0e14" }
         document::Meta { name: "mobile-web-app-capable", content: "yes" }
         document::Meta { name: "apple-mobile-web-app-capable", content: "yes" }

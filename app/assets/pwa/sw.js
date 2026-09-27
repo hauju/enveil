@@ -11,7 +11,7 @@
 // On localhost the worker stays fully inert so `dx serve` hot-reload is untouched.
 
 const CACHE_PREFIX = 'saas-template-';
-const CACHE = CACHE_PREFIX + 'v2';
+const CACHE = CACHE_PREFIX + 'v3';
 const STATIC_PREFIXES = ['/assets/', '/wasm/'];
 const STATIC_PATHS = new Set([
   '/manifest.webmanifest',
