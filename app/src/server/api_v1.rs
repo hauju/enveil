@@ -47,6 +47,12 @@ struct EnvironmentBody {
 struct SecretBody {
     key: String,
     note: Option<String>,
+    proxy_hosts: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ProxyHostsBody {
+    hosts: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -115,6 +121,14 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
         .route(
             "/api/v1/projects/{project}/environments/{environment}/export",
             get(export_environment),
+        )
+        .route(
+            "/api/v1/projects/{project}/environments/{environment}/manifest",
+            get(environment_manifest),
+        )
+        .route(
+            "/api/v1/projects/{project}/secrets/{key}/proxy-hosts",
+            axum::routing::put(set_proxy_hosts),
         )
         .route(
             "/api/v1/projects/{project}/environments/{environment}/secrets/{key}",
@@ -327,6 +341,7 @@ async fn list_secrets(
                 .map(|s| SecretBody {
                     key: s.key,
                     note: s.note,
+                    proxy_hosts: s.proxy_hosts,
                 })
                 .collect::<Vec<_>>(),
         )
@@ -383,6 +398,82 @@ async fn export_environment(
             )
                 .into_response()
         }
+        Err(error) => fail(error),
+    }
+}
+
+/// Every value with the hosts it may be sent to, for `enveil run --proxy`.
+/// Discloses what the export does and is recorded the same way.
+async fn environment_manifest(
+    State(state): State<AppState>,
+    Path((project_slug, environment_slug)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let (project, environment) = match access::environment_for(
+        &state.db,
+        &caller,
+        &project_slug,
+        &environment_slug,
+        Capability::Read,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => return fail(error),
+    };
+
+    let ip = source_ip(&headers, state.config.trust_proxy_headers);
+    match secret::manifest(
+        &state.db,
+        caller.org(),
+        caller.principal(),
+        project.id,
+        environment.id,
+        &state.secrets.encryption_key,
+        ip.as_deref(),
+    )
+    .await
+    {
+        Ok(entries) => Json(entries).into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+/// Replace the hosts a secret may be sent to through the proxy. The list
+/// applies in every environment, so it needs Write on the whole project.
+async fn set_proxy_hosts(
+    State(state): State<AppState>,
+    Path((project_slug, key)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<ProxyHostsBody>,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let project =
+        match access::project_for(&state.db, &caller, &project_slug, Capability::Write).await {
+            Ok(project) => project,
+            Err(error) => return fail(error),
+        };
+
+    let ip = source_ip(&headers, state.config.trust_proxy_headers);
+    match secret::set_proxy_hosts(
+        &state.db,
+        caller.org(),
+        caller.principal(),
+        project.id,
+        &key,
+        &body.hosts,
+        ip.as_deref(),
+    )
+    .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => fail(error),
     }
 }

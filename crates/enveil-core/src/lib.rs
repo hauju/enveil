@@ -14,6 +14,7 @@ pub mod error;
 pub mod identity;
 pub mod oidc;
 pub mod project;
+pub mod proxy;
 pub mod secret;
 
 pub use error::{Error, Result};

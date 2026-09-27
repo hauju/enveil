@@ -137,6 +137,10 @@ pub struct SetSecretInput {
     pub key: String,
     /// The secret value. Stored encrypted; it is never logged.
     pub value: String,
+    /// Optional: replace the hosts `enveil run --proxy` may send this secret
+    /// to, in every environment, e.g. ["api.stripe.com"]. An empty list stops
+    /// proxying it. Needs write access to the whole project.
+    pub proxy_hosts: Option<Vec<String>>,
 }
 
 #[tool_router]
@@ -283,7 +287,7 @@ impl McpTools {
 
     /// List secret keys without disclosing any value.
     #[tool(
-        description = "List the secret keys in a project and which environments have a value. Returns key names only, never values."
+        description = "List the secret keys in a project, which environments have a value, and any allowed proxy hosts. Returns key names only, never values. A secret with allowed hosts is used through `enveil run --proxy` and never disclosed to the child process."
     )]
     pub async fn list_secrets(
         &self,
@@ -320,7 +324,11 @@ impl McpTools {
                 } else {
                     set_in
                 };
-                format!("{} [{}]", s.key, set_in)
+                if s.proxy_hosts.is_empty() {
+                    format!("{} [{}]", s.key, set_in)
+                } else {
+                    format!("{} [{}] → {}", s.key, set_in, s.proxy_hosts.join(", "))
+                }
             })
             .collect::<Vec<_>>()
             .join("\n");
@@ -364,7 +372,7 @@ impl McpTools {
 
     /// Create or update one secret value.
     #[tool(
-        description = "Create or replace a secret value in one environment. The previous value is archived, not discarded."
+        description = "Create or replace a secret value in one environment. The previous value is archived, not discarded. Optionally set proxy_hosts: a secret with allowed hosts is used through `enveil run --proxy` and never disclosed to the child process."
     )]
     pub async fn set_secret(
         &self,
@@ -380,6 +388,14 @@ impl McpTools {
                 Capability::Write,
             )
             .await?;
+        // The hosts apply in every environment, so a grant on this one
+        // environment is not enough to change them. Checked before the value
+        // is written, so a refusal does not leave half the call applied.
+        if params.0.proxy_hosts.is_some() {
+            caller
+                .require_project(project.id, Capability::Write)
+                .map_err(|_| denied(&caller, "change proxy hosts of", &project.slug, "*"))?;
+        }
 
         let version = crate::server::secret::set(
             &self.state.db,
@@ -395,12 +411,28 @@ impl McpTools {
         .await
         .map_err(to_mcp_error)?;
 
-        // The value is deliberately not echoed back: a tool result is written
-        // into a transcript, and this one would put the secret there.
-        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+        let mut text = format!(
             "Wrote {} in {}/{} as version {}.",
             params.0.key, project.slug, environment.slug, version
-        ))]))
+        );
+        if let Some(hosts) = &params.0.proxy_hosts {
+            crate::server::secret::set_proxy_hosts(
+                &self.state.db,
+                caller.org(),
+                caller.principal(),
+                project.id,
+                &params.0.key,
+                hosts,
+                None,
+            )
+            .await
+            .map_err(to_mcp_error)?;
+            text.push_str(&format!(" Proxy hosts: {}.", hosts.join(", ")));
+        }
+
+        // The value is deliberately not echoed back: a tool result is written
+        // into a transcript, and this one would put the secret there.
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     /// A secret's history. Metadata only — no values.

@@ -26,8 +26,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy -p enveil --no-default-features --features server --all-targets -- -D warnings
-      - run: cargo clippy -p enveil-core -p enveil-cli --all-targets -- -D warnings
+      - run: cargo clippy -p enveil-core -p enveil-cli -p enveil-proxy --all-targets -- -D warnings
       - run: cargo check -p enveil --target wasm32-unknown-unknown --no-default-features --features web
       - run: cargo test -p enveil --no-default-features --features server
       # The domain crate and the CLI need no database.
-      - run: cargo test -p enveil-core -p enveil-cli
+      - run: cargo test -p enveil-core -p enveil-cli -p enveil-proxy

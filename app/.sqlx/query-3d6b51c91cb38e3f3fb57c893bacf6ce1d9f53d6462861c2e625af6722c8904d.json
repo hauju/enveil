@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id, s.key, s.note, s.proxy_hosts,\n                  COALESCE(ARRAY_AGG(v.environment_id) FILTER (WHERE v.environment_id IS NOT NULL), '{}')\n                    AS \"set_in!: Vec<Uuid>\"\n           FROM secrets s\n           LEFT JOIN secret_values v ON v.secret_id = s.id\n           WHERE s.project_id = $1\n           GROUP BY s.id, s.key, s.note, s.proxy_hosts\n           ORDER BY s.key",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "note",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "proxy_hosts",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 4,
+        "name": "set_in!: Vec<Uuid>",
+        "type_info": "UuidArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "3d6b51c91cb38e3f3fb57c893bacf6ce1d9f53d6462861c2e625af6722c8904d"
+}

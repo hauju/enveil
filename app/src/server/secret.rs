@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 
 use enveil_core::audit::AuditAction;
 use enveil_core::identity::{Principal, ReadLimits};
+use enveil_core::proxy::validate_host;
 use enveil_core::secret::{SecretVersion, validate_key};
 use uuid::Uuid;
 
@@ -79,6 +80,17 @@ pub struct SecretSummary {
     /// Environment ids that have a value, so the UI can show which cells are
     /// filled without decrypting anything.
     pub set_in: Vec<Uuid>,
+    /// Hosts `enveil run --proxy` may send this secret to. Empty means the
+    /// secret is handed to the child as its real value.
+    pub proxy_hosts: Vec<String>,
+}
+
+/// One secret in an environment, for `enveil run --proxy`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ManifestEntry {
+    pub key: String,
+    pub value: String,
+    pub proxy_hosts: Vec<String>,
 }
 
 /// Create or replace a secret's value in one environment.
@@ -285,10 +297,37 @@ pub async fn export(
     master: &[u8; 32],
     source_ip: Option<&str>,
 ) -> Result<BTreeMap<String, String>, AppError> {
+    let entries = manifest(
+        db,
+        ctx,
+        actor,
+        project_id,
+        environment_id,
+        master,
+        source_ip,
+    )
+    .await?;
+    Ok(entries.into_iter().map(|e| (e.key, e.value)).collect())
+}
+
+/// Every secret in one environment with the hosts it may be sent to — what
+/// `enveil run --proxy` needs to decide which values the child sees.
+///
+/// The bulk read behind [`export`] too, so both are metered and recorded as
+/// one `EnvironmentExported`.
+pub async fn manifest(
+    db: &Database,
+    ctx: &OrgContext,
+    actor: Principal,
+    project_id: Uuid,
+    environment_id: Uuid,
+    master: &[u8; 32],
+    source_ip: Option<&str>,
+) -> Result<Vec<ManifestEntry>, AppError> {
     let dek = project::data_key(db, ctx, project_id, master).await?;
 
     let rows = sqlx::query!(
-        r#"SELECT s.key, v.ciphertext
+        r#"SELECT s.key, s.proxy_hosts, v.ciphertext
            FROM secret_values v
            JOIN secrets s ON s.id = v.secret_id
            WHERE s.project_id = $1 AND v.environment_id = $2
@@ -319,10 +358,14 @@ pub async fn export(
     )
     .await?;
 
-    let mut out = BTreeMap::new();
+    let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let value = decrypt_value(&row.ciphertext, &dek, environment_id, &row.key)?;
-        out.insert(row.key, value);
+        out.push(ManifestEntry {
+            key: row.key,
+            value,
+            proxy_hosts: row.proxy_hosts,
+        });
     }
 
     audit::record_disclosure(
@@ -343,6 +386,62 @@ pub async fn export(
     Ok(out)
 }
 
+/// Replace the hosts a secret may be sent to through the proxy.
+///
+/// Project-wide, not per environment: the key is the same credential's name
+/// everywhere. Audited because adding a host widens where a value can go.
+pub async fn set_proxy_hosts(
+    db: &Database,
+    ctx: &OrgContext,
+    actor: Principal,
+    project_id: Uuid,
+    key: &str,
+    hosts: &[String],
+    source_ip: Option<&str>,
+) -> Result<(), AppError> {
+    ctx.require_role(Role::Member)?;
+    project::get(db, ctx, project_id).await?;
+
+    let mut clean: Vec<String> = Vec::with_capacity(hosts.len());
+    for host in hosts {
+        let host = validate_host(host).map_err(|e| AppError::Validation(e.to_string()))?;
+        if !clean.contains(&host) {
+            clean.push(host);
+        }
+    }
+
+    let updated = sqlx::query!(
+        r#"UPDATE secrets SET proxy_hosts = $1, updated_at = NOW()
+           WHERE project_id = $2 AND key = $3"#,
+        &clean,
+        project_id,
+        key
+    )
+    .execute(&db.pool)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(AppError::NotFound);
+    }
+
+    audit::record(
+        db,
+        Record {
+            org_id: ctx.org_id(),
+            actor,
+            action: AuditAction::SecretProxyHostsChanged,
+            project_id: Some(project_id),
+            environment_id: None,
+            secret_key: Some(key),
+            secret_version: None,
+            source_ip,
+        },
+    )
+    .await;
+
+    Ok(())
+}
+
 /// Secret metadata for a project. Decrypts nothing, so it is not an audited
 /// read: listing key names discloses no secret material.
 pub async fn list(
@@ -354,13 +453,13 @@ pub async fn list(
     project::get(db, ctx, project_id).await?;
 
     let rows = sqlx::query!(
-        r#"SELECT s.id, s.key, s.note,
+        r#"SELECT s.id, s.key, s.note, s.proxy_hosts,
                   COALESCE(ARRAY_AGG(v.environment_id) FILTER (WHERE v.environment_id IS NOT NULL), '{}')
                     AS "set_in!: Vec<Uuid>"
            FROM secrets s
            LEFT JOIN secret_values v ON v.secret_id = s.id
            WHERE s.project_id = $1
-           GROUP BY s.id, s.key, s.note
+           GROUP BY s.id, s.key, s.note, s.proxy_hosts
            ORDER BY s.key"#,
         project_id
     )
@@ -374,6 +473,7 @@ pub async fn list(
             key: row.key,
             note: row.note,
             set_in: row.set_in,
+            proxy_hosts: row.proxy_hosts,
         })
         .collect())
 }

@@ -45,3 +45,15 @@ pub async fn environment_for(
     caller.require(project.id, environment.id, capability)?;
     Ok((project, environment))
 }
+
+/// Resolve a project and confirm the caller holds `capability` on all of it.
+pub async fn project_for(
+    db: &Database,
+    caller: &Caller,
+    project_slug: &str,
+    capability: Capability,
+) -> Result<Project, AppError> {
+    let project = project_by_slug(db, caller, project_slug).await?;
+    caller.require_project(project.id, capability)?;
+    Ok(project)
+}

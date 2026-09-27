@@ -27,6 +27,17 @@ pub struct Environment {
 pub struct Secret {
     pub key: String,
     pub note: Option<String>,
+    /// Absent from servers that predate the proxy.
+    #[serde(default)]
+    pub proxy_hosts: Vec<String>,
+}
+
+/// One secret for `run --proxy`: its value and where it may be sent.
+#[derive(Debug, Deserialize)]
+pub struct ManifestEntry {
+    pub key: String,
+    pub value: String,
+    pub proxy_hosts: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -170,6 +181,40 @@ impl Client {
             .text()
             .await?;
         crate::dotenv::parse(&text)
+    }
+
+    /// Every value with its allowed proxy hosts. Recorded like an export.
+    pub async fn manifest(&self, project: &str, environment: &str) -> Result<Vec<ManifestEntry>> {
+        let response = self
+            .http
+            .get(self.url(&format!(
+                "/api/v1/projects/{project}/environments/{environment}/manifest"
+            )))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .context("contacting the server")?;
+        Ok(Self::check(response, "reading the environment")
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// Replace the hosts a secret may be sent to through the proxy, in every
+    /// environment of the project.
+    pub async fn set_proxy_hosts(&self, project: &str, key: &str, hosts: &[String]) -> Result<()> {
+        let response = self
+            .http
+            .put(self.url(&format!(
+                "/api/v1/projects/{project}/secrets/{key}/proxy-hosts"
+            )))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({ "hosts": hosts }))
+            .send()
+            .await
+            .context("contacting the server")?;
+        Self::check(response, &format!("setting the proxy hosts of {key}")).await?;
+        Ok(())
     }
 
     pub async fn get(&self, project: &str, environment: &str, key: &str) -> Result<String> {

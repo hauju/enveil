@@ -50,6 +50,7 @@ enveil login                         # browser sign-in; token goes to the OS key
 enveil list                          # key names; no values fetched
 enveil get DATABASE_URL              # one value, recorded in the trail
 enveil run -- cargo test             # secrets in the child's environment only
+enveil run --proxy -- npm run dev    # proxied secrets as placeholders (below)
 enveil history DATABASE_URL          # every value it has held, no values fetched
 enveil rollback DATABASE_URL 3       # undo a bad rotation without seeing it
 enveil pull                          # write .env (0600) when you must
@@ -81,6 +82,46 @@ descriptions say which calls disclose credentials and that they are attributed,
 so a model can prefer the ones that do not. A project the identity holds no
 scope for is reported as absent rather than forbidden, so an agent cannot map
 the organization by guessing slugs.
+
+### Using a secret without seeing it
+
+`enveil run` puts real values in the child's environment, so an agent that can
+run commands can also run `env`. For a secret that is only ever sent to known
+APIs, give it allowed hosts:
+
+```sh
+enveil hosts STRIPE_SECRET_KEY api.stripe.com   # or: enveil set KEY --hosts a,b
+enveil hosts STRIPE_SECRET_KEY                  # show them; --clear removes them
+enveil run --proxy -- npm run dev
+```
+
+With `--proxy`, a secret that has allowed hosts reaches the command as a random
+placeholder (`__enveil_STRIPE_SECRET_KEY_…__`). `enveil` stays running as a
+local HTTPS proxy, points the child at it (`HTTPS_PROXY` and friends) and at a
+CA bundle that trusts it (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`,
+`REQUESTS_CA_BUNDLE`, …), and swaps the placeholder for the value only on
+requests to those hosts. Secrets without hosts are passed as they are — the
+application still needs its `DATABASE_URL`. Every substitution is printed as
+key, method, host and path; a placeholder sent anywhere else goes out unchanged
+and is reported.
+
+The hosts are stored on the server, per secret, and changing them needs write
+access to the whole project. An agent editing the repository cannot add a host
+of its own.
+
+What is substituted: request headers, the path and the query string
+(percent-encoded), and `Authorization: Basic`, which is decoded, substituted and
+re-encoded because SDKs encode `user:pass` before the request is sent. Request
+bodies are never touched, and plain `http://` requests are forwarded without
+substitution. The proxy refuses private, loopback and link-local upstreams, so
+it is not a way to the metadata service. Its CA is generated once per machine
+in `~/.config/enveil/proxy-ca` (or `$XDG_CONFIG_HOME/enveil/proxy-ca`) and only
+its owner can read the key.
+
+The limit is plain: the values are in `enveil`'s memory on the same machine as
+the agent. This stops an agent from printing a credential; it does not stop a
+process with the rights to read another process's memory. Running the proxy on
+the server, so the values never reach the agent's machine, is the next step.
 
 ### CI without a stored token
 
@@ -121,6 +162,7 @@ curl -H "Authorization: Bearer $ENVEIL_TOKEN" \
 | `app/` | Dioxus 0.7 fullstack app: dashboard, MCP server, token API, auth |
 | `crates/enveil-core/` | Domain types and rules — scopes, capabilities, audit actions. No database, no HTTP |
 | `crates/enveil-cli/` | The `enveil` binary |
+| `crates/enveil-proxy/` | The credential-injecting HTTPS proxy behind `enveil run --proxy`. No enveil client or server types |
 
 Auth, crypto and SMTP come from [oxidt-kit](https://github.com/oxidt/oxidt-kit) by
 pinned tag, so a fix lands once rather than once per app.

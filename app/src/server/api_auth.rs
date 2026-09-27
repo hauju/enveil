@@ -276,6 +276,30 @@ impl Caller {
             }
         }
     }
+
+    /// Whether the caller may perform `capability` on the whole project — for
+    /// settings that apply to every environment at once, such as a secret's
+    /// proxy hosts. A machine identity needs a project-wide scope; one narrowed
+    /// to `dev` must not change how `prod` is used.
+    pub fn require_project(
+        &self,
+        project_id: uuid::Uuid,
+        capability: enveil_core::identity::Capability,
+    ) -> Result<(), AppError> {
+        match self {
+            Self::User(_) => Ok(()),
+            Self::Machine(auth) => {
+                if auth
+                    .identity
+                    .permits_project(chrono::Utc::now(), project_id, capability)
+                {
+                    Ok(())
+                } else {
+                    Err(AppError::Unauthorized)
+                }
+            }
+        }
+    }
 }
 
 /// Authenticate an API caller that may be either a person or a machine.

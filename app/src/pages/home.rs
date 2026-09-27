@@ -470,10 +470,10 @@ fn Limits() -> Element {
                     {crate::i18n::tr("what it does not do (yet)")}
                 }
                 p { class: "text-lg leading-relaxed mb-4",
-                    {crate::i18n::tr("An agent allowed to run commands can still run enveil run -- env and print what it was given. enveil bounds how much it can read, how fast, and makes every read attributable — it does not yet let an agent use a secret without seeing it.")}
+                    {crate::i18n::tr("The proxy behind enveil run --proxy runs on the agent's machine. It stops an agent from printing a secret it was given; it does not stop a process with the rights to read enveil's memory. Substitution covers headers and the URL, not request bodies.")}
                 }
                 p { class: "text-base-content/60 leading-relaxed",
-                    {crate::i18n::tr("That needs a credential-injecting proxy, and it is the next thing on the roadmap. Until then: give agents dev, keep prod for people and CI.")}
+                    {crate::i18n::tr("Running the proxy on the server, so values never reach the agent's machine, is the next step. Until then: give agents dev, and let prod reach them only through the proxy.")}
                 }
             }
         }

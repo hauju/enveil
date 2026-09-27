@@ -997,6 +997,96 @@ mod tests {
         );
     }
 
+    /// The manifest is the export plus each secret's proxy hosts, under the
+    /// same scope rule: the environment the identity was granted, no other.
+    #[sqlx::test]
+    async fn the_manifest_carries_values_and_proxy_hosts_for_the_scoped_environment(pool: PgPool) {
+        let (token, project) =
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Read).await;
+        let base = serve(pool).await;
+        let manifest = |environment: &'static str| {
+            client()
+                .get(format!(
+                    "{base}/api/v1/projects/{project}/environments/{environment}/manifest"
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .send()
+        };
+
+        let granted = manifest("dev").await.unwrap();
+        assert_eq!(granted.status(), 200);
+        let body: serde_json::Value = granted.json().await.unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!([
+                { "key": "DATABASE_URL", "value": "postgres://seeded", "proxy_hosts": [] }
+            ])
+        );
+
+        assert_eq!(manifest("prod").await.unwrap().status(), 401);
+    }
+
+    /// Proxy hosts apply in every environment, so an identity granted Write on
+    /// `dev` alone must not be able to add a host that `prod` values then go to.
+    #[sqlx::test]
+    async fn proxy_hosts_need_write_on_the_whole_project(pool: PgPool) {
+        let db = Database::from_pool(pool.clone());
+        let (token, project) =
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Write).await;
+        let base = serve(pool).await;
+        let put = |hosts: serde_json::Value| {
+            client()
+                .put(format!(
+                    "{base}/api/v1/projects/{project}/secrets/DATABASE_URL/proxy-hosts"
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .json(&serde_json::json!({ "hosts": hosts }))
+                .send()
+        };
+
+        let refused = put(serde_json::json!(["evil.example"])).await.unwrap();
+        assert_eq!(refused.status(), 401, "a dev-only grant is not enough");
+
+        sqlx::query("UPDATE machine_identity_scopes SET environment_id = NULL")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+
+        let invalid = put(serde_json::json!(["https://api.stripe.com/v1"]))
+            .await
+            .unwrap();
+        assert_eq!(invalid.status(), 400);
+
+        let saved = put(serde_json::json!([" API.Stripe.com ", "api.stripe.com"]))
+            .await
+            .unwrap();
+        assert_eq!(saved.status(), 204);
+
+        let listed: serde_json::Value = client()
+            .get(format!(
+                "{base}/api/v1/projects/{project}/environments/dev/secrets"
+            ))
+            .header("authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            listed[0]["proxy_hosts"],
+            serde_json::json!(["api.stripe.com"])
+        );
+
+        let recorded: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM audit_events WHERE action = 'secret_proxy_hosts_changed'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(recorded, 1);
+    }
+
     /// Without a credential the API says so plainly, rather than behaving as if
     /// the resource did not exist — an unauthenticated CLI should be told to
     /// log in.

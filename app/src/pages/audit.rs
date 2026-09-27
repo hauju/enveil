@@ -146,6 +146,7 @@ fn humanize(action: &str) -> String {
         "secret_created" => "created secret",
         "secret_updated" => "updated secret",
         "secret_deleted" => "deleted secret",
+        "secret_proxy_hosts_changed" => "changed proxy hosts",
         "environment_exported" => "exported environment",
         "project_created" => "created project",
         "project_deleted" => "deleted project",

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE secrets SET proxy_hosts = $1, updated_at = NOW()\n           WHERE project_id = $2 AND key = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "73f9c4102114298a80f860e4f0c252818b339afef0ddd4a812e912f352d31be7"
+}

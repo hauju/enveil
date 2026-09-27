@@ -36,6 +36,8 @@ pub struct SecretInfo {
     pub note: Option<String>,
     /// Environment ids that hold a value.
     pub set_in: Vec<String>,
+    /// Hosts `enveil run --proxy` may send this secret to.
+    pub proxy_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -214,6 +216,7 @@ pub async fn list_secrets(
             key: s.key,
             note: s.note,
             set_in: s.set_in.iter().map(uuid::Uuid::to_string).collect(),
+            proxy_hosts: s.proxy_hosts,
         })
         .collect())
 }
@@ -242,6 +245,29 @@ pub async fn set_secret(
     )
     .await?;
     Ok(version)
+}
+
+/// Replace the hosts a secret may be sent to through the proxy.
+#[post("/api/secrets/proxy-hosts", session: auth::UserSession)]
+pub async fn set_proxy_hosts(
+    org_id: Option<String>,
+    project_id: String,
+    key: String,
+    hosts: Vec<String>,
+) -> Result<(), ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    crate::server::secret::set_proxy_hosts(
+        &state.db,
+        &ctx,
+        actor(&ctx),
+        project_id,
+        &key,
+        &hosts,
+        None,
+    )
+    .await?;
+    Ok(())
 }
 
 /// Reveal one secret value.

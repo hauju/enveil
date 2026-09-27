@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 enveil-core = { path = "../enveil-core" }
+# `enveil run --proxy`: the child gets placeholders, the proxy the values.
+enveil-proxy = { path = "../enveil-proxy" }
 clap = { version = "4.5", features = ["derive", "env"] }
 # rustls rather than native-tls: it keeps the binary off OpenSSL, so a static
 # build drops into a scratch CI image without a system library to match.
@@ -20,7 +22,7 @@ reqwest = { version = "0.12", default-features = false, features = [
     "json",
     "rustls-tls",
 ] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "process"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = "0.9"
@@ -33,3 +35,9 @@ rand = "0.9"
 sha2 = "0.10"
 # `enveil set KEY` prompts for the value without echoing it.
 rpassword = "7"
+# Where the proxy's local CA lives: $XDG_CONFIG_HOME, or ~/.config.
+etcetera = "0.8"
+
+[target.'cfg(unix)'.dependencies]
+# Forwarding SIGINT/SIGTERM to the child `run --proxy` has to keep alive.
+libc = "0.2"

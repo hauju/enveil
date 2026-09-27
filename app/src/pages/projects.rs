@@ -11,7 +11,7 @@ use crate::components::toast::{ToastLevel, show_toast};
 use crate::routes::Route;
 use crate::secrets::{
     EnvironmentInfo, ProjectInfo, SecretInfo, create_project, delete_secret, list_environments,
-    list_projects, list_secrets, reveal_secret, set_secret,
+    list_projects, list_secrets, reveal_secret, set_proxy_hosts, set_secret,
 };
 
 #[component]
@@ -326,6 +326,35 @@ fn SecretRow(
     // Revealed values are held per row and dropped when the row re-renders, so
     // a plaintext secret does not linger on screen after a refresh.
     let revealed = use_signal(|| None::<(String, String)>);
+    // The comma-separated draft while the proxy hosts are being edited.
+    let mut hosts_draft = use_signal(|| None::<String>);
+
+    let save_hosts = {
+        let project_id = project_id.clone();
+        let key = secret.key.clone();
+        move |_| {
+            let Some(draft) = hosts_draft.peek().clone() else {
+                return;
+            };
+            let hosts: Vec<String> = draft
+                .split(',')
+                .map(|h| h.trim().to_string())
+                .filter(|h| !h.is_empty())
+                .collect();
+            let project_id = project_id.clone();
+            let key = key.clone();
+            spawn(async move {
+                match set_proxy_hosts(None, project_id, key.clone(), hosts).await {
+                    Ok(()) => {
+                        hosts_draft.set(None);
+                        show_toast(format!("{key} proxy hosts saved"), ToastLevel::Success);
+                        on_changed.call(());
+                    }
+                    Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                }
+            });
+        }
+    };
 
     let remove = {
         let project_id = project_id.clone();
@@ -351,6 +380,44 @@ fn SecretRow(
                 code { class: "font-mono text-sm", "{secret.key}" }
                 if let Some(note) = secret.note.clone() {
                     div { class: "text-xs text-base-content/60", "{note}" }
+                }
+                if let Some(draft) = hosts_draft() {
+                    div { class: "flex gap-1 mt-1",
+                        input {
+                            r#type: "text",
+                            class: "input input-bordered input-xs font-mono w-56",
+                            placeholder: "api.stripe.com, api.example.com",
+                            value: "{draft}",
+                            oninput: move |e| hosts_draft.set(Some(e.value())),
+                        }
+                        button { class: "btn btn-primary btn-xs", onclick: save_hosts,
+                            {crate::i18n::tr("Save")}
+                        }
+                        button {
+                            class: "btn btn-ghost btn-xs",
+                            onclick: move |_| hosts_draft.set(None),
+                            {crate::i18n::tr("Cancel")}
+                        }
+                    }
+                } else {
+                    div { class: "flex flex-wrap items-center gap-1 mt-1",
+                        for host in secret.proxy_hosts.clone() {
+                            span { class: "badge badge-ghost badge-sm font-mono", "{host}" }
+                        }
+                        button {
+                            class: "btn btn-ghost btn-xs",
+                            title: crate::i18n::tr("Hosts enveil run --proxy may send this secret to"),
+                            onclick: {
+                                let joined = secret.proxy_hosts.join(", ");
+                                move |_| hosts_draft.set(Some(joined.clone()))
+                            },
+                            if secret.proxy_hosts.is_empty() {
+                                {crate::i18n::tr("Proxy hosts")}
+                            } else {
+                                {crate::i18n::tr("Edit")}
+                            }
+                        }
+                    }
                 }
             }
             for environment in environments.clone() {

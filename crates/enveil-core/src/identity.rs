@@ -185,6 +185,23 @@ impl MachineIdentity {
                 .iter()
                 .any(|scope| scope.allows(project_id, environment_id, capability))
     }
+
+    /// Whether this identity holds `capability` on every environment of a
+    /// project — what a project-wide setting such as a secret's proxy hosts
+    /// needs. A grant narrowed to `dev` must not change how `prod` is used.
+    pub fn permits_project(
+        &self,
+        now: DateTime<Utc>,
+        project_id: Uuid,
+        capability: Capability,
+    ) -> bool {
+        self.is_active(now)
+            && self.scopes.iter().any(|scope| {
+                scope.project_id == project_id
+                    && scope.environment_id.is_none()
+                    && scope.capability.permits(capability)
+            })
+    }
 }
 
 /// Who performed an action. Audit entries and secret versions attribute to this
@@ -295,6 +312,25 @@ mod tests {
         assert_eq!(id.read_limits().per_minute, DEFAULT_MAX_READS_PER_MINUTE);
         id.max_reads_per_minute = Some(5);
         assert_eq!(id.read_limits().per_minute, 5);
+    }
+
+    #[test]
+    fn a_project_wide_setting_needs_a_project_wide_grant() {
+        let project = Uuid::new_v4();
+        let narrowed = identity(vec![Scope {
+            project_id: project,
+            environment_id: Some(Uuid::new_v4()),
+            capability: Capability::Write,
+        }]);
+        assert!(!narrowed.permits_project(Utc::now(), project, Capability::Write));
+
+        let wide = identity(vec![Scope {
+            project_id: project,
+            environment_id: None,
+            capability: Capability::Write,
+        }]);
+        assert!(wide.permits_project(Utc::now(), project, Capability::Write));
+        assert!(!wide.permits_project(Utc::now(), Uuid::new_v4(), Capability::Write));
     }
 
     #[test]

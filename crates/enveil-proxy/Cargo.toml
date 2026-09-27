@@ -1,0 +1,31 @@
+[package]
+name = "enveil-proxy"
+description = "Local HTTPS proxy that swaps enveil placeholders for secret values on requests to allowed hosts."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+percent-encoding = "2"
+rand = "0.9"
+rcgen = "0.14"
+# ring, not aws-lc-rs: it is what reqwest already compiles in for the CLI.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+time = "0.3"
+tokio = { version = "1", features = ["net", "rt", "macros", "sync"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+# Full root certificates, not just trust anchors: the bundle handed to the
+# child replaces its system store and must be PEM certificates.
+webpki-root-certs = "1"
+webpki-roots = "1"
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
