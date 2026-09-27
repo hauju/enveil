@@ -13,8 +13,8 @@
 //! same function that decrypts, never left to the handler, so a new endpoint
 //! cannot read a secret without also recording it.
 
-use oxconf_core::audit::{AuditAction, AuditEvent};
-use oxconf_core::identity::Principal;
+use enveil_core::audit::{AuditAction, AuditEvent};
+use enveil_core::identity::Principal;
 use uuid::Uuid;
 
 use crate::models::AppError;

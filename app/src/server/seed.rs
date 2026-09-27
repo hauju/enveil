@@ -1,4 +1,4 @@
-//! `oxconf seed-demo` — a local development fixture.
+//! `enveil seed-demo` — a local development fixture.
 //!
 //! Creates a user, a project with the default environments, a couple of
 //! secrets, and a machine identity scoped to `dev`, then prints the token. It
@@ -8,7 +8,7 @@
 //! Debug builds only: it is compiled out of `--release`, so there is no path by
 //! which a deployment can be made to mint a credential from the command line.
 
-use oxconf_core::identity::{Capability, Principal, Scope};
+use enveil_core::identity::{Capability, Principal, Scope};
 
 use crate::models::AppError;
 use crate::server::org_context::OrgContext;
@@ -48,7 +48,7 @@ pub async fn run(state: &AppState) -> Result<(), AppError> {
                 &state.db,
                 &ctx,
                 "Demo API",
-                Some("Seeded by `oxconf seed-demo`"),
+                Some("Seeded by `enveil seed-demo`"),
                 &state.secrets.encryption_key,
             )
             .await?
@@ -117,7 +117,7 @@ pub async fn run(state: &AppState) -> Result<(), AppError> {
     println!();
     println!("Machine identity 'seed-agent', scoped to dev (read+write):");
     println!();
-    println!("  export OXCONF_TOKEN={}", minted.token);
+    println!("  export ENVEIL_TOKEN={}", minted.token);
     println!();
     println!("The token is not stored and will not be shown again.");
     Ok(())

@@ -1,11 +1,11 @@
 [package]
-name = "oxconf"
+name = "enveil"
 description = "Fullstack Dioxus 0.7 SaaS template with FerrisKey auth, PostgreSQL, and embedded docs."
 readme = "README.md"
-# The CLI in crates/oxconf-cli owns the `oxconf` binary name — that is what a
+# The CLI in crates/enveil-cli owns the `enveil` binary name — that is what a
 # developer types. Naming this one too would have the two overwrite each other
 # in the shared target directory.
-default-run = "oxconf-server"
+default-run = "enveil-server"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
@@ -13,13 +13,13 @@ license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "oxconf-server"
+name = "enveil-server"
 path = "src/main.rs"
 
 [dependencies]
 # Domain types and rules, kept out of the app crate so they stay testable
 # without a database.
-oxconf-core = { path = "../crates/oxconf-core" }
+enveil-core = { path = "../crates/enveil-core" }
 
 # Framework
 dioxus = { version = "0.7.10", features = ["router", "fullstack"] }

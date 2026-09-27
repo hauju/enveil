@@ -1,5 +1,5 @@
 {
-  "app_name": "oxconf",
+  "app_name": "enveil",
   "bundle_version": "0.1.0",
   "crates": [
     "oxidt-auth",

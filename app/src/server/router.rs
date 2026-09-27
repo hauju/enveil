@@ -775,7 +775,7 @@ mod tests {
     /// environment ids, so a test can aim at the one it was not granted.
     async fn seed_machine_identity(
         pool: &PgPool,
-        capability: oxconf_core::identity::Capability,
+        capability: enveil_core::identity::Capability,
     ) -> (String, String) {
         let db = Database::from_pool(pool.clone());
         let user = crate::server::test_support::seed_user(&db, "agent-owner").await;
@@ -803,7 +803,7 @@ mod tests {
             crate::server::secret::set(
                 &db,
                 &ctx,
-                oxconf_core::identity::Principal::User(user),
+                enveil_core::identity::Principal::User(user),
                 project.id,
                 environment,
                 "DATABASE_URL",
@@ -819,7 +819,7 @@ mod tests {
             &db,
             &ctx,
             "dev-only-agent",
-            &[oxconf_core::identity::Scope {
+            &[enveil_core::identity::Scope {
                 project_id: project.id,
                 environment_id: Some(dev),
                 capability,
@@ -840,7 +840,7 @@ mod tests {
     #[sqlx::test]
     async fn an_agent_scoped_to_dev_cannot_read_production(pool: PgPool) {
         let (token, project) =
-            seed_machine_identity(&pool, oxconf_core::identity::Capability::Read).await;
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Read).await;
         let base = serve(pool).await;
         let session = mcp_handshake(&base, &token, "2025-06-18").await;
 
@@ -890,7 +890,7 @@ mod tests {
     #[sqlx::test]
     async fn a_read_scoped_agent_cannot_write(pool: PgPool) {
         let (token, project) =
-            seed_machine_identity(&pool, oxconf_core::identity::Capability::Read).await;
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Read).await;
         let base = serve(pool).await;
         let session = mcp_handshake(&base, &token, "2025-06-18").await;
 
@@ -925,7 +925,7 @@ mod tests {
     #[sqlx::test]
     async fn revoking_an_identity_ends_an_open_session(pool: PgPool) {
         let (token, project) =
-            seed_machine_identity(&pool, oxconf_core::identity::Capability::Read).await;
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Read).await;
         let db = Database::from_pool(pool.clone());
         let base = serve(pool).await;
         let session = mcp_handshake(&base, &token, "2025-06-18").await;
@@ -964,7 +964,7 @@ mod tests {
     #[sqlx::test]
     async fn the_token_api_exports_only_the_scoped_environment(pool: PgPool) {
         let (token, project) =
-            seed_machine_identity(&pool, oxconf_core::identity::Capability::Read).await;
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Read).await;
         let base = serve(pool).await;
 
         let granted = client()
@@ -1018,7 +1018,7 @@ mod tests {
     async fn the_token_api_throttles_a_runaway_identity(pool: PgPool) {
         let db = Database::from_pool(pool.clone());
         let (token, project) =
-            seed_machine_identity(&pool, oxconf_core::identity::Capability::Read).await;
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Read).await;
 
         // Tighten the budget to a single secret so the second read is over it.
         sqlx::query("UPDATE machine_identities SET max_reads_per_minute = 1")
@@ -1079,7 +1079,7 @@ mod tests {
         assert_eq!(status, 200);
         let body = body.expect("initialize returned no JSON-RPC payload");
         assert_eq!(body["result"]["protocolVersion"], "2025-06-18");
-        assert_eq!(body["result"]["serverInfo"]["name"], "oxconf");
+        assert_eq!(body["result"]["serverInfo"]["name"], "enveil");
     }
 
     #[sqlx::test]

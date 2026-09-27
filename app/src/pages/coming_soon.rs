@@ -26,7 +26,7 @@ pub fn ComingSoon() -> Element {
                         height: 144,
                         style: "object-fit: contain;",
                         class: "landing-hero-rise hero-delay-1 mb-10",
-                        alt: "oxconf",
+                        alt: "enveil",
                     }
 
                     h1 { class: "landing-hero-rise hero-delay-2 text-4xl sm:text-5xl font-black tracking-tight mb-5",

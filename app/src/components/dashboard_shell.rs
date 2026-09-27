@@ -75,7 +75,7 @@ pub fn DashboardShell() -> Element {
                             div { class: "flex-1",
                                 span { class: "inline-flex items-center gap-2 text-lg font-semibold tracking-tight",
                                     crate::components::brand_logo::BrandLogo { size: 28 }
-                                    "oxconf"
+                                    "enveil"
                                 }
                             }
                         }
@@ -100,7 +100,7 @@ pub fn DashboardShell() -> Element {
                                     to: Route::Home {},
                                     class: "inline-flex items-center gap-2 text-xl font-semibold tracking-tight",
                                     crate::components::brand_logo::BrandLogo { size: 28 }
-                                    "oxconf"
+                                    "enveil"
                                 }
                             }
 

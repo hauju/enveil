@@ -65,7 +65,7 @@ pub fn parse(text: &str) -> Result<BTreeMap<String, String>> {
         let key = key.trim();
         // The server enforces this too; failing here means the whole push is
         // refused before any of it is applied.
-        oxconf_core::secret::validate_key(key)
+        enveil_core::secret::validate_key(key)
             .map_err(|e| anyhow::anyhow!(".env:{line_number}: {e}"))?;
 
         let mut value = value.trim().to_string();

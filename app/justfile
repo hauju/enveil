@@ -7,12 +7,12 @@ fmt:
     cargo fmt --all -- --check
 
 clippy:
-    cargo clippy -p oxconf --no-default-features --features server --all-targets -- -D warnings
+    cargo clippy -p enveil --no-default-features --features server --all-targets -- -D warnings
 
 # Mirrors the CI test jobs: the app crate needs the server feature selected
 # explicitly, since its default feature builds the wasm client.
 test:
-    cargo test -p oxconf --no-default-features --features server
+    cargo test -p enveil --no-default-features --features server
 
 check: fmt clippy test
 

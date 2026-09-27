@@ -1,9 +1,9 @@
 //! Federated trust: exchanging a CI provider's OIDC token for a short-lived
 //! machine identity.
 //!
-//! The problem this removes is recursive. An `oxm_` token stored in a CI
+//! The problem this removes is recursive. An `evl_` token stored in a CI
 //! provider's secret store is a long-lived credential sitting in someone
-//! else's database — exactly the arrangement oxconf exists to replace. A
+//! else's database — exactly the arrangement enveil exists to replace. A
 //! workflow can instead prove who it is with an OIDC token the provider mints
 //! per run, and trade that for an identity that expires in minutes.
 //!

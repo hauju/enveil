@@ -1,6 +1,6 @@
 //! English source strings and locale-independent formatting helpers.
 //!
-//! oxconf ships English only. `tr` is the identity function, kept so the call
+//! enveil ships English only. `tr` is the identity function, kept so the call
 //! sites inherited from the template stay put; swap in a catalog here if the
 //! product ever needs a second language.
 

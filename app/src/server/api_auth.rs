@@ -188,7 +188,7 @@ async fn resolve_jwt(
 
 /// An authenticated machine identity and the tenant it acts in.
 pub struct MachineAuth {
-    pub identity: oxconf_core::identity::MachineIdentity,
+    pub identity: enveil_core::identity::MachineIdentity,
     /// Resolved through the member who minted the identity, so an agent loses
     /// access when its creator leaves the organization.
     pub org: OrgContext,
@@ -214,10 +214,10 @@ impl Caller {
     }
 
     /// The principal recorded in secret versions and audit rows.
-    pub fn principal(&self) -> oxconf_core::identity::Principal {
+    pub fn principal(&self) -> enveil_core::identity::Principal {
         match self {
-            Self::User(auth) => oxconf_core::identity::Principal::User(auth.user.id),
-            Self::Machine(auth) => oxconf_core::identity::Principal::Machine(auth.identity.id),
+            Self::User(auth) => enveil_core::identity::Principal::User(auth.user.id),
+            Self::Machine(auth) => enveil_core::identity::Principal::Machine(auth.identity.id),
         }
     }
 
@@ -260,7 +260,7 @@ impl Caller {
         &self,
         project_id: uuid::Uuid,
         environment_id: uuid::Uuid,
-        capability: oxconf_core::identity::Capability,
+        capability: enveil_core::identity::Capability,
     ) -> Result<(), AppError> {
         match self {
             Self::User(_) => Ok(()),
@@ -280,7 +280,7 @@ impl Caller {
 
 /// Authenticate an API caller that may be either a person or a machine.
 ///
-/// The `oxm_` prefix decides which path runs, before any lookup: the two
+/// The `evl_` prefix decides which path runs, before any lookup: the two
 /// credential kinds live in different tables and a token is only ever valid in
 /// one of them.
 pub async fn authenticate_caller(
@@ -295,7 +295,7 @@ pub async fn authenticate_caller(
         .or_else(|| bearer_token(headers));
 
     if let Some(token) = presented
-        && token.starts_with(oxconf_core::identity::MACHINE_TOKEN_PREFIX)
+        && token.starts_with(enveil_core::identity::MACHINE_TOKEN_PREFIX)
     {
         let (identity, org) =
             crate::server::machine_identity::authenticate(&state.db, token).await?;

@@ -1,4 +1,4 @@
-//! HTTP client for the oxconf token API.
+//! HTTP client for the enveil token API.
 
 use std::collections::BTreeMap;
 
@@ -52,7 +52,7 @@ impl Client {
     pub fn new(base: &str, token: String) -> Result<Self> {
         Ok(Self {
             http: reqwest::Client::builder()
-                .user_agent(concat!("oxconf-cli/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("enveil-cli/", env!("CARGO_PKG_VERSION")))
                 // Without these, a server that drops packets hangs every
                 // command, including a `run` that someone is waiting on.
                 .connect_timeout(std::time::Duration::from_secs(10))

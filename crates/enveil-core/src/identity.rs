@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 /// Token prefix for machine identities, distinct from the `oat_` user API keys
 /// so a leaked token is identifiable on sight and in log scanners.
-pub const MACHINE_TOKEN_PREFIX: &str = "oxm_";
+pub const MACHINE_TOKEN_PREFIX: &str = "evl_";
 
 /// Secrets an identity may have disclosed to it per minute, unless its own row
 /// says otherwise.
@@ -234,7 +234,7 @@ mod tests {
             id: Uuid::nil(),
             org_id: Uuid::nil(),
             name: "agent".into(),
-            prefix: "oxm_abcd1234".into(),
+            prefix: "evl_abcd1234".into(),
             scopes,
             created_at: Utc::now(),
             created_by: Uuid::nil(),

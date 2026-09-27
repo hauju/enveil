@@ -1,5 +1,5 @@
 (() => {
-    window.__oxconfHeroCleanup?.();
+    window.__enveilHeroCleanup?.();
     const canvas = document.getElementById('vault-particles');
     const hero = canvas?.closest('.vault-hero');
     const ctx = canvas?.getContext('2d');
@@ -135,7 +135,7 @@
     hero.addEventListener('pointerleave', () => {
         pointer.x = pointer.y = -1000;
     }, { signal: listeners.signal });
-    canvas.addEventListener('oxconf-motion', event => {
+    canvas.addEventListener('enveil-motion', event => {
         paused = event.detail;
         hero.classList.toggle('vault-paused', paused);
         pointer.x = pointer.y = -1000;
@@ -153,14 +153,14 @@
     const themeObserver = new MutationObserver(() => { if (!moving()) draw(0); });
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
-    window.__oxconfHeroCleanup = () => {
+    window.__enveilHeroCleanup = () => {
         disposed = true;
         cancelAnimationFrame(frame);
         listeners.abort();
         sizeObserver.disconnect();
         intersection.disconnect();
         themeObserver.disconnect();
-        delete window.__oxconfHeroCleanup;
+        delete window.__enveilHeroCleanup;
     };
     resize();
     sync();

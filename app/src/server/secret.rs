@@ -17,9 +17,9 @@
 
 use std::collections::BTreeMap;
 
-use oxconf_core::audit::AuditAction;
-use oxconf_core::identity::{Principal, ReadLimits};
-use oxconf_core::secret::{SecretVersion, validate_key};
+use enveil_core::audit::AuditAction;
+use enveil_core::identity::{Principal, ReadLimits};
+use enveil_core::secret::{SecretVersion, validate_key};
 use uuid::Uuid;
 
 use crate::models::AppError;
@@ -713,7 +713,7 @@ mod tests {
     use super::*;
     use crate::server::org;
     use crate::server::test_support::seed_user;
-    use oxconf_core::audit::AuditAction;
+    use enveil_core::audit::AuditAction;
     use sqlx::PgPool;
 
     /// A project, its environments, and a context that may reach them.
@@ -806,10 +806,10 @@ mod tests {
             &db,
             &ctx,
             "reader",
-            &[oxconf_core::identity::Scope {
+            &[enveil_core::identity::Scope {
                 project_id: project,
                 environment_id: Some(dev),
-                capability: oxconf_core::identity::Capability::Read,
+                capability: enveil_core::identity::Capability::Read,
             }],
             None,
             None,

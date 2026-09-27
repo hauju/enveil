@@ -59,16 +59,16 @@ impl ProjectKey {
 /// A short, stable id for a master key: which `ENCRYPTION_KEY` wrapped a row.
 /// A hash, so it identifies the key without revealing anything usable.
 pub fn master_key_id(master: &[u8; KEY_LENGTH]) -> String {
-    let digest = crypto::sha256::hash_api_key(&format!("oxconf-master-key:{}", encode_key(master)));
+    let digest = crypto::sha256::hash_api_key(&format!("enveil-master-key:{}", encode_key(master)));
     digest[..16].to_string()
 }
 
 fn key_aad(project_id: Uuid, key_id: &str) -> String {
-    format!("oxconf:data-key:{project_id}:{key_id}")
+    format!("enveil:data-key:{project_id}:{key_id}")
 }
 
 fn value_aad(project_id: Uuid, environment_id: Uuid, key: &str) -> String {
-    format!("oxconf:value:{project_id}:{environment_id}:{key}")
+    format!("enveil:value:{project_id}:{environment_id}:{key}")
 }
 
 /// Mint a data key for a new project and return it wrapped under `master`.

@@ -1,7 +1,7 @@
-//! Project configuration: `.oxconf.toml`, plus the token.
+//! Project configuration: `.enveil.toml`, plus the token.
 //!
 //! The file is committed; it names a project and a default environment, which
-//! are not secrets. The token comes from `OXCONF_TOKEN` or the keychain and is
+//! are not secrets. The token comes from `ENVEIL_TOKEN` or the keychain and is
 //! never written to the file — a credential in a repository is the problem this tool exists to
 //! solve.
 
@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-pub const FILE_NAME: &str = ".oxconf.toml";
+pub const FILE_NAME: &str = ".enveil.toml";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectConfig {
-    /// Base URL of the oxconf deployment.
+    /// Base URL of the enveil deployment.
     pub server: String,
     /// Project slug.
     pub project: String,
@@ -23,7 +23,7 @@ pub struct ProjectConfig {
 }
 
 impl ProjectConfig {
-    /// Find `.oxconf.toml` in the current directory or any ancestor.
+    /// Find `.enveil.toml` in the current directory or any ancestor.
     ///
     /// Walking up matters for monorepos and for running a command from a
     /// subdirectory, which is where people actually are.
@@ -38,7 +38,7 @@ impl ProjectConfig {
                 return Ok((config, candidate));
             }
         }
-        bail!("No {FILE_NAME} found here or in any parent directory. Run `oxconf init` first.")
+        bail!("No {FILE_NAME} found here or in any parent directory. Run `enveil init` first.")
     }
 
     pub fn write(&self, path: &Path) -> Result<()> {
@@ -50,15 +50,15 @@ impl ProjectConfig {
 
 /// Resolve the API token.
 ///
-/// `OXCONF_TOKEN` wins when it is set, so an agent or script given a machine
+/// `ENVEIL_TOKEN` wins when it is set, so an agent or script given a machine
 /// identity uses that rather than the person's login. Next is the token
-/// `oxconf login` stored in the keychain. Otherwise, inside a CI run that can mint
+/// `enveil login` stored in the keychain. Otherwise, inside a CI run that can mint
 /// an OIDC token, one is fetched and exchanged for a short-lived identity —
 /// which is the point: a workflow then needs no stored credential at all, and
 /// the thing this tool manages stops having to be managed by hand in someone
 /// else's secret store.
 pub async fn token(server: &str) -> Result<String> {
-    if let Ok(token) = std::env::var("OXCONF_TOKEN")
+    if let Ok(token) = std::env::var("ENVEIL_TOKEN")
         && !token.trim().is_empty()
     {
         return Ok(token.trim().to_string());
@@ -73,14 +73,14 @@ pub async fn token(server: &str) -> Result<String> {
     }
 
     bail!(
-        "No credential. Run `oxconf login`, set OXCONF_TOKEN to a machine identity, or run \
+        "No credential. Run `enveil login`, set ENVEIL_TOKEN to a machine identity, or run \
          inside a workflow with `permissions: id-token: write` and register a trust policy for it."
     )
 }
 
 /// Audience to request, and to present. Must match the trust policy.
 fn audience(server: &str) -> String {
-    std::env::var("OXCONF_AUDIENCE")
+    std::env::var("ENVEIL_AUDIENCE")
         .ok()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| server.trim_end_matches('/').to_string())
@@ -170,8 +170,8 @@ mod tests {
     #[test]
     fn audiences_survive_being_put_in_a_query_string() {
         assert_eq!(
-            urlencode("https://oxconf.example/"),
-            "https%3A%2F%2Foxconf.example%2F"
+            urlencode("https://enveil.example/"),
+            "https%3A%2F%2Fenveil.example%2F"
         );
         assert_eq!(urlencode("plain-value_1.0~"), "plain-value_1.0~");
     }

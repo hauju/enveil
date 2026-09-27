@@ -19,7 +19,7 @@ pub fn Navbar() -> Element {
                     to: Route::Home {},
                     class: "inline-flex whitespace-nowrap items-center gap-2 text-xl font-semibold tracking-tight hover:opacity-80 transition-opacity",
                     crate::components::brand_logo::BrandLogo { size: 28 }
-                    "oxconf"
+                    "enveil"
                 }
             }
             div { class: "flex-none w-full sm:w-auto",

@@ -1,4 +1,4 @@
-//! `oxconf-server rotate-master-key`: re-wrap every project's data key under a
+//! `enveil-server rotate-master-key`: re-wrap every project's data key under a
 //! new `ENCRYPTION_KEY`.
 //!
 //! This is the recovery path for a leaked master key. Only the wrapped keys
@@ -54,7 +54,7 @@ mod tests {
     use crate::server::org_context::OrgContext;
     use crate::server::test_support::seed_user;
     use crate::server::{org, project, secret};
-    use oxconf_core::identity::Principal;
+    use enveil_core::identity::Principal;
     use sqlx::PgPool;
 
     #[sqlx::test]

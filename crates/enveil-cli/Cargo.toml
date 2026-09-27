@@ -1,6 +1,6 @@
 [package]
-name = "oxconf-cli"
-description = "Command-line client for oxconf: pull, push and run with secrets from a project environment."
+name = "enveil-cli"
+description = "Command-line client for enveil: pull, push and run with secrets from a project environment."
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
@@ -8,11 +8,11 @@ license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "oxconf"
+name = "enveil"
 path = "src/main.rs"
 
 [dependencies]
-oxconf-core = { path = "../oxconf-core" }
+enveil-core = { path = "../enveil-core" }
 clap = { version = "4.5", features = ["derive", "env"] }
 # rustls rather than native-tls: it keeps the binary off OpenSSL, so a static
 # build drops into a scratch CI image without a system library to match.
@@ -25,11 +25,11 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 toml = "0.9"
 anyhow = "1"
-# `oxconf login` keeps its token in the OS keychain rather than a file.
+# `enveil login` keeps its token in the OS keychain rather than a file.
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
 # PKCE for the browser login.
 base64 = { workspace = true }
 rand = "0.9"
 sha2 = "0.10"
-# `oxconf set KEY` prompts for the value without echoing it.
+# `enveil set KEY` prompts for the value without echoing it.
 rpassword = "7"

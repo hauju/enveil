@@ -96,8 +96,8 @@ fn parse_id(label: &str, value: &str) -> Result<uuid::Uuid, ServerFnError> {
 
 /// The principal behind a browser session.
 #[cfg(feature = "server")]
-fn actor(ctx: &crate::server::org_context::OrgContext) -> oxconf_core::identity::Principal {
-    oxconf_core::identity::Principal::User(ctx.user_id())
+fn actor(ctx: &crate::server::org_context::OrgContext) -> enveil_core::identity::Principal {
+    enveil_core::identity::Principal::User(ctx.user_id())
 }
 
 #[post("/api/projects", session: auth::UserSession)]
@@ -137,7 +137,7 @@ pub async fn create_project(
         crate::server::audit::Record {
             org_id: ctx.org_id(),
             actor: actor(&ctx),
-            action: oxconf_core::audit::AuditAction::ProjectCreated,
+            action: enveil_core::audit::AuditAction::ProjectCreated,
             project_id: Some(project.id),
             environment_id: None,
             secret_key: None,
@@ -170,7 +170,7 @@ pub async fn delete_project(
         crate::server::audit::Record {
             org_id: ctx.org_id(),
             actor: actor(&ctx),
-            action: oxconf_core::audit::AuditAction::ProjectDeleted,
+            action: enveil_core::audit::AuditAction::ProjectDeleted,
             project_id: None,
             environment_id: None,
             secret_key: None,
@@ -428,7 +428,7 @@ pub async fn secret_readers(
 }
 
 #[cfg(feature = "server")]
-fn to_entry(event: oxconf_core::audit::AuditEvent) -> AuditEntry {
+fn to_entry(event: enveil_core::audit::AuditEvent) -> AuditEntry {
     AuditEntry {
         actor_kind: event.actor.kind_str().to_string(),
         actor_id: event.actor.id().to_string(),
@@ -482,7 +482,7 @@ pub struct NewIdentity {
 }
 
 #[cfg(feature = "server")]
-fn to_identity_info(identity: oxconf_core::identity::MachineIdentity) -> IdentityInfo {
+fn to_identity_info(identity: enveil_core::identity::MachineIdentity) -> IdentityInfo {
     let limits = identity.read_limits();
     IdentityInfo {
         id: identity.id.to_string(),
@@ -495,8 +495,8 @@ fn to_identity_info(identity: oxconf_core::identity::MachineIdentity) -> Identit
                 project_id: scope.project_id.to_string(),
                 environment_id: scope.environment_id.map(|id| id.to_string()),
                 capability: match scope.capability {
-                    oxconf_core::identity::Capability::Read => "read".to_string(),
-                    oxconf_core::identity::Capability::Write => "write".to_string(),
+                    enveil_core::identity::Capability::Read => "read".to_string(),
+                    enveil_core::identity::Capability::Write => "write".to_string(),
                 },
             })
             .collect(),
@@ -510,17 +510,17 @@ fn to_identity_info(identity: oxconf_core::identity::MachineIdentity) -> Identit
 }
 
 #[cfg(feature = "server")]
-fn to_scope(input: &ScopeInput) -> Result<oxconf_core::identity::Scope, ServerFnError> {
+fn to_scope(input: &ScopeInput) -> Result<enveil_core::identity::Scope, ServerFnError> {
     let capability = match input.capability.as_str() {
-        "read" => oxconf_core::identity::Capability::Read,
-        "write" => oxconf_core::identity::Capability::Write,
+        "read" => enveil_core::identity::Capability::Read,
+        "write" => enveil_core::identity::Capability::Write,
         other => {
             return Err(ServerFnError::from(AppError::Validation(format!(
                 "unknown capability '{other}'; expected read or write"
             ))));
         }
     };
-    Ok(oxconf_core::identity::Scope {
+    Ok(enveil_core::identity::Scope {
         project_id: parse_id("project id", &input.project_id)?,
         environment_id: input
             .environment_id
@@ -563,7 +563,7 @@ pub async fn create_identity(
         crate::server::audit::Record {
             org_id: ctx.org_id(),
             actor: actor(&ctx),
-            action: oxconf_core::audit::AuditAction::IdentityCreated,
+            action: enveil_core::audit::AuditAction::IdentityCreated,
             project_id: None,
             environment_id: None,
             secret_key: None,
@@ -600,7 +600,7 @@ pub async fn revoke_identity(
         crate::server::audit::Record {
             org_id: ctx.org_id(),
             actor: actor(&ctx),
-            action: oxconf_core::audit::AuditAction::IdentityRevoked,
+            action: enveil_core::audit::AuditAction::IdentityRevoked,
             project_id: None,
             environment_id: None,
             secret_key: None,
@@ -631,7 +631,7 @@ pub struct PolicyInfo {
 }
 
 #[cfg(feature = "server")]
-fn to_policy_info(policy: oxconf_core::oidc::TrustPolicy) -> PolicyInfo {
+fn to_policy_info(policy: enveil_core::oidc::TrustPolicy) -> PolicyInfo {
     PolicyInfo {
         id: policy.id.to_string(),
         name: policy.name,
@@ -645,8 +645,8 @@ fn to_policy_info(policy: oxconf_core::oidc::TrustPolicy) -> PolicyInfo {
                 project_id: scope.project_id.to_string(),
                 environment_id: scope.environment_id.map(|id| id.to_string()),
                 capability: match scope.capability {
-                    oxconf_core::identity::Capability::Read => "read".to_string(),
-                    oxconf_core::identity::Capability::Write => "write".to_string(),
+                    enveil_core::identity::Capability::Read => "read".to_string(),
+                    enveil_core::identity::Capability::Write => "write".to_string(),
                 },
             })
             .collect(),

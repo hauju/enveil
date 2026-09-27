@@ -1,4 +1,4 @@
-# oxconf
+# enveil
 
 Secret management for projects that are worked on by agents as well as people.
 
@@ -12,7 +12,7 @@ of its author's access.
 
 **An agent is not a user.** A personal API key inherits everything its owner can
 reach — in a secret manager, every project in the organization. That is more
-authority than something running unattended should hold. oxconf issues *machine
+authority than something running unattended should hold. enveil issues *machine
 identities* instead: a token with an explicit scope list, its own expiry, and
 revocation that does not disturb the person who created it.
 
@@ -36,24 +36,24 @@ is recorded — who, what, when, from where — and the audit write lives inside
 same function that decrypts, so a new endpoint cannot return a secret without
 recording it.
 
-**Secrets should not need to touch disk.** `oxconf run -- your-command` puts the
-environment into a child process and writes nothing. `oxconf pull` exists for
+**Secrets should not need to touch disk.** `enveil run -- your-command` puts the
+environment into a child process and writes nothing. `enveil pull` exists for
 tooling that insists on a real `.env`, and warns when the file it just wrote is
 not gitignored.
 
 ## Using it
 
 ```sh
-oxconf init --project acme-api --environment dev --server https://oxconf.example
-oxconf login                         # browser sign-in; token goes to the OS keychain
+enveil init --project acme-api --environment dev --server https://enveil.example
+enveil login                         # browser sign-in; token goes to the OS keychain
 
-oxconf list                          # key names; no values fetched
-oxconf get DATABASE_URL              # one value, recorded in the trail
-oxconf run -- cargo test             # secrets in the child's environment only
-oxconf history DATABASE_URL          # every value it has held, no values fetched
-oxconf rollback DATABASE_URL 3       # undo a bad rotation without seeing it
-oxconf pull                          # write .env (0600) when you must
-oxconf push --dry-run                # show what would change, never the values
+enveil list                          # key names; no values fetched
+enveil get DATABASE_URL              # one value, recorded in the trail
+enveil run -- cargo test             # secrets in the child's environment only
+enveil history DATABASE_URL          # every value it has held, no values fetched
+enveil rollback DATABASE_URL 3       # undo a bad rotation without seeing it
+enveil pull                          # write .env (0600) when you must
+enveil push --dry-run                # show what would change, never the values
 ```
 
 To move a project's existing `.env` files in — `.env` to the default
@@ -61,16 +61,16 @@ environment, `.env.<name>` to the environment of that name (`production` →
 `prod`), templates skipped:
 
 ```sh
-oxconf init --project my-app --create   # creates the project if it is missing
-oxconf import --dry-run                  # then without --dry-run
+enveil init --project my-app --create   # creates the project if it is missing
+enveil import --dry-run                  # then without --dry-run
 
 # every project under ~/projects at once
 for d in ~/projects/*/; do (cd "$d" && [ -f .env ] && \
-  oxconf init --project "$(basename "$d")" --create && oxconf import); done
+  enveil init --project "$(basename "$d")" --create && enveil import); done
 ```
 
-`OXCONF_TOKEN` takes precedence over the keychain, so an agent or script given
-a machine identity (`oxm_…`, from the dashboard) acts as that identity rather
+`ENVEIL_TOKEN` takes precedence over the keychain, so an agent or script given
+a machine identity (`evl_…`, from the dashboard) acts as that identity rather
 than as the person who logged in.
 
 Agents reach the same store over MCP. Point an MCP client at `/mcp` with a
@@ -84,8 +84,8 @@ the organization by guessing slugs.
 
 ### CI without a stored token
 
-An `oxm_` token sitting in GitHub Actions secrets is a long-lived credential in
-someone else's database — the arrangement oxconf exists to replace. Register a
+An `evl_` token sitting in GitHub Actions secrets is a long-lived credential in
+someone else's database — the arrangement enveil exists to replace. Register a
 trust policy instead, and the workflow proves who it is with the OIDC token
 GitHub mints per run:
 
@@ -93,10 +93,10 @@ GitHub mints per run:
 permissions:
   id-token: write        # the only credential this job needs
 steps:
-  - run: oxconf run -- ./deploy.sh
+  - run: enveil run -- ./deploy.sh
 ```
 
-`oxconf` notices it is running in Actions, mints an OIDC token, exchanges it for
+`enveil` notices it is running in Actions, mints an OIDC token, exchanges it for
 an identity that expires in minutes, and uses that. Nothing durable is stored on
 the CI side.
 
@@ -110,8 +110,8 @@ minutes".
 CI and scripts can also use the same surface over plain HTTP:
 
 ```sh
-curl -H "Authorization: Bearer $OXCONF_TOKEN" \
-  https://oxconf.example/api/v1/projects/acme-api/environments/prod/export > .env
+curl -H "Authorization: Bearer $ENVEIL_TOKEN" \
+  https://enveil.example/api/v1/projects/acme-api/environments/prod/export > .env
 ```
 
 ## Layout
@@ -119,8 +119,8 @@ curl -H "Authorization: Bearer $OXCONF_TOKEN" \
 | Path | What it is |
 | --- | --- |
 | `app/` | Dioxus 0.7 fullstack app: dashboard, MCP server, token API, auth |
-| `crates/oxconf-core/` | Domain types and rules — scopes, capabilities, audit actions. No database, no HTTP |
-| `crates/oxconf-cli/` | The `oxconf` binary |
+| `crates/enveil-core/` | Domain types and rules — scopes, capabilities, audit actions. No database, no HTTP |
+| `crates/enveil-cli/` | The `enveil` binary |
 
 Auth, crypto and SMTP come from [oxidt-kit](https://github.com/oxidt/oxidt-kit) by
 pinned tag, so a fix lands once rather than once per app.
@@ -144,7 +144,7 @@ themselves are never re-encrypted:
 
 ```sh
 # stop the app first; it holds the old key
-NEW_ENCRYPTION_KEY=$(openssl rand -base64 32) oxconf-server rotate-master-key
+NEW_ENCRYPTION_KEY=$(openssl rand -base64 32) enveil-server rotate-master-key
 # then set ENCRYPTION_KEY to the new key and start the app
 ```
 
@@ -156,7 +156,7 @@ makes it fail to decrypt rather than disclose it somewhere else.
 For a project, secrets and an agent token to try the CLI against:
 
 ```sh
-cargo run -p oxconf --features server -- seed-demo
+cargo run -p enveil --features server -- seed-demo
 ```
 
 That command is compiled out of release builds.
@@ -165,7 +165,7 @@ That command is compiled out of release builds.
 
 ```sh
 just check                           # fmt, clippy, wasm, tests
-cargo test -p oxconf-core            # domain rules, no database needed
+cargo test -p enveil-core            # domain rules, no database needed
 ```
 
 Tests need `DATABASE_URL` pointing at a PostgreSQL role that may create

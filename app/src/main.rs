@@ -109,7 +109,7 @@ async fn main() {
         )
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,oxconf=debug".parse().unwrap()),
+                .unwrap_or_else(|_| "info,enveil=debug".parse().unwrap()),
         );
 
     #[cfg(feature = "sentry")]
@@ -128,7 +128,7 @@ async fn main() {
         .expect("Failed to initialize AppState");
     tracing::info!("AppState initialized");
 
-    // `oxconf seed-demo` creates a local fixture and exits. Debug builds only,
+    // `enveil seed-demo` creates a local fixture and exits. Debug builds only,
     // so a deployment has no path to minting a credential from the CLI.
     #[cfg(debug_assertions)]
     if std::env::args().nth(1).as_deref() == Some("seed-demo") {
@@ -141,7 +141,7 @@ async fn main() {
         }
     }
 
-    // `oxconf-server rotate-master-key`: re-wrap every project key under
+    // `enveil-server rotate-master-key`: re-wrap every project key under
     // NEW_ENCRYPTION_KEY, then exit. See server::rotate.
     if std::env::args().nth(1).as_deref() == Some("rotate-master-key") {
         let new = std::env::var("NEW_ENCRYPTION_KEY")
@@ -289,7 +289,7 @@ fn App() -> Element {
         document::Meta { name: "mobile-web-app-capable", content: "yes" }
         document::Meta { name: "apple-mobile-web-app-capable", content: "yes" }
         document::Meta { name: "apple-mobile-web-app-status-bar-style", content: "black-translucent" }
-        document::Meta { name: "apple-mobile-web-app-title", content: "oxconf" }
+        document::Meta { name: "apple-mobile-web-app-title", content: "enveil" }
         document::Script { {THEME_BOOTSTRAP_JS} }
         document::Script { {SW_REGISTER_JS} }
         div { lang: "en", style: "display: contents",

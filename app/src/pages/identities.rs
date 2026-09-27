@@ -12,7 +12,7 @@ use crate::secrets::{
     create_policy, delete_policy, list_environments, list_identities, list_policies, list_projects,
     revoke_identity,
 };
-use oxconf_core::identity::{DEFAULT_MAX_READS_PER_HOUR, DEFAULT_MAX_READS_PER_MINUTE};
+use enveil_core::identity::{DEFAULT_MAX_READS_PER_HOUR, DEFAULT_MAX_READS_PER_MINUTE};
 
 /// TTL choices. "Never" is last and not the default: an agent credential that
 /// outlives the task it was minted for is the one that turns up in a leak.
@@ -211,7 +211,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
                             input {
                                 r#type: "text",
                                 class: "input input-bordered font-mono text-xs",
-                                placeholder: "https://oxconf.example",
+                                placeholder: "https://enveil.example",
                                 value: "{audience}",
                                 oninput: move |e| audience.set(e.value()),
                             }
@@ -537,7 +537,7 @@ fn MintForm(projects: Vec<ProjectInfo>, on_created: EventHandler<()>) -> Element
                             }
                             code { class: "font-mono text-xs break-all w-full", "{token}" }
                             span { class: "text-xs",
-                                {crate::i18n::tr("Give it to the agent as OXCONF_TOKEN.")}
+                                {crate::i18n::tr("Give it to the agent as ENVEIL_TOKEN.")}
                             }
                             button { class: "btn btn-xs", onclick: move |_| minted.set(None),
                                 {crate::i18n::tr("Dismiss")}

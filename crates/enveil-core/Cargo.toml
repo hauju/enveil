@@ -1,6 +1,6 @@
 [package]
-name = "oxconf-core"
-description = "oxconf domain types and rules: projects, environments, secrets, machine identities and audit events."
+name = "enveil-core"
+description = "enveil domain types and rules: projects, environments, secrets, machine identities and audit events."
 version.workspace = true
 authors.workspace = true
 edition.workspace = true

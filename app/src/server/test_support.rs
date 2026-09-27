@@ -11,7 +11,7 @@
 //!
 //! ```sh
 //! docker compose up -d
-//! cargo test -p oxconf --no-default-features --features server
+//! cargo test -p enveil --no-default-features --features server
 //! ```
 //!
 //! `DATABASE_URL` from `.env` points at it; without a server these tests fail

@@ -16,7 +16,7 @@ pub struct CompanyDetails {
 pub const COMPANY: CompanyDetails = CompanyDetails {
     business_name: "[Your legal business name]",
     address_lines: &["[Street and number]", "[Postal code, city]", "[Country]"],
-    email: Some("hello@oxconf.dev"),
+    email: Some("hello@enveil.dev"),
     phone: None,
     represented_by: None,
     register: None,

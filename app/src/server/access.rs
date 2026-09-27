@@ -5,8 +5,8 @@
 //! path. Two front ends with their own copies of "resolve the slug, then check
 //! the scope" is how one of them ends up missing the second half.
 
-use oxconf_core::identity::Capability;
-use oxconf_core::project::{Environment, Project};
+use enveil_core::identity::Capability;
+use enveil_core::project::{Environment, Project};
 
 use crate::models::AppError;
 use crate::server::api_auth::Caller;

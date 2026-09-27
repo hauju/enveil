@@ -13,7 +13,7 @@ pub fn Terms() -> Element {
     rsx! {
         LegalPage { title: "Terms of Service", updated: LEGAL_UPDATED, placeholder: LEGAL_CONTENT_IS_PLACEHOLDER,
             p {
-                "These terms govern your use of oxconf (the \"Service\"). By creating an "
+                "These terms govern your use of enveil (the \"Service\"). By creating an "
                 "account or using the Service you agree to them."
             }
             h2 { "Your account" }
@@ -52,7 +52,7 @@ pub fn Privacy() -> Element {
     rsx! {
         LegalPage { title: "Privacy Policy", updated: LEGAL_UPDATED, placeholder: LEGAL_CONTENT_IS_PLACEHOLDER,
             p {
-                "This policy explains what oxconf collects, why, and what you can do "
+                "This policy explains what enveil collects, why, and what you can do "
                 "about it."
             }
             h2 { "What we collect" }

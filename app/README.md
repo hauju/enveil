@@ -1,4 +1,4 @@
-# oxconf
+# enveil
 
 A fullstack Dioxus 0.7 application with PostgreSQL, self-owned email-code login and passkeys, optional FerrisKey, organization memberships/invitations/roles, API keys, MCP/OAuth access, and a waitlist. It consumes the eight bundled crates by local path.
 
@@ -25,10 +25,10 @@ Sign in with a code from Mailpit. The first login creates a user and personal or
 SQL migrations are embedded and applied at startup. Committed `.sqlx` metadata plus the root `.cargo/config.toml` allow compilation without a database. If you move this template out of the bundle, copy that configuration and update path dependencies. Regenerate the SQL cache after changing macro queries with `SQLX_OFFLINE=false cargo sqlx prepare -- --no-default-features --features server` against a migrated development database.
 
 ```sh
-cargo check -p oxconf --no-default-features --features server
-cargo check -p oxconf --target wasm32-unknown-unknown --no-default-features --features web
+cargo check -p enveil --no-default-features --features server
+cargo check -p enveil --target wasm32-unknown-unknown --no-default-features --features web
 # Use an isolated local PostgreSQL role allowed to CREATE DATABASE.
-DATABASE_URL=postgres://oxconf:oxconf@localhost:5496/oxconf cargo test -p oxconf --no-default-features --features server
+DATABASE_URL=postgres://enveil:enveil@localhost:5496/enveil cargo test -p enveil --no-default-features --features server
 ```
 
 Build each template with its explicit server or web feature set. Both provide PostgreSQL passkey stores.

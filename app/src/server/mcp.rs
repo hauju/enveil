@@ -35,7 +35,7 @@ use crate::models::AppError;
 use crate::server::api_auth::{self, AuthVia, Caller};
 use crate::server::security::{IpRateLimiter, ip_rate_limit};
 use crate::server::state::AppState;
-use oxconf_core::identity::Capability;
+use enveil_core::identity::Capability;
 
 /// The MCP server: holds app state and the generated tool router.
 #[derive(Clone)]
@@ -54,7 +54,7 @@ impl McpTools {
 
     /// Resolve the caller from the request headers, or an MCP error.
     ///
-    /// Either an `oxm_` machine identity or a person's credential. For the
+    /// Either an `evl_` machine identity or a person's credential. For the
     /// latter, a token an OAuth client obtained is good for the scope it was
     /// granted and nothing else; `mcp` is the one this server is (see the
     /// metadata's `scopes_supported`). User-created keys and JWTs are unscoped.
@@ -584,7 +584,7 @@ impl McpTools {
         &self,
         caller: &Caller,
         slug: &str,
-    ) -> Result<oxconf_core::project::Project, McpError> {
+    ) -> Result<enveil_core::project::Project, McpError> {
         crate::server::access::project_by_slug(&self.state.db, caller, slug)
             .await
             .map_err(|e| match e {
@@ -606,8 +606,8 @@ impl McpTools {
         capability: Capability,
     ) -> Result<
         (
-            oxconf_core::project::Project,
-            oxconf_core::project::Environment,
+            enveil_core::project::Project,
+            enveil_core::project::Environment,
         ),
         McpError,
     > {
@@ -660,10 +660,10 @@ impl ServerHandler for McpTools {
     fn get_info(&self) -> ServerInfo {
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(
-                Implementation::new("oxconf", env!("CARGO_PKG_VERSION")).with_title("oxconf MCP"),
+                Implementation::new("enveil", env!("CARGO_PKG_VERSION")).with_title("enveil MCP"),
             )
             .with_instructions(
-                "oxconf stores secrets per project and environment. Authenticate with an \
+                "enveil stores secrets per project and environment. Authenticate with an \
                  API key via 'Authorization: Bearer <token>' or 'X-API-Key: <token>'.\n\n\
                  Start with list_projects to get a project slug, then list_environments and \
                  list_secrets — neither discloses a value. get_secret and export_environment \

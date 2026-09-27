@@ -1951,6 +1951,78 @@ dependencies = [
 ]
 
 [[package]]
+name = "enveil"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "dioxus",
+ "dioxus-docs-kit",
+ "dioxus-docs-kit-build",
+ "dioxus-free-icons",
+ "dotenvy",
+ "enveil-core",
+ "gloo-timers 0.3.0",
+ "governor",
+ "hex",
+ "jsonwebtoken",
+ "oxidt-auth",
+ "oxidt-crypto 0.1.1",
+ "oxidt-smtp",
+ "rand 0.8.8",
+ "reqwest 0.12.28",
+ "rmcp",
+ "rsa",
+ "rustls",
+ "schemars",
+ "secrecy",
+ "sentry",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.20",
+ "tokio",
+ "tower-http",
+ "tower-sessions",
+ "tower-sessions-sqlx-store",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "enveil-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "enveil-core",
+ "keyring",
+ "rand 0.9.5",
+ "reqwest 0.12.28",
+ "rpassword",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "enveil-core"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "thiserror 2.0.20",
+ "uuid",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3733,78 +3805,6 @@ dependencies = [
  "objc2-ui-kit",
  "serde",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "oxconf"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "axum",
- "base64 0.22.1",
- "chrono",
- "dioxus",
- "dioxus-docs-kit",
- "dioxus-docs-kit-build",
- "dioxus-free-icons",
- "dotenvy",
- "gloo-timers 0.3.0",
- "governor",
- "hex",
- "jsonwebtoken",
- "oxconf-core",
- "oxidt-auth",
- "oxidt-crypto 0.1.1",
- "oxidt-smtp",
- "rand 0.8.8",
- "reqwest 0.12.28",
- "rmcp",
- "rsa",
- "rustls",
- "schemars",
- "secrecy",
- "sentry",
- "serde",
- "serde_json",
- "sqlx",
- "thiserror 2.0.20",
- "tokio",
- "tower-http",
- "tower-sessions",
- "tower-sessions-sqlx-store",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
-]
-
-[[package]]
-name = "oxconf-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "clap",
- "keyring",
- "oxconf-core",
- "rand 0.9.5",
- "reqwest 0.12.28",
- "rpassword",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
- "toml",
-]
-
-[[package]]
-name = "oxconf-core"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "serde",
- "thiserror 2.0.20",
- "uuid",
 ]
 
 [[package]]

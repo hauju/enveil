@@ -63,7 +63,7 @@ pub fn DocsShell() -> Element {
                             to: Route::Home {},
                             class: "inline-flex items-center gap-2 text-xl font-semibold tracking-tight hover:opacity-80 transition-opacity",
                             crate::components::brand_logo::BrandLogo { size: 28 }
-                            "oxconf"
+                            "enveil"
                         }
                     }
                     div { class: "flex-none flex items-center gap-1",

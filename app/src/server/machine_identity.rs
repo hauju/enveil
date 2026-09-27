@@ -11,7 +11,7 @@
 //! Neither check subsumes the other, so both run.
 
 use chrono::{DateTime, Utc};
-use oxconf_core::identity::{
+use enveil_core::identity::{
     Capability, LimitWindow, MACHINE_TOKEN_PREFIX, MachineIdentity, ReadLimits, Scope,
 };
 use uuid::Uuid;
@@ -513,7 +513,7 @@ mod tests {
         .await
         .unwrap();
 
-        let err = authenticate(&db, "oxm_deadbeefnotreal").await.unwrap_err();
+        let err = authenticate(&db, "evl_deadbeefnotreal").await.unwrap_err();
         assert!(matches!(err, AppError::Unauthorized));
     }
 
@@ -785,8 +785,8 @@ mod tests {
 mod budget_tests {
     use super::*;
     use crate::server::{org, project, secret, test_support::seed_user};
-    use oxconf_core::audit::AuditAction;
-    use oxconf_core::identity::Principal;
+    use enveil_core::audit::AuditAction;
+    use enveil_core::identity::Principal;
     use sqlx::PgPool;
 
     /// An org with a project, `count` secrets in dev, and an identity whose

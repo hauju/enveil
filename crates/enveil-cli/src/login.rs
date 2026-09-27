@@ -1,4 +1,4 @@
-//! `oxconf login`: sign in through the browser and keep the token in the OS
+//! `enveil login`: sign in through the browser and keep the token in the OS
 //! keychain.
 //!
 //! The browser half is the app's own login (oxidt-auth: email code, passkey or
@@ -15,7 +15,7 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const KEYCHAIN_SERVICE: &str = "oxconf";
+const KEYCHAIN_SERVICE: &str = "enveil";
 
 /// The scope asked for. `api` rather than `mcp`: this token drives the REST
 /// API and has no business connecting an MCP client.
@@ -63,7 +63,7 @@ pub async fn login(server: &str) -> Result<()> {
     let client: Registered = http
         .post(format!("{server}/oauth/register"))
         .json(&serde_json::json!({
-            "client_name": "oxconf CLI",
+            "client_name": "enveil CLI",
             "redirect_uris": [redirect_uri],
         }))
         .send()
@@ -174,7 +174,7 @@ async fn wait_for_code(listener: &tokio::net::TcpListener, state: &str) -> Resul
 }
 
 async fn respond(stream: &mut tokio::net::TcpStream, status: u16, message: &str) {
-    let body = format!("<!doctype html><title>oxconf</title><p>{message}</p>");
+    let body = format!("<!doctype html><title>enveil</title><p>{message}</p>");
     let response = format!(
         "HTTP/1.1 {status} {}\r\nContent-Type: text/html; charset=utf-8\r\n\
          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",

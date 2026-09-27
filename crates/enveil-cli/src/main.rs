@@ -1,6 +1,6 @@
-//! oxconf — fetch, publish and run with the secrets for a project environment.
+//! enveil — fetch, publish and run with the secrets for a project environment.
 //!
-//! The command worth reaching for is `oxconf run`: it puts the environment into
+//! The command worth reaching for is `enveil run`: it puts the environment into
 //! a child process and never writes it to disk. `pull` exists because some
 //! tooling insists on a real `.env`, but a file is a copy that outlives the
 //! process and gets committed by accident, which is the failure this product is
@@ -21,9 +21,9 @@ use crate::client::Client;
 use crate::config::ProjectConfig;
 
 #[derive(Parser)]
-#[command(name = "oxconf", version, about = "Secrets for a project environment")]
+#[command(name = "enveil", version, about = "Secrets for a project environment")]
 struct Cli {
-    /// Environment slug, overriding the one in .oxconf.toml.
+    /// Environment slug, overriding the one in .enveil.toml.
     #[arg(short, long, global = true)]
     environment: Option<String>,
 
@@ -33,13 +33,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Write .oxconf.toml for a project in this directory.
+    /// Write .enveil.toml for a project in this directory.
     Init {
         #[arg(long)]
         project: String,
         #[arg(long, default_value = "dev")]
         environment: String,
-        #[arg(long, env = "OXCONF_SERVER", default_value = "http://localhost:8080")]
+        #[arg(long, env = "ENVEIL_SERVER", default_value = "http://localhost:8080")]
         server: String,
         /// Create the project on the server if it does not exist yet.
         #[arg(long)]
@@ -47,13 +47,13 @@ enum Command {
     },
     /// Sign in through the browser and keep the token in the OS keychain.
     Login {
-        /// Server to sign in to; defaults to the one in .oxconf.toml.
-        #[arg(long, env = "OXCONF_SERVER")]
+        /// Server to sign in to; defaults to the one in .enveil.toml.
+        #[arg(long, env = "ENVEIL_SERVER")]
         server: Option<String>,
     },
     /// Remove the token `login` stored for a server.
     Logout {
-        #[arg(long, env = "OXCONF_SERVER")]
+        #[arg(long, env = "ENVEIL_SERVER")]
         server: Option<String>,
     },
     /// List the projects this credential can reach.
@@ -147,7 +147,7 @@ async fn main() -> Result<()> {
         }
         .write(&path)?;
         println!("Wrote {}", path.display());
-        println!("Run `oxconf login`, then `oxconf list`.");
+        println!("Run `enveil login`, then `enveil list`.");
         println!(
             "In GitHub Actions, grant `permissions: id-token: write` instead and register a \
              trust policy — no stored token needed."
@@ -160,7 +160,7 @@ async fn main() -> Result<()> {
             Some(server) => server.clone(),
             None => ProjectConfig::find(&std::env::current_dir()?)
                 .map(|(config, _)| config.server)
-                .context("pass --server, or run this inside a project with .oxconf.toml")?,
+                .context("pass --server, or run this inside a project with .enveil.toml")?,
         };
         if matches!(cli.command, Command::Login { .. }) {
             login::login(&server).await?;
@@ -211,7 +211,7 @@ async fn main() -> Result<()> {
         }
 
         Command::Get { key } => {
-            // Bare value with no trailing decoration, so `$(oxconf get X)`
+            // Bare value with no trailing decoration, so `$(enveil get X)`
             // yields exactly the secret.
             print!("{}", client.get(project, &environment, &key).await?);
         }
@@ -302,7 +302,7 @@ async fn main() -> Result<()> {
             let values = client.export(project, &environment).await?;
             let status = run_with(&argv, &values).await?;
             // Propagate the child's exit code so this is transparent in a
-            // pipeline: `oxconf run -- cargo test` must fail when the tests do.
+            // pipeline: `enveil run -- cargo test` must fail when the tests do.
             std::process::exit(status);
         }
     }
@@ -373,7 +373,7 @@ async fn push_file(
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        println!("They were left untouched; use `oxconf delete <KEY>` to remove one.");
+        println!("They were left untouched; use `enveil delete <KEY>` to remove one.");
     }
     Ok(())
 }
@@ -399,7 +399,7 @@ fn import_target(file_name: &str, default: &str, known: &[String]) -> Option<Str
 
 /// Replace this process with the command, so signals reach it directly, its
 /// exit status (a signal included) is the one the caller sees, and killing
-/// `oxconf` cannot orphan a child that holds the secrets.
+/// `enveil` cannot orphan a child that holds the secrets.
 #[cfg(unix)]
 async fn run_with(argv: &[String], values: &BTreeMap<String, String>) -> Result<i32> {
     use std::os::unix::process::CommandExt;
@@ -438,7 +438,7 @@ fn read_value(key: &str) -> Result<String> {
     }
     let mut value = String::new();
     std::io::stdin().read_to_string(&mut value)?;
-    // `echo value | oxconf set KEY` adds a newline nobody meant to store.
+    // `echo value | enveil set KEY` adds a newline nobody meant to store.
     Ok(value.strip_suffix('\n').unwrap_or(&value).to_string())
 }
 
@@ -513,7 +513,7 @@ mod tests {
     #[test]
     fn a_pulled_file_is_private_even_if_it_existed() {
         use std::os::unix::fs::PermissionsExt;
-        let path = std::env::temp_dir().join(format!("oxconf-test-{}.env", std::process::id()));
+        let path = std::env::temp_dir().join(format!("enveil-test-{}.env", std::process::id()));
         std::fs::write(&path, "old").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
 

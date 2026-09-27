@@ -14,7 +14,7 @@ RUN dx build --release --platform web
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/* && useradd --system --uid 10001 app
 WORKDIR /app
-COPY --from=build /app/target/dx/oxconf-server/release/web/ /app/
+COPY --from=build /app/target/dx/enveil-server/release/web/ /app/
 USER app
 ENV IP=0.0.0.0
 ENV PORT=8080

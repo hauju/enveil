@@ -58,7 +58,7 @@ pub fn LoginPage(redirect_url: String) -> Element {
                 on_success,
                 captcha_config,
                 logo_src: crate::BRAND_LOGO.to_string(),
-                app_name: "oxconf".to_string(),
+                app_name: "enveil".to_string(),
             }
             crate::components::legal_footer::LegalFooter {}
             div { class: "fixed bottom-4 right-4 z-20", DevLoginButton {} }
@@ -107,7 +107,7 @@ pub fn LoginPage(redirect_url: String) -> Element {
                             div { class: "flex justify-center mb-4",
                                 crate::components::brand_logo::BrandLogo { size: 64 }
                             }
-                            h1 { class: "text-2xl font-semibold tracking-tight", "oxconf" }
+                            h1 { class: "text-2xl font-semibold tracking-tight", "enveil" }
                             p { class: "text-sm text-base-content/60 mt-1", {crate::i18n::tr("Sign in or create an account")} }
                         }
 

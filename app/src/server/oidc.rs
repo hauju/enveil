@@ -3,7 +3,7 @@
 //! A workflow proves who it is with a token its provider mints for that run,
 //! and receives an identity that expires in minutes. Nothing durable is stored
 //! in the provider's secret store, so there is nothing there to steal — which
-//! is the point, since a long-lived `oxm_` token sitting in GitHub Actions
+//! is the point, since a long-lived `evl_` token sitting in GitHub Actions
 //! secrets is the arrangement this product exists to replace.
 //!
 //! Verification is ordinary OIDC, with the order that matters spelled out:
@@ -15,9 +15,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use enveil_core::identity::{Capability, Scope};
+use enveil_core::oidc::{SubjectPattern, TrustPolicy, clamp_ttl};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, jwk::JwkSet};
-use oxconf_core::identity::{Capability, Scope};
-use oxconf_core::oidc::{SubjectPattern, TrustPolicy, clamp_ttl};
 use serde::Deserialize;
 use tokio::sync::RwLock;
 use uuid::Uuid;
@@ -733,18 +733,18 @@ mod tests {
             &db,
             &provider.issuer,
             "repo:acme/api:ref:refs/heads/main",
-            "https://oxconf.example",
+            "https://enveil.example",
         )
         .await;
 
         let token = provider.token(
             "repo:acme/api:ref:refs/heads/main",
-            "https://oxconf.example",
+            "https://enveil.example",
             600,
         );
         let minted = exchange(&db, &JwksCache::new(), &token).await.unwrap();
 
-        assert!(minted.token.starts_with("oxm_"));
+        assert!(minted.token.starts_with("evl_"));
         // Short-lived is the whole point: nothing durable is left in the CI
         // provider's secret store.
         let expires = minted.identity.expires_at.expect("an exchange must expire");
@@ -777,7 +777,7 @@ mod tests {
             &db,
             &provider.issuer,
             "repo:acme/api:ref:refs/heads/main",
-            "https://oxconf.example",
+            "https://enveil.example",
         )
         .await;
 
@@ -802,7 +802,7 @@ mod tests {
             &db,
             &provider.issuer,
             "repo:acme/api:ref:refs/heads/main",
-            "https://oxconf.example",
+            "https://enveil.example",
         )
         .await;
 
@@ -811,7 +811,7 @@ mod tests {
             "repo:acme/api-staging:ref:refs/heads/main",
             "repo:evil/api:ref:refs/heads/main",
         ] {
-            let token = provider.token(subject, "https://oxconf.example", 600);
+            let token = provider.token(subject, "https://enveil.example", 600);
             assert!(
                 matches!(
                     exchange(&db, &JwksCache::new(), &token).await,
@@ -831,14 +831,14 @@ mod tests {
             &db,
             &registered.issuer,
             "repo:acme/api:ref:refs/heads/main",
-            "https://oxconf.example",
+            "https://enveil.example",
         )
         .await;
 
         // Anyone can run an OIDC provider. Only registered ones count.
         let token = stranger.token(
             "repo:acme/api:ref:refs/heads/main",
-            "https://oxconf.example",
+            "https://enveil.example",
             600,
         );
         assert!(matches!(
@@ -856,7 +856,7 @@ mod tests {
             &db,
             &real.issuer,
             "repo:acme/api:ref:refs/heads/main",
-            "https://oxconf.example",
+            "https://enveil.example",
         )
         .await;
 
@@ -865,7 +865,7 @@ mod tests {
         let mut claims = serde_json::json!({
             "iss": real.issuer,
             "sub": "repo:acme/api:ref:refs/heads/main",
-            "aud": "https://oxconf.example",
+            "aud": "https://enveil.example",
             "exp": (chrono::Utc::now() + chrono::Duration::seconds(600)).timestamp(),
         });
         claims["iss"] = serde_json::Value::String(real.issuer.clone());
@@ -887,13 +887,13 @@ mod tests {
             &db,
             &provider.issuer,
             "repo:acme/api:ref:refs/heads/main",
-            "https://oxconf.example",
+            "https://enveil.example",
         )
         .await;
 
         let token = provider.token(
             "repo:acme/api:ref:refs/heads/main",
-            "https://oxconf.example",
+            "https://enveil.example",
             -120,
         );
         assert!(matches!(
@@ -910,7 +910,7 @@ mod tests {
             &db,
             &provider.issuer,
             "repo:acme/api:*",
-            "https://oxconf.example",
+            "https://enveil.example",
         )
         .await;
 
@@ -918,7 +918,7 @@ mod tests {
             "repo:acme/api:ref:refs/heads/main",
             "repo:acme/api:environment:prod",
         ] {
-            let token = provider.token(subject, "https://oxconf.example", 600);
+            let token = provider.token(subject, "https://enveil.example", 600);
             assert!(
                 exchange(&db, &JwksCache::new(), &token).await.is_ok(),
                 "{subject} is inside the policy"
@@ -927,7 +927,7 @@ mod tests {
 
         let token = provider.token(
             "repo:acme/api-staging:ref:refs/heads/main",
-            "https://oxconf.example",
+            "https://enveil.example",
             600,
         );
         assert!(
@@ -947,13 +947,13 @@ mod tests {
             &db,
             &provider.issuer,
             "repo:acme/api:ref:refs/heads/main",
-            "https://oxconf.example",
+            "https://enveil.example",
         )
         .await;
 
         let token = provider.token(
             "repo:acme/api:ref:refs/heads/main",
-            "https://oxconf.example",
+            "https://enveil.example",
             600,
         );
         let minted = exchange(&db, &JwksCache::new(), &token).await.unwrap();
@@ -997,19 +997,19 @@ mod tests {
             (
                 "http://token.actions.githubusercontent.com",
                 "repo:acme/api:*",
-                "https://oxconf.example",
+                "https://enveil.example",
                 "discovery and key fetching happen over the issuer URL",
             ),
             (
                 "https://token.actions.githubusercontent.com",
                 "repo:acme/api*",
-                "https://oxconf.example",
+                "https://enveil.example",
                 "an unanchored wildcard also matches other repositories",
             ),
             (
                 "https://token.actions.githubusercontent.com",
                 "*",
-                "https://oxconf.example",
+                "https://enveil.example",
                 "matching every subject is not a trust policy",
             ),
             (
@@ -1033,7 +1033,7 @@ mod tests {
             "ci",
             "https://token.actions.githubusercontent.com",
             "repo:acme/api:*",
-            "https://oxconf.example",
+            "https://enveil.example",
             &scopes,
             None,
         )
@@ -1046,9 +1046,9 @@ mod tests {
         let db = Database::from_pool(pool);
         let provider = provider("k1").await;
         let subject = "repo:acme/api:ref:refs/heads/main";
-        policy_for(&db, &provider.issuer, subject, "https://oxconf.example").await;
+        policy_for(&db, &provider.issuer, subject, "https://enveil.example").await;
 
-        let token = provider.token(subject, "https://oxconf.example", 600);
+        let token = provider.token(subject, "https://enveil.example", 600);
         let jwks = JwksCache::new();
         exchange(&db, &jwks, &token).await.unwrap();
         assert!(matches!(
@@ -1062,7 +1062,7 @@ mod tests {
         let db = Database::from_pool(pool);
         let provider = provider("k1").await;
         let subject = "repo:acme/api:ref:refs/heads/main";
-        policy_for(&db, &provider.issuer, subject, "https://oxconf.example").await;
+        policy_for(&db, &provider.issuer, subject, "https://enveil.example").await;
 
         // Another organization registers a policy for the same workflow.
         let other = seed_user(&db, "other").await;
@@ -1072,7 +1072,7 @@ mod tests {
         sqlx::query(
             "INSERT INTO oidc_trust_policies
                (org_id, name, issuer, subject, audience, ttl_seconds, created_by)
-             VALUES ($1,'ci',$2,$3,'https://oxconf.example',900,$4)",
+             VALUES ($1,'ci',$2,$3,'https://enveil.example',900,$4)",
         )
         .bind(other_org.id)
         .bind(&provider.issuer)
@@ -1082,7 +1082,7 @@ mod tests {
         .await
         .unwrap();
 
-        let token = provider.token(subject, "https://oxconf.example", 600);
+        let token = provider.token(subject, "https://enveil.example", 600);
         assert!(matches!(
             exchange(&db, &JwksCache::new(), &token).await,
             Err(AppError::Unauthorized)

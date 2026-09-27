@@ -6,7 +6,7 @@
 //! so a guessed id from another tenant resolves to `NotFound` rather than to
 //! someone else's data.
 
-use oxconf_core::project::{DEFAULT_ENVIRONMENTS, Environment, Project, slugify, validate_name};
+use enveil_core::project::{DEFAULT_ENVIRONMENTS, Environment, Project, slugify, validate_name};
 use uuid::Uuid;
 
 use crate::models::AppError;

@@ -5,7 +5,7 @@ use crate::pages::coming_soon::ComingSoon;
 use crate::routes::Route;
 use crate::waitlist::use_site_flags;
 
-const REPO_URL: &str = "https://github.com/hauju/oxconf";
+const REPO_URL: &str = "https://github.com/hauju/enveil";
 
 /// Landing page, or the coming-soon page while `COMING_SOON=true`.
 #[component]
@@ -39,7 +39,7 @@ fn Hero() -> Element {
         // during hydration the old instance can drop after the new one
         // mounted, and must not stop it.
         document::eval(
-            "setTimeout(() => { if (!document.getElementById('vault-particles')) window.__oxconfHeroCleanup?.(); });",
+            "setTimeout(() => { if (!document.getElementById('vault-particles')) window.__enveilHeroCleanup?.(); });",
         );
     });
     let (_, command, result) = COMMANDS[tab()];
@@ -119,7 +119,7 @@ fn Hero() -> Element {
                     let next = !paused();
                     paused.set(next);
                     document::eval(&format!(
-                        "document.getElementById('vault-particles')?.dispatchEvent(new CustomEvent('oxconf-motion', {{ detail: {next} }}));"
+                        "document.getElementById('vault-particles')?.dispatchEvent(new CustomEvent('enveil-motion', {{ detail: {next} }}));"
                     ));
                 },
                 if paused() {
@@ -138,22 +138,22 @@ fn Hero() -> Element {
 const COMMANDS: [(&str, &str, &str); 4] = [
     (
         "Run",
-        "oxconf run -- dx serve",
+        "enveil run -- dx serve",
         "12 secrets injected · 0 files written",
     ),
     (
         "Import",
-        "oxconf import",
+        "enveil import",
         ".env → dev · .env.production → prod · .env.example skipped",
     ),
     (
         "Rollback",
-        "oxconf rollback STRIPE_KEY 3",
+        "enveil rollback STRIPE_KEY 3",
         "restored version 3 · value never shown",
     ),
     (
         "Audit",
-        "oxconf history DATABASE_URL",
+        "enveil history DATABASE_URL",
         "v4 · agent claude-dev · 2 min ago · no value fetched",
     ),
 ];
@@ -194,10 +194,10 @@ fn Wires() -> Element {
                 }
             }
             Node { side: "left", top: "27%", icon: rsx! { Icon { icon: LdUser, width: 16, height: 16 } }, label: "you", detail: "keychain login" }
-            Node { side: "left", top: "50%", icon: rsx! { Icon { icon: LdFileText, width: 16, height: 16 } }, label: ".env", detail: "oxconf import" }
+            Node { side: "left", top: "50%", icon: rsx! { Icon { icon: LdFileText, width: 16, height: 16 } }, label: ".env", detail: "enveil import" }
             Node { side: "left", top: "73%", icon: rsx! { Icon { icon: LdLayoutDashboard, width: 16, height: 16 } }, label: "dashboard", detail: "rotate · roll back" }
             Node { side: "right", top: "27%", icon: rsx! { Icon { icon: LdBot, width: 16, height: 16 } }, label: "claude-dev", detail: "dev · 600/min" }
-            Node { side: "right", top: "50%", icon: rsx! { Icon { icon: LdTerminal, width: 16, height: 16 } }, label: "oxconf run", detail: "nothing on disk" }
+            Node { side: "right", top: "50%", icon: rsx! { Icon { icon: LdTerminal, width: 16, height: 16 } }, label: "enveil run", detail: "nothing on disk" }
             Node { side: "right", top: "73%", icon: rsx! { Icon { icon: LdGithub, width: 16, height: 16 } }, label: "github actions", detail: "oidc · single use" }
         }
     }
@@ -239,7 +239,7 @@ fn Running() -> Element {
     }
 }
 
-/// The hero demo: what a day with oxconf looks like, values never on screen.
+/// The hero demo: what a day with enveil looks like, values never on screen.
 #[component]
 fn Terminal() -> Element {
     rsx! {
@@ -251,11 +251,11 @@ fn Terminal() -> Element {
                 span { class: "ml-3 text-base-content/40", "~/projects/stepshots" }
             }
             div { class: "ox-terminal-body",
-                Line { cmd: "oxconf import", }
+                Line { cmd: "enveil import", }
                 Out { "== .env            → stepshots/dev" }
                 Out { "== .env.production → stepshots/prod" }
                 Out { "== .env.example    skipped" }
-                Line { cmd: "oxconf list" }
+                Line { cmd: "enveil list" }
                 div { class: "ox-out flex items-center gap-3",
                     span { "DATABASE_URL" }
                     span { class: "ox-redact w-28" }
@@ -264,7 +264,7 @@ fn Terminal() -> Element {
                     span { "STRIPE_KEY  " }
                     span { class: "ox-redact w-20" }
                 }
-                Line { cmd: "oxconf run -- dx serve" }
+                Line { cmd: "enveil run -- dx serve" }
                 Out { "serving on http://127.0.0.1:8080 · 0 files written" }
                 div { class: "ox-out mt-3 pt-3 border-t border-base-300/60 text-warning",
                     "audit  agent claude-dev  read 12 secrets  "
@@ -334,7 +334,7 @@ fn Features() -> Element {
     rsx! {
         section { class: "container mx-auto px-4 py-24 max-w-6xl",
             h2 { class: "text-3xl sm:text-4xl font-black tracking-tight mb-4 max-w-2xl",
-                {crate::i18n::tr("An agent is not a user. oxconf does not pretend it is.")}
+                {crate::i18n::tr("An agent is not a user. enveil does not pretend it is.")}
             }
             p { class: "text-base-content/60 max-w-2xl mb-14",
                 {crate::i18n::tr("Every design choice starts from the same question: what happens when the thing holding the credential is running unattended?")}
@@ -352,8 +352,8 @@ fn Features() -> Element {
                     span: "md:col-span-2",
                     icon: rsx! { Icon { icon: LdTerminal, width: 22, height: 22 } },
                     title: "Nothing on disk",
-                    body: "oxconf run puts secrets into the child process and writes no file.",
-                    code: "oxconf run -- cargo test",
+                    body: "enveil run puts secrets into the child process and writes no file.",
+                    code: "enveil run -- cargo test",
                 }
                 FeatureCard {
                     span: "md:col-span-2",
@@ -367,7 +367,7 @@ fn Features() -> Element {
                     icon: rsx! { Icon { icon: LdLockKeyhole, width: 22, height: 22 } },
                     title: "Encryption that knows where it lives",
                     body: "Values are sealed under a per-project key and bound to their project, environment and name — ciphertext copied from prod into dev fails to decrypt. The master key rotates with one command, without re-encrypting a single value.",
-                    code: "oxconf-server rotate-master-key",
+                    code: "enveil-server rotate-master-key",
                 }
                 FeatureCard {
                     span: "md:col-span-3",
@@ -381,7 +381,7 @@ fn Features() -> Element {
                     icon: rsx! { Icon { icon: LdHistory, width: 22, height: 22 } },
                     title: "Undo without looking",
                     body: "Every write keeps the old value. Roll back a bad rotation without the credential ever being shown.",
-                    code: "oxconf rollback STRIPE_KEY 3",
+                    code: "enveil rollback STRIPE_KEY 3",
                 }
             }
         }
@@ -425,19 +425,19 @@ fn HowItWorks() -> Element {
                         n: "01",
                         title: "Sign in once",
                         body: "Browser login; the token goes to your OS keychain, never a file.",
-                        cmd: "oxconf login",
+                        cmd: "enveil login",
                     }
                     Step {
                         n: "02",
                         title: "Move a project in",
                         body: ".env goes to dev, .env.production to prod. Templates are skipped.",
-                        cmd: "oxconf init --create && oxconf import",
+                        cmd: "enveil init --create && enveil import",
                     }
                     Step {
                         n: "03",
                         title: "Run with it",
                         body: "Delete the files. Prefix the command instead.",
-                        cmd: "oxconf run -- dx serve",
+                        cmd: "enveil run -- dx serve",
                     }
                 }
             }
@@ -470,7 +470,7 @@ fn Limits() -> Element {
                     {crate::i18n::tr("what it does not do (yet)")}
                 }
                 p { class: "text-lg leading-relaxed mb-4",
-                    {crate::i18n::tr("An agent allowed to run commands can still run oxconf run -- env and print what it was given. oxconf bounds how much it can read, how fast, and makes every read attributable — it does not yet let an agent use a secret without seeing it.")}
+                    {crate::i18n::tr("An agent allowed to run commands can still run enveil run -- env and print what it was given. enveil bounds how much it can read, how fast, and makes every read attributable — it does not yet let an agent use a secret without seeing it.")}
                 }
                 p { class: "text-base-content/60 leading-relaxed",
                     {crate::i18n::tr("That needs a credential-injecting proxy, and it is the next thing on the roadmap. Until then: give agents dev, keep prod for people and CI.")}

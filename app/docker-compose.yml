@@ -1,4 +1,4 @@
-name: oxconf
+name: enveil
 
 services:
   postgres:
@@ -8,12 +8,12 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     environment:
-      POSTGRES_USER: oxconf
-      POSTGRES_PASSWORD: oxconf
-      POSTGRES_DB: oxconf
+      POSTGRES_USER: enveil
+      POSTGRES_PASSWORD: enveil
+      POSTGRES_DB: enveil
       PGDATA: /var/lib/postgresql/data/pgdata
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U oxconf -d oxconf"]
+      test: ["CMD-SHELL", "pg_isready -U enveil -d enveil"]
       interval: 5s
       timeout: 5s
       retries: 30

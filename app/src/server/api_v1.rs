@@ -15,7 +15,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use oxconf_core::identity::Capability;
+use enveil_core::identity::Capability;
 use serde::{Deserialize, Serialize};
 
 use crate::models::AppError;
@@ -335,7 +335,7 @@ async fn list_secrets(
     }
 }
 
-/// `.env` text, so `oxconf pull` and `curl … > .env` are the same operation.
+/// `.env` text, so `enveil pull` and `curl … > .env` are the same operation.
 async fn export_environment(
     State(state): State<AppState>,
     Path((project_slug, environment_slug)): Path<(String, String)>,

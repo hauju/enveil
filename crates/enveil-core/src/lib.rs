@@ -1,4 +1,4 @@
-//! oxconf domain: projects, environments, secrets, machine identities and the
+//! enveil domain: projects, environments, secrets, machine identities and the
 //! audit trail.
 //!
 //! Storage-agnostic and transport-agnostic on purpose — no sqlx types, no axum
