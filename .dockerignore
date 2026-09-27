@@ -1,4 +1,6 @@
 target
+# The prebuilt bundle is the one thing the image needs from target/.
+!target/dx/enveil-server/release/web
 dist
 .git
 **/.env

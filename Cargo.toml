@@ -17,3 +17,9 @@ tracing = "0.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
+
+[profile.release]
+# Rust's precompiled std for wasm32 carries DWARF that wasm-opt fails to parse
+# ("compile unit size was incorrect"), which silently skips optimisation and
+# ships an oversized client. Symbols stay, so server backtraces keep names.
+strip = "debuginfo"

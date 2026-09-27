@@ -1,0 +1,83 @@
+name: Build and deploy
+
+# Builds the Rust/WASM app OUTSIDE Docker (so cargo caching works); the Docker
+# image only packages the artifacts and is pushed to the self-hosted registry
+# (dcr.oxidt.com). Nothing on the server ever compiles.
+#
+# Rollout is NOT part of this workflow: the orca master's API is tailnet-only,
+# so a GitHub-hosted runner cannot reach it. Roll out from a machine that can
+# reach the master:
+#
+#   ssh orca '~/.cargo/bin/orca redeploy enveil-app'
+#
+# `redeploy`, not `deploy` — `deploy` skips services it believes are unchanged,
+# and a new :latest behind the same tag counts as unchanged.
+#
+# Runs alongside ci.yml (fmt/clippy/test). A non-compiling commit fails the
+# bundle step here, so it never pushes an image.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  REGISTRY: dcr.oxidt.com
+  IMAGE_NAME: enveil
+  SQLX_OFFLINE: "true"
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.97.1
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install Dioxus CLI
+        uses: taiki-e/install-action@v2
+        with:
+          tool: dioxus-cli@0.7.10
+
+      - name: Generate Tailwind CSS
+        working-directory: app
+        run: |
+          bun install --frozen-lockfile
+          bun run styles
+
+      - name: Build web bundle
+        working-directory: app
+        run: dx bundle --web --release
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ vars.DCR_USERNAME }}
+          password: ${{ secrets.DCR_PASSWORD }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: app/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+
+      - name: Images published
+        run: |
+          echo "Images pushed for ${GITHUB_SHA}."
+          echo "Roll out: ssh orca '~/.cargo/bin/orca redeploy enveil-app'"

@@ -1,20 +1,13 @@
-# Build from the workspace root: docker build -f app/Dockerfile .
-FROM rust:1.97.1-bookworm AS build
-RUN cargo install dioxus-cli --version 0.7.10 --locked
-RUN curl -fsSL https://bun.sh/install | bash
-ENV PATH="/root/.bun/bin:${PATH}"
-WORKDIR /app
-COPY . .
-RUN rustup target add wasm32-unknown-unknown
-WORKDIR /app/app
-RUN bun install --frozen-lockfile
-RUN bun run styles
-RUN dx build --release --platform web
-
+# Packages a prebuilt `dx bundle --web --release` (see .github/workflows/deploy.yml);
+# nothing compiles here, so the image build takes seconds and cargo caching
+# happens in CI. Build context is the workspace root:
+#   docker build -f app/Dockerfile .
+# Migrations and docs are embedded in the server binary at compile time.
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/* && useradd --system --uid 10001 app
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* && useradd --system --uid 10001 app
 WORKDIR /app
-COPY --from=build /app/target/dx/enveil-server/release/web/ /app/
+COPY target/dx/enveil-server/release/web/ /app/
 USER app
 ENV IP=0.0.0.0
 ENV PORT=8080
