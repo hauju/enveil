@@ -55,6 +55,7 @@ enveil history DATABASE_URL          # every value it has held, no values fetche
 enveil rollback DATABASE_URL 3       # undo a bad rotation without seeing it
 enveil pull                          # write .env (0600) when you must
 enveil push --dry-run                # show what would change, never the values
+enveil example                       # write .env.example: key names, no values
 ```
 
 To move a project's existing `.env` files in — `.env` to the default

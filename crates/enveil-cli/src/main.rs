@@ -104,6 +104,20 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Write a .env.example listing the environment's keys with empty values.
+    ///
+    /// Only key names are fetched, so no value is disclosed or recorded.
+    Example {
+        /// Destination file.
+        #[arg(long, default_value = ".env.example")]
+        out: PathBuf,
+        /// Overwrite the file if it already exists.
+        #[arg(long)]
+        force: bool,
+        /// List the keys of every environment, not only this one.
+        #[arg(long)]
+        all: bool,
+    },
     /// Publish a .env file into the environment.
     Push {
         #[arg(long, default_value = ".env")]
@@ -316,6 +330,51 @@ async fn main() -> Result<()> {
                 out.display()
             );
             warn_if_unignored(&out, &path);
+        }
+
+        Command::Example { out, force, all } => {
+            if out.exists() && !force {
+                bail!(
+                    "{} already exists. Pass --force to overwrite it.",
+                    out.display()
+                );
+            }
+            let environments = if all {
+                client
+                    .environments(project)
+                    .await?
+                    .into_iter()
+                    .map(|e| e.slug)
+                    .collect()
+            } else {
+                vec![environment.clone()]
+            };
+            let mut keys = Vec::new();
+            let mut read = Vec::new();
+            for environment in environments {
+                match client.secrets(project, &environment).await {
+                    Ok(secrets) => keys.extend(secrets.into_iter().map(|s| s.key)),
+                    // A credential scoped to some environments still sees
+                    // them all listed; `--all` means every one it can read.
+                    Err(error) if all => {
+                        eprintln!("warning: skipped {environment}: {error}");
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+                read.push(environment);
+            }
+            if read.is_empty() {
+                bail!("No environment of {project} could be read.");
+            }
+            let body = render_example(keys);
+            std::fs::write(&out, &body).with_context(|| format!("writing {}", out.display()))?;
+            println!(
+                "Wrote {} key(s) from {project}/{} to {}.",
+                body.lines().count(),
+                read.join(","),
+                out.display()
+            );
         }
 
         Command::Push { file, dry_run } => {
@@ -638,6 +697,12 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
 
+/// One `KEY=` line per distinct key, sorted, so the file diffs cleanly.
+fn render_example(keys: impl IntoIterator<Item = String>) -> String {
+    let keys: std::collections::BTreeSet<String> = keys.into_iter().collect();
+    keys.iter().map(|key| format!("{key}=\n")).collect()
+}
+
 /// Read a secret value from a hidden prompt, or from stdin when it is piped.
 fn read_value(key: &str) -> Result<String> {
     use std::io::{IsTerminal, Read};
@@ -702,7 +767,14 @@ fn warn_if_unignored(written: &std::path::Path, config_path: &std::path::Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{import_target, write_private};
+    use super::{import_target, render_example, write_private};
+
+    #[test]
+    fn an_example_lists_each_key_once_sorted_with_no_value() {
+        let keys = ["STRIPE_KEY", "DATABASE_URL", "STRIPE_KEY"].map(String::from);
+        assert_eq!(render_example(keys), "DATABASE_URL=\nSTRIPE_KEY=\n");
+        assert_eq!(render_example(Vec::new()), "");
+    }
 
     #[test]
     fn env_files_map_to_their_environments() {
