@@ -1,0 +1,163 @@
+---
+name: enveil
+description: Use the enveil CLI to give commands the secrets they need without the values ever reaching the transcript. Use when a project has an `.enveil.toml`, when a command needs environment variables, API keys or a DATABASE_URL, when asked to add, rotate, roll back or move secrets, or to migrate a repo's `.env` files into enveil. Triggers include "enveil", "secrets", ".env", "env vars", "API key", "rotate the key", "run with secrets", "import .env".
+---
+
+# enveil
+
+enveil stores a project's secrets per environment (`dev`, `staging`, `prod`),
+encrypted, versioned, and with every read recorded against whoever asked.
+Your job with it: **let commands use secrets without you seeing them.**
+
+A value you print lands in the transcript, in logs and possibly in a model
+provider's history. Treat every command that prints a value as a disclosure.
+
+## Rules
+
+1. **Run, don't read.** Use `enveil run -- <cmd>`. Never `cat .env`,
+   `enveil get`, `enveil pull`, or `env`/`printenv` inside `enveil run`,
+   unless the user explicitly asks to see a value.
+2. **Names are free, values are not.** `list` and `history` fetch no values.
+   Use them to check what exists.
+3. **Undo without looking.** A bad rotation is fixed with `history` + `rollback`,
+   never by fetching the old value and setting it again.
+4. **Never pass a value as an argument.** `enveil set KEY value` leaves it in
+   shell history and the process list. Pipe it or let the user type it.
+5. **Never write a secret into a tracked file**: no `.env` commits, no values in
+   code, config, docs, or commit messages.
+6. **Reads are budgeted and audited.** Don't loop over `get`. A refusal for
+   going over the budget is intended behavior, not something to retry around.
+
+## Setup
+
+`.enveil.toml` (committed, holds no secrets) names the server, project and
+default environment. It is found in the current directory or any parent.
+
+```sh
+enveil init --project my-app --environment dev --server https://enveil.oxidt.com
+enveil init --project my-app --create --server https://enveil.oxidt.com  # project doesn't exist yet
+enveil login        # browser sign-in, token in the OS keychain (30 days). The user must do this.
+```
+
+`--server` defaults to `http://localhost:8080` (or `$ENVEIL_SERVER`), so
+always pass it for a real deployment.
+
+Credential order: `ENVEIL_TOKEN` (a machine identity, `evl_…`) → keychain →
+GitHub Actions OIDC. `login` opens a browser, so if you have no credential,
+ask the user to run `! enveil login` rather than attempting it yourself.
+
+## Everyday commands
+
+All take `-e <env>` to override the default environment.
+
+```sh
+enveil list                         # key names only
+enveil run -- cargo test            # secrets in the child's env; nothing on disk
+enveil run -e staging -- ./deploy.sh
+enveil history DATABASE_URL         # versions, no values
+enveil rollback DATABASE_URL 3      # restore version 3 without printing it
+enveil projects                     # projects this credential can reach
+enveil environments                 # environments of the configured project
+```
+
+`run` removes `ENVEIL_TOKEN` from the child's environment, so the command
+cannot use the token to fetch more.
+
+### Setting a value
+
+```sh
+printf %s "$NEW_VALUE" | enveil set STRIPE_SECRET_KEY   # from stdin
+enveil set STRIPE_SECRET_KEY                            # hidden prompt, for the user
+```
+
+If you don't have the value, ask the user to run
+`! enveil set KEY` so they type it at the hidden prompt. Don't ask them to
+paste it into the chat.
+
+### Using a secret without seeing it (`--proxy`)
+
+`enveil run` exposes real values to the child, so anything you can run can also
+print them. For a secret that is only ever sent to known HTTPS APIs, restrict it
+to those hosts and run through the proxy:
+
+```sh
+enveil hosts STRIPE_SECRET_KEY api.stripe.com   # set allowed hosts
+enveil hosts STRIPE_SECRET_KEY                  # show them
+enveil hosts STRIPE_SECRET_KEY --clear          # stop proxying
+enveil set KEY --hosts a.com,b.com              # set value and hosts together
+enveil run --proxy -- npm run dev
+```
+
+With `--proxy` the child sees `__enveil_KEY_…__` instead of the value, and a
+local proxy swaps it in only on HTTPS requests to the allowed hosts: headers,
+path, query string and Basic auth. **Request bodies are never substituted**, so
+an API that wants the key in a JSON body won't work this way. Secrets without
+hosts are passed as real values.
+
+Hosts are stored on the server and apply to every environment. Changing them
+needs project write access, which is deliberate: don't try to widen them to
+make something work. Report back instead.
+
+Prefer `--proxy` whenever the project has proxied secrets. The substitution log
+it prints (key, method, host, path) is safe to show.
+
+`hosts` and `run --proxy` need a server that stores per-secret hosts. If either
+fails with a 404, the server is older than the CLI. Fall back to plain `run`
+and tell the user.
+
+## Moving a repo onto enveil
+
+```sh
+enveil init --project <repo-name> --create --server <url>
+enveil import --dry-run      # .env → default env, .env.<name> → <name>; shows keys, not values
+enveil import
+```
+
+`production` maps to `prod`, `development` to `dev` and `stage` to `staging`.
+Example and template files are skipped, as are files with no matching
+environment. After a successful import, suggest deleting the local `.env`
+files and switching scripts to `enveil run --`. Don't delete them yourself.
+
+`push --dry-run` does the same for a single file (`--file`, default `.env`).
+
+## Documenting the variables
+
+```sh
+enveil example               # .env.example: one KEY= line per key, sorted, no values
+enveil example --all         # keys from every environment this credential can read
+enveil example --force       # overwrite an existing file
+```
+
+Fetches key names only, so it discloses nothing and costs no read budget. The
+file is meant to be committed. Regenerate it instead of hand-editing when keys
+change.
+
+## When a file is unavoidable
+
+Some tools only read a real `.env`:
+
+```sh
+enveil pull                  # writes .env with mode 0600; refuses to overwrite
+enveil pull --out .env.local --force
+```
+
+It warns if the file isn't gitignored. Fix the `.gitignore` before doing
+anything else. Prefer `run` whenever the tool accepts environment variables.
+
+## Errors
+
+| Message | Meaning |
+| --- | --- |
+| `No .enveil.toml found` | Run `enveil init` in the repo root |
+| `No credential` | User must `enveil login`, or set `ENVEIL_TOKEN` |
+| Project or secret "not found" | Also what you get for a project the credential has no scope for. Check `enveil projects` before assuming it's missing |
+| 429 / read budget exceeded | Reading too fast. Stop and tell the user; don't retry in a loop |
+| 403 | The credential lacks write access for that environment |
+
+## Agents over MCP
+
+The server exposes the same store at `/mcp` for a machine identity token. The
+tools are `list_projects`, `list_environments`, `list_secrets`, `get_secret`,
+`set_secret`, `export_environment`, `secret_history` and `rollback_secret`.
+The same rules apply: `list_secrets` and `secret_history` disclose nothing,
+while `get_secret` and `export_environment` disclose values and are recorded.
