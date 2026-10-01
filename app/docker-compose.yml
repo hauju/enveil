@@ -2,6 +2,8 @@ name: enveil
 
 services:
   postgres:
+    # Provided by ~/Projects/dev-services; run with --profile standalone to use this one.
+    profiles: [standalone]
     image: postgres:18
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5496}:5432"
@@ -19,6 +21,8 @@ services:
       retries: 30
 
   mailpit:
+    # Provided by ~/Projects/dev-services; run with --profile standalone to use this one.
+    profiles: [standalone]
     image: axllent/mailpit:latest
     ports:
       - "127.0.0.1:${MAILPIT_HTTP_PORT:-8096}:8025"  # Web UI

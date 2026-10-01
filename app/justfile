@@ -22,7 +22,7 @@ prepare:
     cargo sqlx prepare -- --no-default-features --features server
 
 init:
-    docker compose up -d
+    docker compose -f ~/Projects/dev-services/compose.yml up -d
 
 # Optional FerrisKey for AUTH_MODE=ferriskey: starts it and creates the realm and
 # client the app expects (see scripts/ferriskey-bootstrap.sh).
