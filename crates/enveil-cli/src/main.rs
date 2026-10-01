@@ -11,7 +11,7 @@ mod config;
 mod dotenv;
 mod login;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
@@ -118,6 +118,10 @@ enum Command {
         /// List the keys of every environment, not only this one.
         #[arg(long)]
         all: bool,
+        /// Compare the file's keys with the stored ones instead of writing;
+        /// exit non-zero if a stored key is missing from the file.
+        #[arg(long, conflicts_with = "force")]
+        check: bool,
     },
     /// Publish a .env file into the environment.
     Push {
@@ -200,11 +204,17 @@ async fn main() -> Result<()> {
         }
         .write(&path)?;
         println!("Wrote {}", path.display());
-        println!("Run `enveil login`, then `enveil list`.");
-        println!(
-            "In GitHub Actions, grant `permissions: id-token: write` instead and register a \
-             trust policy — no stored token needed."
-        );
+        let signed_in = std::env::var_os("ENVEIL_TOKEN").is_some()
+            || login::stored_token(server).ok().flatten().is_some();
+        if signed_in {
+            println!("Run `enveil list`.");
+        } else {
+            println!("Run `enveil login`, then `enveil list`.");
+            println!(
+                "In GitHub Actions, grant `permissions: id-token: write` instead and register a \
+                 trust policy — no stored token needed."
+            );
+        }
         return Ok(());
     }
 
@@ -349,8 +359,13 @@ async fn main() -> Result<()> {
             warn_if_unignored(&out, &path);
         }
 
-        Command::Example { out, force, all } => {
-            if out.exists() && !force {
+        Command::Example {
+            out,
+            force,
+            all,
+            check,
+        } => {
+            if out.exists() && !force && !check {
                 bail!(
                     "{} already exists. Pass --force to overwrite it.",
                     out.display()
@@ -383,6 +398,30 @@ async fn main() -> Result<()> {
             }
             if read.is_empty() {
                 bail!("No environment of {project} could be read.");
+            }
+            if check {
+                let text = std::fs::read_to_string(&out)
+                    .with_context(|| format!("reading {}", out.display()))?;
+                let listed: BTreeSet<String> = dotenv::parse(&text)?.into_keys().collect();
+                let stored: BTreeSet<String> = keys.into_iter().collect();
+                for key in stored.difference(&listed) {
+                    println!("+ {key}\tstored, missing from {}", out.display());
+                }
+                // A listed key that is not stored is usually optional, with a
+                // default in the code, so it warns; an undocumented stored key
+                // is the gap a newcomer falls into, so it fails.
+                for key in listed.difference(&stored) {
+                    eprintln!(
+                        "warning: {key} is in {} but not stored in {}",
+                        out.display(),
+                        read.join(",")
+                    );
+                }
+                if !stored.is_subset(&listed) {
+                    bail!("{} is missing stored keys", out.display());
+                }
+                println!("{} matches {project}/{}.", out.display(), read.join(","));
+                return Ok(());
             }
             let body = render_example(keys);
             std::fs::write(&out, &body).with_context(|| format!("writing {}", out.display()))?;
@@ -417,6 +456,7 @@ async fn main() -> Result<()> {
                         println!("== {name} -> {project}/{target}");
                         push_file(&client, project, &target, &dir.join(&name), dry_run).await?;
                     }
+                    None if is_template(&name) => println!("== {name}: skipped, a template"),
                     None => println!("== {name}: skipped, no matching environment"),
                 }
             }
@@ -514,7 +554,7 @@ fn import_target(file_name: &str, default: &str, known: &[String]) -> Option<Str
         Some(rest) => rest.strip_prefix('.')?,
         None => return None,
     };
-    if matches!(suffix, "example" | "sample" | "template" | "dist") {
+    if is_template(file_name) {
         return None;
     }
     let slug = match suffix {
@@ -524,6 +564,13 @@ fn import_target(file_name: &str, default: &str, known: &[String]) -> Option<Str
         other => other,
     };
     known.iter().any(|k| k == slug).then(|| slug.to_string())
+}
+
+/// Whether a `.env*` file is an example or template rather than real values.
+fn is_template(file_name: &str) -> bool {
+    file_name
+        .strip_prefix(".env.")
+        .is_some_and(|suffix| matches!(suffix, "example" | "sample" | "template" | "dist"))
 }
 
 /// Replace this process with the command, so signals reach it directly, its
@@ -784,7 +831,7 @@ fn warn_if_unignored(written: &std::path::Path, config_path: &std::path::Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{import_target, render_example, write_private};
+    use super::{import_target, is_template, render_example, write_private};
 
     #[test]
     fn an_example_lists_each_key_once_sorted_with_no_value() {
@@ -802,6 +849,9 @@ mod tests {
         assert_eq!(target(".env.prod").as_deref(), Some("prod"));
         assert_eq!(target(".env.stage").as_deref(), Some("staging"));
         assert_eq!(target(".env.example"), None);
+        assert!(is_template(".env.example"));
+        assert!(!is_template(".env.local"));
+        assert!(!is_template(".env"));
         assert_eq!(target(".env.local"), None);
         assert_eq!(target(".envrc"), None);
     }

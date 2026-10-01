@@ -128,6 +128,7 @@ files and switching scripts to `enveil run --`. Don't delete them yourself.
 enveil example               # .env.example: one KEY= line per key, sorted, no values
 enveil example --all         # keys from every environment this credential can read
 enveil example --force       # overwrite an existing file
+enveil example --check       # exit 1 if a stored key is missing from the file; extra keys only warn
 ```
 
 Fetches key names only, so it discloses nothing and costs no read budget. The
