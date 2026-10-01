@@ -39,8 +39,10 @@ enveil init --project my-app --create --server https://enveil.oxidt.com  # proje
 enveil login        # browser sign-in, token in the OS keychain (30 days). The user must do this.
 ```
 
-`--server` defaults to `http://localhost:8080` (or `$ENVEIL_SERVER`), so
-always pass it for a real deployment.
+`--server` defaults to `$ENVEIL_SERVER`, else `http://localhost:8080`, so
+pass it for a real deployment unless `ENVEIL_SERVER` is set. `login`,
+`logout` and `projects` work outside a project: they use `--server`, then the
+enclosing `.enveil.toml`, then `$ENVEIL_SERVER`.
 
 Credential order: `ENVEIL_TOKEN` (a machine identity, `evl_…`) → keychain →
 GitHub Actions OIDC. `login` opens a browser, so if you have no credential,

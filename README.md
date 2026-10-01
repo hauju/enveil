@@ -71,6 +71,10 @@ for d in ~/projects/*/; do (cd "$d" && [ -f .env ] && \
   enveil init --project "$(basename "$d")" --create && enveil import); done
 ```
 
+Set `ENVEIL_SERVER` once (`set -Ux ENVEIL_SERVER https://enveil.example` in
+fish) and `init`, `login`, `logout` and `projects` use it from any directory.
+A project's `.enveil.toml` still wins inside that project.
+
 `ENVEIL_TOKEN` takes precedence over the keychain, so an agent or script given
 a machine identity (`evl_…`, from the dashboard) acts as that identity rather
 than as the person who logged in.

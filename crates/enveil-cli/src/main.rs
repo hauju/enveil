@@ -47,13 +47,14 @@ enum Command {
     },
     /// Sign in through the browser and keep the token in the OS keychain.
     Login {
-        /// Server to sign in to; defaults to the one in .enveil.toml.
-        #[arg(long, env = "ENVEIL_SERVER")]
+        /// Server to sign in to; defaults to the one in .enveil.toml, then
+        /// to ENVEIL_SERVER.
+        #[arg(long)]
         server: Option<String>,
     },
     /// Remove the token `login` stored for a server.
     Logout {
-        #[arg(long, env = "ENVEIL_SERVER")]
+        #[arg(long)]
         server: Option<String>,
     },
     /// List the projects this credential can reach.
@@ -152,6 +153,21 @@ enum Command {
     },
 }
 
+/// The server for a command that does not need a project: `--server`, then
+/// the enclosing `.enveil.toml`, then `ENVEIL_SERVER`. A project's own file
+/// wins over the environment so a project pinned to another deployment stays
+/// pointed at it.
+fn resolve_server(flag: Option<String>) -> Result<String> {
+    if let Some(server) = flag {
+        return Ok(server);
+    }
+    if let Ok((config, _)) = ProjectConfig::find(&std::env::current_dir()?) {
+        return Ok(config.server);
+    }
+    std::env::var("ENVEIL_SERVER")
+        .context("pass --server, set ENVEIL_SERVER, or run this inside a project with .enveil.toml")
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -192,18 +208,23 @@ async fn main() -> Result<()> {
     }
 
     if let Command::Login { server } | Command::Logout { server } = &cli.command {
-        let server = match server {
-            Some(server) => server.clone(),
-            None => ProjectConfig::find(&std::env::current_dir()?)
-                .map(|(config, _)| config.server)
-                .context("pass --server, or run this inside a project with .enveil.toml")?,
-        };
+        let server = resolve_server(server.clone())?;
         if matches!(cli.command, Command::Login { .. }) {
             login::login(&server).await?;
         } else if login::logout(&server)? {
             println!("Signed out of {server}.");
         } else {
             println!("No stored token for {server}.");
+        }
+        return Ok(());
+    }
+
+    // `projects` needs a server but no project, so it runs anywhere.
+    if let Command::Projects = cli.command {
+        let server = resolve_server(None)?;
+        let client = Client::new(&server, config::token(&server).await?)?;
+        for project in client.projects().await? {
+            println!("{}\t{}", project.slug, project.name);
         }
         return Ok(());
     }
@@ -217,15 +238,10 @@ async fn main() -> Result<()> {
     let project = config.project.as_str();
 
     match cli.command {
-        Command::Init { .. } | Command::Login { .. } | Command::Logout { .. } => {
-            unreachable!("handled above")
-        }
-
-        Command::Projects => {
-            for project in client.projects().await? {
-                println!("{}\t{}", project.slug, project.name);
-            }
-        }
+        Command::Init { .. }
+        | Command::Login { .. }
+        | Command::Logout { .. }
+        | Command::Projects => unreachable!("handled above"),
 
         Command::Environments => {
             for environment in client.environments(project).await? {
