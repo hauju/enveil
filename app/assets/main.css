@@ -275,3 +275,17 @@ body {
     border: 1px solid color-mix(in oklab, var(--color-base-300) 50%, transparent);
     box-shadow: 0 25px 50px -12px rgb(0 0 0 / 0.25);
 }
+
+/* Matrices stay compact on desktop; small screens show labeled records. */
+.secret-table { table-layout: fixed; }
+.secret-table td { vertical-align: top; }
+@media (max-width: 767px) {
+    :is(.secret-table, .record-table),
+    :is(.secret-table, .record-table) :is(caption, tbody, tr, td) { display: block; width: 100%; }
+    :is(.secret-table, .record-table) thead { display: none; }
+    :is(.secret-table, .record-table) tr { border: 1px solid var(--color-base-300); border-radius: 0.75rem; margin-bottom: 1rem; padding: 0.5rem; }
+    :is(.secret-table, .record-table) td[data-label] { display: flex; justify-content: space-between; gap: 1rem; border-top: 1px solid var(--color-base-300); overflow-wrap: anywhere; }
+    :is(.secret-table, .record-table) td[data-label]::before { content: attr(data-label); font-weight: 500; flex-shrink: 0; }
+    .secret-table td[data-label]::before { padding-top: 0.5rem; }
+    .secret-table td[data-label] > div { max-width: 60%; }
+}

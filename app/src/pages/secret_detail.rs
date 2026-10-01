@@ -7,6 +7,7 @@
 
 use dioxus::prelude::*;
 
+use crate::components::confirm_action::ConfirmAction;
 use crate::components::toast::{ToastLevel, show_toast};
 use crate::routes::Route;
 use crate::secrets::{
@@ -39,7 +40,7 @@ pub fn SecretDetail(slug: String, secret: String) -> Element {
                             {crate::i18n::tr("← ")}
                             "{project.name}"
                         }
-                        h1 { class: "text-3xl font-bold mt-2 font-mono", "{secret}" }
+                        h1 { class: "text-3xl font-bold mt-2 font-mono break-all", "{secret}" }
                         p { class: "text-base-content/70 mt-1",
                             {crate::i18n::tr("Every value this secret has held, newest first.")}
                         }
@@ -103,20 +104,22 @@ fn History(project_id: String, project_slug: String, secret_key: String) -> Elem
         .unwrap_or_default();
 
     rsx! {
-        div { class: "flex items-center gap-3 mb-4",
-            label { class: "text-sm text-base-content/70", {crate::i18n::tr("Environment")} }
-            select {
-                class: "select select-bordered select-sm",
-                value: "{environment_id}",
-                onchange: move |e| environment_id.set(e.value()),
-                for environment in env_list.clone() {
-                    option { value: "{environment.id}", "{environment.name}" }
+        div { class: "flex flex-wrap items-end gap-3 mb-4",
+            label { class: "form-control",
+                span { class: "label-text", "Environment" }
+                select {
+                    class: "select select-bordered select-sm",
+                    value: "{environment_id}",
+                    onchange: move |e| environment_id.set(e.value()),
+                    for environment in env_list.clone() {
+                        option { value: "{environment.id}", "{environment.name}" }
+                    }
                 }
             }
             Link {
                 to: Route::Audit { secret_key: secret_key.clone(), project: project_slug.clone() },
                 class: "btn btn-ghost btn-sm ml-auto",
-                {crate::i18n::tr("Who has read this")}
+                {crate::i18n::tr("View access log")}
             }
         }
 
@@ -128,7 +131,7 @@ fn History(project_id: String, project_slug: String, secret_key: String) -> Elem
             },
             Some(Ok(list)) => rsx! {
                 div { class: "overflow-x-auto",
-                    table { class: "table",
+                    table { class: "table record-table",
                         thead {
                             tr {
                                 th { {crate::i18n::tr("Version")} }
@@ -141,7 +144,7 @@ fn History(project_id: String, project_slug: String, secret_key: String) -> Elem
                         tbody {
                             for entry in list.clone() {
                                 VersionRow {
-                                    key: "{entry.version}",
+                                    key: "{environment_id()}-{entry.version}-{refresh()}",
                                     entry: entry.clone(),
                                     project_id: project_id.clone(),
                                     environment_id: environment_id(),
@@ -219,21 +222,21 @@ fn VersionRow(
 
     rsx! {
         tr {
-            td {
+            td { "data-label": "Version",
                 span { class: "font-mono", "v{entry.version}" }
                 if entry.is_current {
                     span { class: "badge badge-primary badge-sm ml-2", {crate::i18n::tr("current")} }
                 }
             }
-            td { class: "text-xs", {crate::i18n::date(&entry.created_at)} }
-            td {
+            td { "data-label": "Written", class: "text-xs", {crate::i18n::date(&entry.created_at)} }
+            td { "data-label": "By",
                 if entry.actor_kind == "machine" {
                     span { class: "badge badge-secondary badge-sm", {crate::i18n::tr("agent")} }
                 } else {
                     span { class: "badge badge-ghost badge-sm", {crate::i18n::tr("person")} }
                 }
             }
-            td {
+            td { "data-label": "Value",
                 match revealed() {
                     Some(value) => rsx! {
                         code { class: "font-mono text-xs break-all", "{value}" }
@@ -249,11 +252,9 @@ fn VersionRow(
                 // Restoring does not reveal: recovering from a bad rotation
                 // should not require being shown the credential.
                 if !entry.is_current {
-                    button {
-                        class: "btn btn-ghost btn-xs",
-                        disabled: busy(),
-                        onclick: restore,
-                        {crate::i18n::tr("Restore")}
+                    ConfirmAction {
+                        label: "Restore", disabled: busy(), on_confirm: restore,
+                        consequence: format!("Make version {} the current value in this environment?", entry.version),
                     }
                 }
             }

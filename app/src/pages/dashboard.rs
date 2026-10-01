@@ -1,25 +1,15 @@
 use dioxus::prelude::*;
 
-use crate::UserAuthState;
 use crate::routes::Route;
 use crate::secrets::{list_identities, list_projects, recent_audit};
 
 /// Dashboard page — main authenticated landing page.
 #[component]
 pub fn Dashboard() -> Element {
-    let user_auth = use_context::<Memo<UserAuthState>>();
-
-    let username = match &*user_auth.read() {
-        UserAuthState::Authenticated(data) => data.username.clone(),
-        _ => String::new(),
-    };
-
     rsx! {
         div { class: "max-w-4xl",
             h1 { class: "text-3xl font-bold mb-2", {crate::i18n::tr("Dashboard")} }
-            p { class: "text-base-content/70 mb-8",
-                {crate::i18n::tr("Welcome back, {username}!").replace("{username}", &username)}
-            }
+            p { class: "text-base-content/70 mb-6", "Your projects, agent access, and recent activity." }
 
             Stats {}
         }
@@ -88,13 +78,61 @@ fn Stats() -> Element {
                 to: Route::Identities {},
             }
             StatCard {
-                title: "Recent secret disclosures",
+                title: "Secret access",
                 description: "Among the latest 100 audit events",
                 failed: events_failed,
                 value: disclosures,
                 to: Route::Audit { secret_key: String::new(), project: String::new() },
             }
         }
+        if let Some(Ok(list)) = &*projects.read() {
+            if !list.is_empty() {
+                section { class: "mt-8",
+                    div { class: "flex items-center justify-between gap-4 mb-3",
+                        h2 { class: "text-lg font-semibold", "Your projects" }
+                        Link { to: Route::Projects {}, class: "link link-hover text-sm", "View all projects" }
+                    }
+                    div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3",
+                        for project in list.iter().take(6) {
+                            Link {
+                                to: Route::ProjectDetail { slug: project.slug.clone() },
+                                class: "flex items-center justify-between gap-3 rounded-lg border border-base-300 bg-base-200 p-4 hover:border-primary",
+                                span { class: "font-medium break-all", "{project.name}" }
+                                span { class: "text-primary text-sm shrink-0", "Open →" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        section { class: "mt-8",
+            div { class: "flex items-center justify-between gap-4 mb-3",
+                h2 { class: "text-lg font-semibold", "Recent activity" }
+                Link { to: Route::Audit { secret_key: String::new(), project: String::new() }, class: "link link-hover text-sm", "View audit trail" }
+            }
+            match &*events.read() {
+                Some(Ok(list)) if list.is_empty() => rsx! { p { class: "text-sm text-base-content/70 py-4", "Activity will appear here when you add or access secrets." } },
+                Some(Ok(list)) => rsx! {
+                    ul { class: "divide-y divide-base-300",
+                        for event in list.iter().take(5) {
+                            li { class: "flex flex-wrap items-center justify-between gap-2 py-3 text-sm",
+                                div {
+                                    span { {crate::pages::audit::humanize(&event.action)} }
+                                    if let Some(key) = &event.secret_key { code { class: "ml-2 font-mono break-all", "{key}" } }
+                                    if let Some(name) = projects.read().as_ref().and_then(|r| r.as_ref().ok()).and_then(|list| list.iter().find(|p| Some(&p.id) == event.project_id.as_ref())).map(|p| p.name.clone()) {
+                                        span { class: "text-base-content/60 ml-2", "· {name}" }
+                                    }
+                                }
+                                time { class: "text-base-content/60 text-xs", datetime: "{event.occurred_at}", {crate::i18n::date(&event.occurred_at)} }
+                            }
+                        }
+                    }
+                },
+                Some(Err(_)) => rsx! { p { class: "text-sm text-error", "Activity is unavailable. Try again above." } },
+                None => rsx! { p { role: "status", class: "text-sm text-base-content/70", "Loading activity…" } },
+            }
+        }
+
     }
 }
 
@@ -117,7 +155,7 @@ fn StatCard(
         Link {
             to,
             class: "card bg-base-200 border border-base-300 hover:border-primary transition-colors",
-            div { class: "card-body",
+            div { class: "card-body p-4",
                 div { class: "text-sm text-base-content/60", {crate::i18n::tr(title)} }
                 div { class: "text-2xl font-bold mt-1",
                     match value {

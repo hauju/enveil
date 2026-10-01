@@ -68,7 +68,7 @@ pub fn Audit(secret_key: String, project: String) -> Element {
                 },
                 Some(Ok(list)) => rsx! {
                     div { class: "overflow-x-auto",
-                        table { class: "table table-sm",
+                        table { class: "table table-sm record-table",
                             thead {
                                 tr {
                                     th { {crate::i18n::tr("When")} }
@@ -103,8 +103,8 @@ fn AuditRow(entry: AuditEntry, projects: Vec<ProjectInfo>) -> Element {
 
     rsx! {
         tr {
-            td { class: "text-xs whitespace-nowrap", {crate::i18n::date(&entry.occurred_at)} }
-            td {
+            td { "data-label": "When", class: "text-xs whitespace-nowrap", {crate::i18n::date(&entry.occurred_at)} }
+            td { "data-label": "Who",
                 // An agent's read and its author's read are different events,
                 // and the trail is worth little if it cannot tell them apart.
                 if entry.actor_kind == "machine" {
@@ -113,7 +113,7 @@ fn AuditRow(entry: AuditEntry, projects: Vec<ProjectInfo>) -> Element {
                     span { class: "badge badge-ghost badge-sm", {crate::i18n::tr("person")} }
                 }
             }
-            td {
+            td { "data-label": "Action",
                 span {
                     class: if entry.disclosing { "text-warning font-medium" } else { "" },
                     "{humanize(&entry.action)}"
@@ -122,7 +122,7 @@ fn AuditRow(entry: AuditEntry, projects: Vec<ProjectInfo>) -> Element {
                     span { class: "text-base-content/50 text-xs ml-2", "{slug}" }
                 }
             }
-            td {
+            td { "data-label": "Secret",
                 match entry.secret_key.clone() {
                     Some(key) => rsx! {
                         code { class: "font-mono text-xs", "{key}" }
@@ -135,14 +135,14 @@ fn AuditRow(entry: AuditEntry, projects: Vec<ProjectInfo>) -> Element {
                     None => rsx! { span { class: "text-base-content/30", "—" } },
                 }
             }
-            td { class: "text-xs text-base-content/60",
+            td { "data-label": "From", class: "text-xs text-base-content/60",
                 {entry.source_ip.clone().unwrap_or_else(|| "—".to_string())}
             }
         }
     }
 }
 
-fn humanize(action: &str) -> String {
+pub(crate) fn humanize(action: &str) -> String {
     match action {
         "secret_read" => "read secret",
         "secret_created" => "created secret",

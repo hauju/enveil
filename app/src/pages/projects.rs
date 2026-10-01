@@ -23,6 +23,8 @@ pub fn Projects() -> Element {
         list_projects(None).await
     });
 
+    let mut adding = use_signal(|| false);
+    let nav = use_navigator();
     let mut name = use_signal(String::new);
     let mut creating = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -44,6 +46,9 @@ pub fn Projects() -> Element {
                 Ok(project) => {
                     name.set(String::new());
                     refresh += 1;
+                    nav.push(Route::ProjectDetail {
+                        slug: project.slug.clone(),
+                    });
                     show_toast(
                         format!("Created {} with dev, staging and prod", project.name),
                         ToastLevel::Success,
@@ -57,26 +62,36 @@ pub fn Projects() -> Element {
 
     rsx! {
         div { class: "max-w-4xl",
-            h1 { class: "text-3xl font-bold mb-2", {crate::i18n::tr("Projects")} }
+            div { class: "flex flex-wrap justify-between items-center gap-4 mb-2",
+                h1 { class: "text-3xl font-bold", "Projects" }
+                if !adding() && matches!(&*projects.read(), Some(Ok(list)) if !list.is_empty()) {
+                    button { class: "btn btn-primary", onclick: move |_| adding.set(true), "New project" }
+                }
+            }
             p { class: "text-base-content/70 mb-6",
                 {crate::i18n::tr("Organize secrets by project, with separate dev, staging and prod environments.")}
             }
 
-            form { class: "flex flex-col sm:flex-row sm:items-end gap-3 mb-6", onsubmit: create,
-                label { class: "form-control flex-1",
-                    span { class: "label-text", "Project name" }
-                    input {
-                        r#type: "text", required: true,
-                        class: "input input-bordered", placeholder: "e.g. Acme API",
-                        value: "{name}", oninput: move |e| name.set(e.value()),
+            if adding() || matches!(&*projects.read(), Some(Ok(list)) if list.is_empty()) {
+                form { class: "flex flex-col sm:flex-row sm:items-end gap-3 mb-6", onsubmit: create,
+                    label { class: "form-control flex-1",
+                        span { class: "label-text", "Project name" }
+                        input {
+                            r#type: "text", required: true,
+                            class: "input input-bordered", placeholder: "e.g. Acme API",
+                            value: "{name}", oninput: move |e| name.set(e.value()),
+                        }
+                    }
+                    if matches!(&*projects.read(), Some(Ok(list)) if !list.is_empty()) {
+                        button { r#type: "button", class: "btn btn-ghost", disabled: creating(), onclick: move |_| { adding.set(false); error.set(None); }, "Cancel" }
+                    }
+                    button {
+                        r#type: "submit", class: "btn btn-primary", disabled: creating(),
+                        if creating() { "Creating…" } else { "Create project" }
                     }
                 }
-                button {
-                    r#type: "submit", class: "btn btn-primary", disabled: creating(),
-                    if creating() { "Creating…" } else { "Create project" }
-                }
-            }
 
+            }
             if let Some(message) = error() {
                 div { class: "alert alert-error mb-4", span { "{message}" } }
             }
@@ -113,7 +128,7 @@ fn ProjectCard(project: ProjectInfo) -> Element {
             class: "card bg-base-200 border border-base-300 hover:border-primary transition-colors",
             div { class: "card-body",
                 h2 { class: "card-title text-lg", "{project.name}" }
-                code { class: "text-xs text-base-content/60", "{project.slug}" }
+                if project.slug != project.name { code { class: "text-xs text-base-content/60", "{project.slug}" } }
                 if let Some(description) = project.description.clone() {
                     p { class: "text-sm text-base-content/70 mt-2", "{description}" }
                 }
@@ -140,14 +155,7 @@ pub fn ProjectDetail(slug: String) -> Element {
         div { class: "max-w-5xl",
             match &*project.read_unchecked() {
                 Some(Ok(project)) => rsx! {
-                    div { class: "mb-6",
-                        Link { to: Route::Projects {}, class: "link link-hover text-sm",
-                            {crate::i18n::tr("← Projects")}
-                        }
-                        h1 { class: "text-3xl font-bold mt-2", "{project.name}" }
-                        code { class: "text-sm text-base-content/60", "{project.slug}" }
-                    }
-                    SecretGrid { project_id: project.id.clone(), project_slug: project.slug.clone() }
+                    SecretGrid { key: "{project.id}", project: project.clone() }
                 },
                 Some(Err(e)) => rsx! {
                     div { class: "alert alert-error", span { "{e}" } }
@@ -158,170 +166,238 @@ pub fn ProjectDetail(slug: String) -> Element {
     }
 }
 
-#[component]
-fn SecretGrid(project_id: String, project_slug: String) -> Element {
-    let mut refresh = use_signal(|| 0u32);
+#[derive(Clone, Debug, PartialEq)]
+struct SecretTarget {
+    key: String,
+    environment_id: String,
+    replacing: bool,
+}
 
+#[component]
+fn SecretGrid(project: ProjectInfo) -> Element {
+    let mut refresh = use_signal(|| 0u32);
+    let mut adding = use_signal(|| false);
+    let mut editing = use_signal(|| None::<SecretTarget>);
+    let mut settings = use_signal(|| None::<SecretInfo>);
     let environments = use_resource({
-        let project_id = project_id.clone();
+        let id = project.id.clone();
         move || {
-            let project_id = project_id.clone();
-            async move { list_environments(None, project_id).await }
+            let id = id.clone();
+            async move { list_environments(None, id).await }
         }
     });
-
     let secrets = use_resource({
-        let project_id = project_id.clone();
+        let id = project.id.clone();
         move || {
-            let project_id = project_id.clone();
+            let id = id.clone();
             async move {
                 refresh();
-                list_secrets(None, project_id).await
+                list_secrets(None, id).await
             }
         }
     });
+    let envs = environments
+        .read()
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .cloned()
+        .unwrap_or_default();
+    let empty = matches!(&*secrets.read(), Some(Ok(list)) if list.is_empty());
+    let loaded =
+        matches!(&*secrets.read(), Some(Ok(_))) && matches!(&*environments.read(), Some(Ok(_)));
+    let show_editor = loaded && (adding() || editing().is_some() || empty);
 
-    let mut new_key = use_signal(String::new);
-    let mut new_value = use_signal(String::new);
-    let mut new_environment = use_signal(String::new);
+    rsx! {
+        Link { to: Route::Projects {}, class: "link link-hover text-sm", "← Projects" }
+        div { class: "flex flex-wrap items-center justify-between gap-4 mt-2 mb-6",
+            div {
+                h1 { class: "text-3xl font-bold break-all", "{project.name}" }
+                if project.slug != project.name {
+                    code { class: "text-sm text-base-content/60", "{project.slug}" }
+                }
+            }
+            if loaded && !show_editor {
+                button { class: "btn btn-primary", onclick: move |_| { settings.set(None); adding.set(true); }, "Add secret" }
+            }
+        }
+
+        if show_editor {
+            SecretEditor {
+                key: "{editing():?}", project_id: project.id.clone(), environments: envs.clone(),
+                target: editing(), secrets: secrets.read().as_ref().and_then(|r| r.as_ref().ok()).cloned().unwrap_or_default(),
+                can_cancel: !empty,
+                on_cancel: move |_| { adding.set(false); editing.set(None); },
+                on_saved: move |_| { adding.set(false); editing.set(None); refresh += 1; },
+            }
+        }
+        if let Some(secret) = settings() {
+            SecretSettings {
+                key: "{secret.key}", project_id: project.id.clone(), secret,
+                on_close: move |_| settings.set(None),
+                on_changed: move |_| { settings.set(None); refresh += 1; },
+            }
+        }
+
+        match (&*environments.read(), &*secrets.read()) {
+            (Some(Err(e)), _) | (_, Some(Err(e))) => rsx! { div { role: "alert", class: "alert alert-error", "Could not load secrets: {e}" } },
+            (Some(Ok(_)), Some(Ok(list))) if list.is_empty() => rsx! {},
+            (Some(Ok(_)), Some(Ok(list))) => rsx! {
+                div { class: "overflow-x-auto",
+                    table { class: "table secret-table",
+                        caption { class: "text-left text-sm text-base-content/70 pb-3", "Secrets · {list.len()}" }
+                        thead { tr {
+                            th { "Secret" }
+                            for environment in &envs { th { "{environment.name}" } }
+                        } }
+                        tbody {
+                            for secret in list {
+                                SecretRow {
+                                    key: "{secret.key}-{refresh()}", secret: secret.clone(), environments: envs.clone(),
+                                    project_id: project.id.clone(), project_slug: project.slug.clone(),
+                                    on_edit: move |target| { settings.set(None); adding.set(false); editing.set(Some(target)); },
+                                    on_settings: move |secret| { adding.set(false); editing.set(None); settings.set(Some(secret)); },
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            _ => rsx! { p { role: "status", class: "py-6 text-base-content/70", "Loading secrets…" } },
+        }
+    }
+}
+
+#[component]
+fn SecretEditor(
+    project_id: String,
+    environments: Vec<EnvironmentInfo>,
+    secrets: Vec<SecretInfo>,
+    target: Option<SecretTarget>,
+    can_cancel: bool,
+    on_cancel: EventHandler<()>,
+    on_saved: EventHandler<()>,
+) -> Element {
+    let mut name = use_signal(|| target.as_ref().map(|t| t.key.clone()).unwrap_or_default());
+    let mut environment = use_signal(|| {
+        target
+            .as_ref()
+            .map(|t| t.environment_id.clone())
+            .unwrap_or_else(|| {
+                environments
+                    .first()
+                    .map(|e| e.id.clone())
+                    .unwrap_or_default()
+            })
+    });
+    let mut value = use_signal(String::new);
+    let mut visible = use_signal(|| false);
     let mut saving = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
-
-    let envs = environments
-        .read_unchecked()
-        .as_ref()
-        .and_then(|r| r.as_ref().ok().cloned())
+    let fixed = target.is_some();
+    let replacing = target.as_ref().is_some_and(|t| t.replacing);
+    let title = if replacing {
+        "Edit secret"
+    } else if fixed {
+        "Set secret"
+    } else {
+        "Add secret"
+    };
+    let environment_name = environments
+        .iter()
+        .find(|e| e.id == environment())
+        .map(|e| e.name.clone())
         .unwrap_or_default();
-
-    // Default the environment picker to the first environment once they load.
-    //
-    // The resource is read *inside* the effect on purpose: that read is what
-    // registers the dependency. Closing over a Vec computed outside would make
-    // the effect run once, while the list is still empty, and leave the picker
-    // — and so the write — with no environment selected.
     use_effect(move || {
-        if let Some(Ok(list)) = &*environments.read()
-            && new_environment.peek().is_empty()
-            && let Some(first) = list.first()
-        {
-            new_environment.set(first.id.clone());
-        }
+        document::eval(
+            "document.getElementById('secret-editor')?.scrollIntoView({block:'nearest'}); document.getElementById('secret-editor-focus')?.focus({preventScroll:true});",
+        );
     });
 
-    let save = {
-        let project_id = project_id.clone();
-        move |event: FormEvent| {
-            event.prevent_default();
-            let key = new_key.peek().trim().to_string();
-            let value = new_value.peek().clone();
-            let environment = new_environment.peek().clone();
-            if key.is_empty() || environment.is_empty() || saving() {
-                return;
-            }
-            let project_id = project_id.clone();
-            saving.set(true);
-            error.set(None);
-            spawn(async move {
-                match set_secret(None, project_id, environment, key.clone(), value).await {
-                    Ok(version) => {
-                        new_key.set(String::new());
-                        new_value.set(String::new());
-                        refresh += 1;
-                        show_toast(
-                            format!("{key} saved as version {version}"),
-                            ToastLevel::Success,
-                        );
-                    }
-                    Err(e) => error.set(Some(e.to_string())),
-                }
-                saving.set(false);
-            });
+    let save = move |event: FormEvent| {
+        event.prevent_default();
+        if saving() {
+            return;
         }
+        let key = name().trim().to_string();
+        let env = environment();
+        if key.is_empty() || env.is_empty() {
+            error.set(Some("Enter a secret key and choose an environment.".into()));
+            return;
+        }
+        if !fixed && secret_is_set(&secrets, &key, &env) {
+            error.set(Some("This secret already has a value in that environment. Cancel and choose Edit beside its value.".into()));
+            return;
+        }
+        let project_id = project_id.clone();
+        let new_value = value();
+        saving.set(true);
+        error.set(None);
+        spawn(async move {
+            match set_secret(None, project_id, env, key.clone(), new_value).await {
+                Ok(_) => {
+                    value.set(String::new());
+                    visible.set(false);
+                    on_saved.call(());
+                    show_toast(format!("{key} saved"), ToastLevel::Success);
+                }
+                Err(e) => error.set(Some(e.to_string())),
+            }
+            saving.set(false);
+        });
     };
 
     rsx! {
-        form { class: "card bg-base-200 border border-base-300 mb-6", onsubmit: save,
-            div { class: "card-body",
-                h2 { class: "card-title text-lg mb-1", "Add or replace a secret" }
-                p { class: "text-sm text-base-content/70 mb-4", "Replacing a secret keeps its previous value in version history." }
-                div { class: "grid grid-cols-1 md:grid-cols-2 gap-4",
-                    label { class: "form-control",
-                        span { class: "label-text", "Secret key" }
-                        input {
-                            r#type: "text", required: true,
-                            class: "input input-bordered font-mono", placeholder: "DATABASE_URL",
-                            value: "{new_key}", oninput: move |e| new_key.set(e.value()),
+        form { id: "secret-editor", class: "card bg-base-200 border border-base-300 mb-6", onsubmit: save,
+            div { class: "card-body gap-4",
+                h2 { class: "card-title text-lg", "{title}" }
+                if fixed {
+                    p { class: "text-sm", code { class: "font-mono break-all", "{name}" } " · {environment_name}" }
+                } else {
+                    div { class: "grid grid-cols-1 md:grid-cols-2 gap-4",
+                        label { class: "form-control",
+                            span { class: "label-text", "Secret key" }
+                            input { id: "secret-editor-focus", class: "input font-mono", required: true, disabled: saving(),
+                                placeholder: "DATABASE_URL", value: "{name}", oninput: move |e| name.set(e.value()), }
                         }
-                    }
-                    label { class: "form-control",
-                        span { class: "label-text", "Environment" }
-                        select {
-                            class: "select select-bordered", required: true, value: "{new_environment}",
-                            onchange: move |e| new_environment.set(e.value()),
-                            for environment in envs.clone() {
-                                option { value: "{environment.id}", "{environment.name}" }
+                        label { class: "form-control",
+                            span { class: "label-text", "Environment" }
+                            select { class: "select", required: true, disabled: saving(), value: "{environment}", onchange: move |e| environment.set(e.value()),
+                                for env in &environments { option { value: "{env.id}", "{env.name}" } }
                             }
                         }
                     }
-                    label { class: "form-control md:col-span-2",
-                        span { class: "label-text", "Secret value" }
-                        input {
-                            r#type: "password", autocomplete: "new-password",
-                            class: "input input-bordered font-mono", placeholder: "Enter a secret value",
-                            value: "{new_value}", oninput: move |e| new_value.set(e.value()),
+                }
+                label { class: "form-control",
+                    span { class: "label-text", if replacing { "New value" } else { "Secret value" } }
+                    input { id: if fixed { "secret-editor-focus" } else { "secret-editor-value" },
+                        r#type: if visible() { "text" } else { "password" }, autocomplete: "new-password",
+                        class: "input font-mono", required: true, disabled: saving(),
+                        value: "{value}", oninput: move |e| value.set(e.value()),
+                    }
+                }
+                div { class: "flex flex-wrap items-center justify-between gap-3",
+                    label { class: "flex items-center gap-2 text-sm cursor-pointer",
+                        input { r#type: "checkbox", class: "checkbox checkbox-sm", checked: visible(), onchange: move |e| visible.set(e.checked()), }
+                        "Show value"
+                    }
+                    div { class: "flex gap-2",
+                        if can_cancel { button { r#type: "button", class: "btn btn-ghost", disabled: saving(), onclick: move |_| on_cancel.call(()), "Cancel" } }
+                        button { r#type: "submit", class: "btn btn-primary", disabled: saving() || environment().is_empty(),
+                            if saving() { "Saving…" } else { "Save secret" }
                         }
                     }
                 }
-                div { class: "flex justify-end mt-4",
-                    button {
-                        r#type: "submit", class: "btn btn-primary w-full sm:w-auto",
-                        disabled: saving() || new_environment().is_empty(),
-                        if saving() { "Saving…" } else { "Save secret" }
-                    }
-                }
-                if let Some(message) = error() {
-                    div { role: "alert", class: "alert alert-error mt-4", span { "{message}" } }
-                }
+                if replacing { p { class: "text-sm text-base-content/70", "The previous value stays in version history." } }
+                if let Some(message) = error() { p { role: "alert", class: "text-error text-sm", "{message}" } }
             }
         }
-
-        match &*secrets.read_unchecked() {
-            Some(Ok(list)) if list.is_empty() => rsx! {
-                div { class: "text-base-content/60 py-8 text-center",
-                    {crate::i18n::tr("No secrets in this project yet.")}
-                }
-            },
-            Some(Ok(list)) => rsx! {
-                div { class: "overflow-x-auto",
-                    table { class: "table",
-                        thead {
-                            tr {
-                                th { {crate::i18n::tr("Key")} }
-                                for environment in envs.clone() {
-                                    th { "{environment.name}" }
-                                }
-                                th {}
-                            }
-                        }
-                        tbody {
-                            for secret in list.clone() {
-                                SecretRow {
-                                    key: "{secret.key}",
-                                    secret: secret.clone(),
-                                    environments: envs.clone(),
-                                    project_id: project_id.clone(),
-                                    project_slug: project_slug.clone(),
-                                    on_changed: move |_| refresh += 1,
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            Some(Err(e)) => rsx! { div { class: "alert alert-error", span { "{e}" } } },
-            None => rsx! { div { class: "loading loading-spinner" } },
-        }
     }
+}
+
+fn secret_is_set(secrets: &[SecretInfo], key: &str, environment_id: &str) -> bool {
+    secrets
+        .iter()
+        .any(|s| s.key == key && s.set_in.iter().any(|id| id == environment_id))
 }
 
 #[component]
@@ -330,138 +406,131 @@ fn SecretRow(
     environments: Vec<EnvironmentInfo>,
     project_id: String,
     project_slug: String,
+    on_edit: EventHandler<SecretTarget>,
+    on_settings: EventHandler<SecretInfo>,
+) -> Element {
+    let mut revealed = use_signal(|| None::<(String, String)>);
+    rsx! {
+        tr {
+            td { class: "secret-name",
+                code { class: "font-mono text-sm break-all font-medium", "{secret.key}" }
+                if let Some(note) = &secret.note { p { class: "text-xs text-base-content/70", "{note}" } }
+                div { class: "flex flex-wrap gap-1 mt-1",
+                    Link { to: Route::SecretDetail { slug: project_slug.clone(), secret: secret.key.clone() }, class: "btn btn-ghost btn-sm", "History" }
+                    button { class: "btn btn-ghost btn-sm", onclick: { let secret = secret.clone(); move |_| on_settings.call(secret.clone()) }, "Settings" }
+                }
+            }
+            for env in environments {
+                td { "data-label": "{env.name}",
+                    div { class: "flex flex-wrap items-center gap-1 min-w-0",
+                        if secret.set_in.contains(&env.id) {
+                            if revealed().is_some_and(|(id, _)| id == env.id) {
+                                code { class: "font-mono text-xs break-all", {revealed().map(|(_, value)| value).unwrap_or_default()} }
+                                button { class: "btn btn-ghost btn-sm", onclick: move |_| revealed.set(None), "Hide" }
+                            } else {
+                                RevealButton { project_id: project_id.clone(), secret_key: secret.key.clone(), environment_id: env.id.clone(), revealed }
+                            }
+                        } else { span { class: "text-sm text-base-content/60", "Not set" } }
+                        button { class: "btn btn-ghost btn-sm text-primary",
+                            aria_label: format!("{} {} in {}", if secret.set_in.contains(&env.id) { "Edit" } else { "Set" }, secret.key, env.name),
+                            onclick: { let target = SecretTarget { key: secret.key.clone(), environment_id: env.id.clone(), replacing: secret.set_in.contains(&env.id) }; move |_| on_edit.call(target.clone()) },
+                            if secret.set_in.contains(&env.id) { "Edit" } else { "Set value" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SecretSettings(
+    project_id: String,
+    secret: SecretInfo,
+    on_close: EventHandler<()>,
     on_changed: EventHandler<()>,
 ) -> Element {
-    // Revealed values are held per row and dropped when the row re-renders, so
-    // a plaintext secret does not linger on screen after a refresh.
-    let revealed = use_signal(|| None::<(String, String)>);
-    // The comma-separated draft while the proxy hosts are being edited.
-    let mut hosts_draft = use_signal(|| None::<String>);
-
-    let save_hosts = {
+    let mut hosts = use_signal(|| secret.proxy_hosts.join(", "));
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    use_effect(move || {
+        document::eval(
+            "document.getElementById('secret-settings')?.scrollIntoView({block:'nearest'}); document.getElementById('proxy-hosts')?.focus({preventScroll:true});",
+        );
+    });
+    let save = {
         let project_id = project_id.clone();
         let key = secret.key.clone();
-        move |_| {
-            let Some(draft) = hosts_draft.peek().clone() else {
+        move |e: FormEvent| {
+            e.prevent_default();
+            if busy() {
                 return;
-            };
-            let hosts: Vec<String> = draft
-                .split(',')
-                .map(|h| h.trim().to_string())
-                .filter(|h| !h.is_empty())
-                .collect();
+            }
             let project_id = project_id.clone();
             let key = key.clone();
+            let allowed_hosts = hosts()
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            busy.set(true);
+            error.set(None);
             spawn(async move {
-                match set_proxy_hosts(None, project_id, key.clone(), hosts).await {
+                match set_proxy_hosts(None, project_id, key, allowed_hosts).await {
                     Ok(()) => {
-                        hosts_draft.set(None);
-                        show_toast(format!("{key} proxy hosts saved"), ToastLevel::Success);
+                        show_toast("Secret settings saved", ToastLevel::Success);
                         on_changed.call(());
                     }
-                    Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                    Err(e) => error.set(Some(e.to_string())),
                 }
+                busy.set(false);
             });
         }
     };
-
     let remove = {
-        let project_id = project_id.clone();
         let key = secret.key.clone();
         move |_| {
+            if busy() {
+                return;
+            }
             let project_id = project_id.clone();
             let key = key.clone();
+            busy.set(true);
+            error.set(None);
             spawn(async move {
                 match delete_secret(None, project_id, key.clone()).await {
                     Ok(()) => {
                         show_toast(format!("{key} deleted"), ToastLevel::Success);
                         on_changed.call(());
                     }
-                    Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                    Err(e) => error.set(Some(e.to_string())),
                 }
+                busy.set(false);
             });
         }
     };
-
     rsx! {
-        tr {
-            td {
-                code { class: "font-mono text-sm", "{secret.key}" }
-                if let Some(note) = secret.note.clone() {
-                    div { class: "text-xs text-base-content/60", "{note}" }
+        section { id: "secret-settings", class: "card bg-base-200 border border-base-300 mb-6",
+            div { class: "card-body gap-4",
+                div { class: "flex flex-wrap justify-between items-center gap-3",
+                    h2 { class: "card-title text-lg break-all", "Settings · {secret.key}" }
+                    button { class: "btn btn-ghost btn-sm", disabled: busy(), onclick: move |_| on_close.call(()), "Close" }
                 }
-                if let Some(draft) = hosts_draft() {
-                    div { class: "flex gap-1 mt-1",
-                        input {
-                            r#type: "text",
-                            class: "input input-bordered input-xs font-mono w-56",
-                            placeholder: "api.stripe.com, api.example.com",
-                            value: "{draft}",
-                            oninput: move |e| hosts_draft.set(Some(e.value())),
-                        }
-                        button { class: "btn btn-primary btn-xs", onclick: save_hosts,
-                            {crate::i18n::tr("Save")}
-                        }
-                        button {
-                            class: "btn btn-ghost btn-xs",
-                            onclick: move |_| hosts_draft.set(None),
-                            {crate::i18n::tr("Cancel")}
-                        }
+                form { onsubmit: save,
+                    label { class: "form-control",
+                        span { class: "label-text", "Allowed proxy hosts" }
+                        input { id: "proxy-hosts", class: "input font-mono", placeholder: "api.stripe.com, api.example.com", value: "{hosts}", disabled: busy(), oninput: move |e| hosts.set(e.value()), }
                     }
-                } else {
-                    div { class: "flex flex-wrap items-center gap-1 mt-1",
-                        for host in secret.proxy_hosts.clone() {
-                            span { class: "badge badge-ghost badge-sm font-mono", "{host}" }
-                        }
-                        button {
-                            class: "btn btn-ghost btn-xs",
-                            title: crate::i18n::tr("Hosts enveil run --proxy may send this secret to"),
-                            onclick: {
-                                let joined = secret.proxy_hosts.join(", ");
-                                move |_| hosts_draft.set(Some(joined.clone()))
-                            },
-                            if secret.proxy_hosts.is_empty() {
-                                {crate::i18n::tr("Proxy hosts")}
-                            } else {
-                                {crate::i18n::tr("Edit")}
-                            }
-                        }
-                    }
+                    p { class: "text-sm text-base-content/70 mt-2", "Hosts that enveil run --proxy may send this secret to. Separate hosts with commas." }
+                    button { r#type: "submit", class: "btn btn-primary mt-3", disabled: busy(), "Save settings" }
                 }
-            }
-            for environment in environments.clone() {
-                td {
-                    if secret.set_in.contains(&environment.id) {
-                        if revealed().is_some_and(|(shown, _)| shown == environment.id) {
-                            code { class: "font-mono text-xs break-all",
-                                {revealed().map(|(_, value)| value).unwrap_or_default()}
-                            }
-                        } else {
-                            RevealButton {
-                                project_id: project_id.clone(),
-                                secret_key: secret.key.clone(),
-                                environment_id: environment.id.clone(),
-                                revealed,
-                            }
-                        }
-                    } else {
-                        span { class: "text-base-content/30", "—" }
-                    }
+                div { class: "border-t border-base-300 pt-4",
+                    ConfirmAction { label: "Delete secret", disabled: busy(), on_confirm: remove,
+                        consequence: format!("Delete {} and its version history from every environment? This cannot be undone.", secret.key), }
+                    p { class: "text-sm text-base-content/70 mt-2", "Deletes this secret from every environment, including version history." }
                 }
-            }
-            td {
-                Link {
-                    to: Route::SecretDetail {
-                        slug: project_slug.clone(),
-                        secret: secret.key.clone(),
-                    },
-                    class: "btn btn-ghost btn-xs",
-                    {crate::i18n::tr("History")}
-                }
-                ConfirmAction {
-                    label: "Delete", on_confirm: remove,
-                    consequence: format!("Delete {} and its version history from every environment? This cannot be undone.", secret.key),
-                }
+                if let Some(message) = error() { p { role: "alert", class: "text-sm text-error", "{message}" } }
             }
         }
     }
@@ -476,7 +545,7 @@ fn RevealButton(
 ) -> Element {
     rsx! {
         button {
-            class: "btn btn-ghost btn-xs",
+            class: "btn btn-ghost btn-sm",
             onclick: move |_| {
                 let project_id = project_id.clone();
                 let secret_key = secret_key.clone();
@@ -491,5 +560,23 @@ fn RevealButton(
             },
             {crate::i18n::tr("Reveal")}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adding_a_secret_only_conflicts_with_the_same_key_and_environment() {
+        let secrets = vec![SecretInfo {
+            key: "DATABASE_URL".into(),
+            note: None,
+            set_in: vec!["dev".into()],
+            proxy_hosts: vec![],
+        }];
+        assert!(secret_is_set(&secrets, "DATABASE_URL", "dev"));
+        assert!(!secret_is_set(&secrets, "DATABASE_URL", "prod"));
+        assert!(!secret_is_set(&secrets, "API_KEY", "dev"));
     }
 }

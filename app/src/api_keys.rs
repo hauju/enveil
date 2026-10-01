@@ -103,9 +103,10 @@ pub fn ApiKeysCard() -> Element {
     let mut error = use_signal(|| None::<String>);
     let mut creating = use_signal(|| false);
 
-    let create = move |_| {
+    let create = move |event: FormEvent| {
+        event.prevent_default();
         let label = name.peek().trim().to_string();
-        if label.is_empty() || creating() {
+        if label.is_empty() || creating() || new_token().is_some() {
             return;
         }
         creating.set(true);
@@ -132,20 +133,14 @@ pub fn ApiKeysCard() -> Element {
                     {crate::i18n::tr("Authenticate the CLI, integrations, and MCP clients. Keys are shown once.")}
                 }
 
-                // Create row
-                div { class: "flex gap-2 mb-4",
-                    input {
-                        r#type: "text",
-                        class: "input input-bordered flex-1",
-                        placeholder: crate::i18n::tr("Key name (e.g. CLI)"),
-                        value: "{name}",
-                        oninput: move |e| name.set(e.value()),
+                form { class: "flex flex-col sm:flex-row sm:items-end gap-3 mb-4", onsubmit: create,
+                    label { class: "form-control flex-1",
+                        span { class: "label-text", "Key name" }
+                        input { r#type: "text", required: true, class: "input", placeholder: "e.g. CLI",
+                            value: "{name}", oninput: move |e| name.set(e.value()), }
                     }
-                    button {
-                        class: "btn btn-primary",
-                        disabled: creating(),
-                        onclick: create,
-                        if creating() { {crate::i18n::tr("Creating…")} } else { {crate::i18n::tr("Create")} }
+                    button { r#type: "submit", class: "btn btn-primary", disabled: creating() || new_token().is_some(),
+                        if creating() { "Creating…" } else { "Create API key" }
                     }
                 }
 

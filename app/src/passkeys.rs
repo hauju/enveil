@@ -110,13 +110,16 @@ pub fn PasskeysCard() -> Element {
                     {crate::i18n::tr("devices; the email code always works as a fallback.")}
                 }
 
-                div { class: "flex gap-2 mb-4",
-                    input {
-                        r#type: "text",
-                        class: "input input-bordered flex-1",
-                        placeholder: crate::i18n::tr("Name this device (e.g. Laptop)"),
-                        value: "{name}",
-                        oninput: move |e| name.set(e.value()),
+                div { class: "flex flex-col sm:flex-row sm:items-end gap-3 mb-4",
+                    label { class: "form-control flex-1",
+                        span { class: "label-text", "Device name" }
+                        input {
+                            r#type: "text",
+                            class: "input input-bordered",
+                            placeholder: "e.g. Laptop",
+                            value: "{name}",
+                            oninput: move |e| name.set(e.value()),
+                        }
                     }
                     button {
                         class: "btn btn-primary",

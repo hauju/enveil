@@ -29,6 +29,7 @@ const TTL_CHOICES: [(&str, Option<f64>); 5] = [
 #[component]
 pub fn Identities() -> Element {
     let mut refresh = use_signal(|| 0u32);
+    let mut creating = use_signal(|| false);
     let identities = use_resource(move || async move {
         refresh();
         list_identities(None).await
@@ -43,7 +44,12 @@ pub fn Identities() -> Element {
 
     rsx! {
         div { class: "max-w-4xl",
-            h1 { class: "text-3xl font-bold mb-2", {crate::i18n::tr("Machine identities")} }
+            div { class: "flex flex-wrap items-center justify-between gap-4 mb-2",
+                h1 { class: "text-3xl font-bold", "Machine identities" }
+                if !creating() && !project_list.is_empty() {
+                    button { class: "btn btn-primary", onclick: move |_| creating.set(true), "New identity" }
+                }
+            }
             p { class: "text-base-content/70 mb-6",
                 {crate::i18n::tr("Give agents and automation access to specific projects and environments.")}
             }
@@ -59,7 +65,9 @@ pub fn Identities() -> Element {
                     }
                 },
                 Some(Ok(list)) => rsx! {
-                    MintForm { projects: list.clone(), on_created: move |_| refresh += 1 }
+                    if creating() {
+                        MintForm { projects: list.clone(), on_created: move |_| refresh += 1, on_close: move |_| creating.set(false) }
+                    }
                 },
                 Some(Err(e)) => rsx! { div { role: "alert", class: "alert alert-error mb-6", "Could not load projects: {e}" } },
                 None => rsx! { p { role: "status", class: "py-6 text-base-content/70", "Loading projects…" } },
@@ -69,13 +77,16 @@ pub fn Identities() -> Element {
 
             match &*identities.read_unchecked() {
                 Some(Ok(list)) if list.is_empty() => rsx! {
-                    div { class: "text-base-content/60 py-8 text-center",
-                        {crate::i18n::tr("No machine identities yet.")}
+                    if !creating() && !project_list.is_empty() {
+                        div { class: "py-8",
+                            p { class: "font-medium mb-2", "No identities yet" }
+                            p { class: "text-sm text-base-content/70", "Create an identity when an agent or CI job needs access to your secrets." }
+                        }
                     }
                 },
                 Some(Ok(list)) => rsx! {
                     div { class: "overflow-x-auto",
-                        table { class: "table",
+                        table { class: "table record-table",
                             thead {
                                 tr {
                                     th { {crate::i18n::tr("Name")} }
@@ -105,7 +116,10 @@ pub fn Identities() -> Element {
             }
 
             if !project_list.is_empty() {
-                TrustPolicies { projects: project_list }
+                details { class: "mt-8 border-t border-base-300 pt-4",
+                    summary { class: "cursor-pointer font-medium py-2", "CI federation" }
+                    TrustPolicies { projects: project_list }
+                }
             }
         }
     }
@@ -289,7 +303,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
                 },
                 Some(Ok(list)) => rsx! {
                     div { class: "overflow-x-auto",
-                        table { class: "table",
+                        table { class: "table record-table",
                             thead {
                                 tr {
                                     th { {crate::i18n::tr("Name")} }
@@ -353,9 +367,9 @@ fn PolicyRow(policy: PolicyInfo, on_deleted: EventHandler<()>) -> Element {
                 span { class: "font-medium", "{policy.name}" }
                 div { class: "text-xs text-base-content/50 font-mono", "{policy.issuer}" }
             }
-            td { code { class: "font-mono text-xs", "{policy.subject}" } }
-            td { class: "text-xs", "{policy.ttl_seconds}s" }
-            td { class: "text-xs",
+            td { "data-label": "Subject", code { class: "font-mono text-xs", "{policy.subject}" } }
+            td { "data-label": "Lifetime", class: "text-xs", "{policy.ttl_seconds}s" }
+            td { "data-label": "Last used", class: "text-xs",
                 match policy.last_used_at.clone() {
                     Some(at) => rsx! { {crate::i18n::date(&at)} },
                     None => rsx! { span { class: "text-base-content/50", {crate::i18n::tr("never")} } },
@@ -372,7 +386,11 @@ fn PolicyRow(policy: PolicyInfo, on_deleted: EventHandler<()>) -> Element {
 }
 
 #[component]
-fn MintForm(projects: Vec<ProjectInfo>, on_created: EventHandler<()>) -> Element {
+fn MintForm(
+    projects: Vec<ProjectInfo>,
+    on_created: EventHandler<()>,
+    on_close: EventHandler<()>,
+) -> Element {
     let mut name = use_signal(String::new);
     let mut project_id = use_signal(String::new);
     let mut environment_id = use_signal(String::new);
@@ -532,32 +550,37 @@ fn MintForm(projects: Vec<ProjectInfo>, on_created: EventHandler<()>) -> Element
                     }
                 }
 
-                fieldset { class: "grid grid-cols-1 md:grid-cols-2 gap-4", disabled: minting(),
-                    legend { class: "font-semibold text-sm mb-3", "Read limits" }
-                    label { class: "form-control",
-                        span { class: "label-text", "Secrets per minute" }
-                        input {
-                            r#type: "number", min: "1", max: "2147483647", step: "1",
-                            class: "input input-bordered", placeholder: "{DEFAULT_MAX_READS_PER_MINUTE}",
-                            value: "{reads_per_minute}", oninput: move |e| reads_per_minute.set(e.value()),
-                            aria_describedby: "read-limits-help",
+                details {
+                    summary { class: "cursor-pointer text-sm font-medium py-2", "Read limits · optional" }
+                    fieldset { class: "grid grid-cols-1 md:grid-cols-2 gap-4 mt-3", disabled: minting(),
+                        legend { class: "sr-only", "Read limits" }
+                        label { class: "form-control",
+                            span { class: "label-text", "Secrets per minute" }
+                            input {
+                                r#type: "number", min: "1", max: "2147483647", step: "1",
+                                class: "input input-bordered", placeholder: "{DEFAULT_MAX_READS_PER_MINUTE}",
+                                value: "{reads_per_minute}", oninput: move |e| reads_per_minute.set(e.value()),
+                                aria_describedby: "read-limits-help",
+                            }
                         }
-                    }
-                    label { class: "form-control",
-                        span { class: "label-text", "Secrets per hour" }
-                        input {
-                            r#type: "number", min: "1", max: "2147483647", step: "1",
-                            class: "input input-bordered", placeholder: "{DEFAULT_MAX_READS_PER_HOUR}",
-                            value: "{reads_per_hour}", oninput: move |e| reads_per_hour.set(e.value()),
-                            aria_describedby: "read-limits-help",
+                        label { class: "form-control",
+                            span { class: "label-text", "Secrets per hour" }
+                            input {
+                                r#type: "number", min: "1", max: "2147483647", step: "1",
+                                class: "input input-bordered", placeholder: "{DEFAULT_MAX_READS_PER_HOUR}",
+                                value: "{reads_per_hour}", oninput: move |e| reads_per_hour.set(e.value()),
+                                aria_describedby: "read-limits-help",
+                            }
                         }
-                    }
-                    p { id: "read-limits-help", class: "text-sm text-base-content/70 md:col-span-2",
-                        "Leave blank for {DEFAULT_MAX_READS_PER_MINUTE} per minute and {DEFAULT_MAX_READS_PER_HOUR} per hour. Limits cap repeated reads; choose a specific environment to restrict access."
+                        p { id: "read-limits-help", class: "text-sm text-base-content/70 md:col-span-2",
+                            "Leave blank for {DEFAULT_MAX_READS_PER_MINUTE} per minute and {DEFAULT_MAX_READS_PER_HOUR} per hour. Limits cap repeated reads; choose a specific environment to restrict access."
+                        }
                     }
                 }
-
-                div { class: "flex justify-end border-t border-base-300 pt-4",
+                div { class: "flex flex-wrap justify-end gap-2 border-t border-base-300 pt-4",
+                    if minted().is_none() {
+                        button { r#type: "button", class: "btn btn-ghost", disabled: minting(), onclick: move |_| on_close.call(()), "Cancel" }
+                    }
                     button {
                         r#type: "submit", class: "btn btn-primary w-full sm:w-auto",
                         disabled: minting() || !environments_ready || project_id().is_empty() || minted().is_some(),
@@ -595,7 +618,7 @@ fn MintForm(projects: Vec<ProjectInfo>, on_created: EventHandler<()>) -> Element
                                     },
                                     "Copy token"
                                 }
-                                button { r#type: "button", class: "btn btn-ghost btn-sm", onclick: move |_| minted.set(None),
+                                button { r#type: "button", class: "btn btn-ghost btn-sm", onclick: move |_| { minted.set(None); on_close.call(()); },
                                     "I’ve saved the token"
                                 }
                             }
@@ -646,19 +669,19 @@ fn IdentityRow(
     let scopes = describe_scopes(&identity, &projects);
 
     rsx! {
-        tr { class: if revoked { "opacity-50" } else { "" },
+        tr {
             td {
                 span { class: "font-medium", "{identity.name}" }
                 if revoked {
                     span { class: "badge badge-ghost badge-sm ml-2", {crate::i18n::tr("revoked")} }
                 }
             }
-            td { code { class: "font-mono text-xs", "{identity.prefix}…" } }
-            td { class: "text-xs", "{scopes}" }
-            td { class: "text-xs whitespace-nowrap",
+            td { "data-label": "Token", code { class: "font-mono text-xs", "{identity.prefix}…" } }
+            td { "data-label": "Access", class: "text-xs", "{scopes}" }
+            td { "data-label": "Read limits", class: "text-xs whitespace-nowrap",
                 "{identity.max_reads_per_minute}/min · {identity.max_reads_per_hour}/h"
             }
-            td { class: "text-xs",
+            td { "data-label": "Last used", class: "text-xs",
                 match identity.last_used_at.clone() {
                     Some(at) => rsx! { {crate::i18n::date(&at)} },
                     // An identity nobody has used is one that can be revoked
@@ -666,7 +689,7 @@ fn IdentityRow(
                     None => rsx! { span { class: "text-base-content/50", {crate::i18n::tr("never")} } },
                 }
             }
-            td { class: "text-xs",
+            td { "data-label": "Expires", class: "text-xs",
                 match identity.expires_at.clone() {
                     Some(at) => rsx! { {crate::i18n::date(&at)} },
                     None => rsx! { span { class: "text-warning", {crate::i18n::tr("never")} } },
