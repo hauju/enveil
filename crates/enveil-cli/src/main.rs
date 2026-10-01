@@ -165,6 +165,7 @@ fn resolve_server(flag: Option<String>) -> Result<String> {
         return Ok(config.server);
     }
     std::env::var("ENVEIL_SERVER")
+        .ok()
         .context("pass --server, set ENVEIL_SERVER, or run this inside a project with .enveil.toml")
 }
 
