@@ -7,6 +7,7 @@
 
 use dioxus::prelude::*;
 
+use crate::components::confirm_action::ConfirmAction;
 use crate::components::toast::{ToastLevel, show_toast};
 use crate::routes::Route;
 use crate::secrets::{
@@ -26,9 +27,14 @@ pub fn Projects() -> Element {
     let mut creating = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
 
-    let create = move |_| {
+    let create = move |event: FormEvent| {
+        event.prevent_default();
         let label = name.peek().trim().to_string();
-        if label.is_empty() || creating() {
+        if creating() {
+            return;
+        }
+        if label.is_empty() {
+            error.set(Some("Enter a project name.".into()));
             return;
         }
         creating.set(true);
@@ -53,22 +59,21 @@ pub fn Projects() -> Element {
         div { class: "max-w-4xl",
             h1 { class: "text-3xl font-bold mb-2", {crate::i18n::tr("Projects")} }
             p { class: "text-base-content/70 mb-6",
-                {crate::i18n::tr("Each project holds its own encryption key and a set of environments.")}
+                {crate::i18n::tr("Organize secrets by project, with separate dev, staging and prod environments.")}
             }
 
-            div { class: "flex gap-2 mb-6",
-                input {
-                    r#type: "text",
-                    class: "input input-bordered flex-1",
-                    placeholder: crate::i18n::tr("Project name (e.g. Acme API)"),
-                    value: "{name}",
-                    oninput: move |e| name.set(e.value()),
+            form { class: "flex flex-col sm:flex-row sm:items-end gap-3 mb-6", onsubmit: create,
+                label { class: "form-control flex-1",
+                    span { class: "label-text", "Project name" }
+                    input {
+                        r#type: "text", required: true,
+                        class: "input input-bordered", placeholder: "e.g. Acme API",
+                        value: "{name}", oninput: move |e| name.set(e.value()),
+                    }
                 }
                 button {
-                    class: "btn btn-primary",
-                    disabled: creating(),
-                    onclick: create,
-                    if creating() { {crate::i18n::tr("Creating…")} } else { {crate::i18n::tr("Create")} }
+                    r#type: "submit", class: "btn btn-primary", disabled: creating(),
+                    if creating() { "Creating…" } else { "Create project" }
                 }
             }
 
@@ -205,7 +210,8 @@ fn SecretGrid(project_id: String, project_slug: String) -> Element {
 
     let save = {
         let project_id = project_id.clone();
-        move |_| {
+        move |event: FormEvent| {
+            event.prevent_default();
             let key = new_key.peek().trim().to_string();
             let value = new_value.peek().clone();
             let environment = new_environment.peek().clone();
@@ -234,44 +240,47 @@ fn SecretGrid(project_id: String, project_slug: String) -> Element {
     };
 
     rsx! {
-        div { class: "card bg-base-200 border border-base-300 mb-6",
+        form { class: "card bg-base-200 border border-base-300 mb-6", onsubmit: save,
             div { class: "card-body",
-                h2 { class: "card-title text-lg mb-1", {crate::i18n::tr("Add or replace a secret")} }
-                p { class: "text-sm text-base-content/70 mb-4",
-                    {crate::i18n::tr("Writing a value archives the one it replaces; nothing is overwritten in place.")}
-                }
-                div { class: "flex flex-col md:flex-row gap-2",
-                    input {
-                        r#type: "text",
-                        class: "input input-bordered md:w-64 font-mono",
-                        placeholder: "DATABASE_URL",
-                        value: "{new_key}",
-                        oninput: move |e| new_key.set(e.value()),
-                    }
-                    select {
-                        class: "select select-bordered md:w-40",
-                        value: "{new_environment}",
-                        onchange: move |e| new_environment.set(e.value()),
-                        for environment in envs.clone() {
-                            option { value: "{environment.id}", "{environment.name}" }
+                h2 { class: "card-title text-lg mb-1", "Add or replace a secret" }
+                p { class: "text-sm text-base-content/70 mb-4", "Replacing a secret keeps its previous value in version history." }
+                div { class: "grid grid-cols-1 md:grid-cols-2 gap-4",
+                    label { class: "form-control",
+                        span { class: "label-text", "Secret key" }
+                        input {
+                            r#type: "text", required: true,
+                            class: "input input-bordered font-mono", placeholder: "DATABASE_URL",
+                            value: "{new_key}", oninput: move |e| new_key.set(e.value()),
                         }
                     }
-                    input {
-                        r#type: "password",
-                        class: "input input-bordered flex-1 font-mono",
-                        placeholder: crate::i18n::tr("Value"),
-                        value: "{new_value}",
-                        oninput: move |e| new_value.set(e.value()),
+                    label { class: "form-control",
+                        span { class: "label-text", "Environment" }
+                        select {
+                            class: "select select-bordered", required: true, value: "{new_environment}",
+                            onchange: move |e| new_environment.set(e.value()),
+                            for environment in envs.clone() {
+                                option { value: "{environment.id}", "{environment.name}" }
+                            }
+                        }
                     }
+                    label { class: "form-control md:col-span-2",
+                        span { class: "label-text", "Secret value" }
+                        input {
+                            r#type: "password", autocomplete: "new-password",
+                            class: "input input-bordered font-mono", placeholder: "Enter a secret value",
+                            value: "{new_value}", oninput: move |e| new_value.set(e.value()),
+                        }
+                    }
+                }
+                div { class: "flex justify-end mt-4",
                     button {
-                        class: "btn btn-primary",
-                        disabled: saving(),
-                        onclick: save,
-                        if saving() { {crate::i18n::tr("Saving…")} } else { {crate::i18n::tr("Save")} }
+                        r#type: "submit", class: "btn btn-primary w-full sm:w-auto",
+                        disabled: saving() || new_environment().is_empty(),
+                        if saving() { "Saving…" } else { "Save secret" }
                     }
                 }
                 if let Some(message) = error() {
-                    div { class: "alert alert-error mt-4", span { "{message}" } }
+                    div { role: "alert", class: "alert alert-error mt-4", span { "{message}" } }
                 }
             }
         }
@@ -449,8 +458,9 @@ fn SecretRow(
                     class: "btn btn-ghost btn-xs",
                     {crate::i18n::tr("History")}
                 }
-                button { class: "btn btn-ghost btn-xs text-error", onclick: remove,
-                    {crate::i18n::tr("Delete")}
+                ConfirmAction {
+                    label: "Delete", on_confirm: remove,
+                    consequence: format!("Delete {} and its version history from every environment? This cannot be undone.", secret.key),
                 }
             }
         }

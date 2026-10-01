@@ -6,7 +6,9 @@
 
 use dioxus::prelude::*;
 
+use crate::components::confirm_action::ConfirmAction;
 use crate::components::toast::{ToastLevel, show_toast};
+use crate::routes::Route;
 use crate::secrets::{
     EnvironmentInfo, IdentityInfo, NewPolicy, PolicyInfo, ProjectInfo, ScopeInput, create_identity,
     create_policy, delete_policy, list_environments, list_identities, list_policies, list_projects,
@@ -43,13 +45,27 @@ pub fn Identities() -> Element {
         div { class: "max-w-4xl",
             h1 { class: "text-3xl font-bold mb-2", {crate::i18n::tr("Machine identities")} }
             p { class: "text-base-content/70 mb-6",
-                {crate::i18n::tr("Credentials for agents and automation. Each one reaches only the environments you grant it, and can be revoked without touching anyone's account.")}
+                {crate::i18n::tr("Give agents and automation access to specific projects and environments.")}
             }
 
-            MintForm {
-                projects: project_list.clone(),
-                on_created: move |_| refresh += 1,
+            match &*projects.read_unchecked() {
+                Some(Ok(list)) if list.is_empty() => rsx! {
+                    div { class: "card bg-base-200 border border-base-300 mb-6",
+                        div { class: "card-body items-start",
+                            h2 { class: "card-title text-lg", "Create a project first" }
+                            p { class: "text-base-content/70 mb-3", "An identity needs a project to access." }
+                            Link { to: Route::Projects {}, class: "btn btn-primary", "Go to projects" }
+                        }
+                    }
+                },
+                Some(Ok(list)) => rsx! {
+                    MintForm { projects: list.clone(), on_created: move |_| refresh += 1 }
+                },
+                Some(Err(e)) => rsx! { div { role: "alert", class: "alert alert-error mb-6", "Could not load projects: {e}" } },
+                None => rsx! { p { role: "status", class: "py-6 text-base-content/70", "Loading projects…" } },
             }
+
+            h2 { class: "text-lg font-semibold mb-3", "Your identities" }
 
             match &*identities.read_unchecked() {
                 Some(Ok(list)) if list.is_empty() => rsx! {
@@ -88,7 +104,9 @@ pub fn Identities() -> Element {
                 None => rsx! { div { class: "loading loading-spinner" } },
             }
 
-            TrustPolicies { projects: project_list }
+            if !project_list.is_empty() {
+                TrustPolicies { projects: project_list }
+            }
         }
     }
 }
@@ -123,7 +141,8 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
         }
     });
 
-    let create = move |_| {
+    let create = move |event: FormEvent| {
+        event.prevent_default();
         let label = name.peek().trim().to_string();
         let subject_pattern = subject.peek().trim().to_string();
         let aud = audience.peek().trim().to_string();
@@ -171,16 +190,17 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
         div { class: "mt-12",
             h2 { class: "text-2xl font-bold mb-2", {crate::i18n::tr("Federated trust")} }
             p { class: "text-base-content/70 mb-6",
-                {crate::i18n::tr("Let a CI workflow prove who it is and receive a short-lived identity, instead of storing a token in someone else's secret store. Grant `permissions: id-token: write` in the workflow; no secret is needed on that side.")}
+                {crate::i18n::tr("Let CI workflows request short-lived credentials without storing a token. In GitHub Actions, set permissions: id-token: write.")}
             }
 
-            div { class: "card bg-base-200 border border-base-300 mb-6",
+            form { class: "card bg-base-200 border border-base-300 mb-6", onsubmit: create,
                 div { class: "card-body",
-                    div { class: "grid grid-cols-1 md:grid-cols-2 gap-3",
+                    div { class: "grid grid-cols-1 md:grid-cols-2 gap-4",
                         label { class: "form-control",
                             span { class: "label-text mb-1", {crate::i18n::tr("Name")} }
                             input {
                                 r#type: "text",
+                                required: true,
                                 class: "input input-bordered",
                                 placeholder: crate::i18n::tr("e.g. acme/api main branch"),
                                 value: "{name}",
@@ -191,6 +211,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
                             span { class: "label-text mb-1", {crate::i18n::tr("Issuer")} }
                             input {
                                 r#type: "text",
+                                required: true,
                                 class: "input input-bordered font-mono text-xs",
                                 value: "{issuer}",
                                 oninput: move |e| issuer.set(e.value()),
@@ -200,6 +221,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
                             span { class: "label-text mb-1", {crate::i18n::tr("Subject")} }
                             input {
                                 r#type: "text",
+                                required: true,
                                 class: "input input-bordered font-mono text-xs",
                                 placeholder: "repo:acme/api:ref:refs/heads/main",
                                 value: "{subject}",
@@ -210,6 +232,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
                             span { class: "label-text mb-1", {crate::i18n::tr("Audience")} }
                             input {
                                 r#type: "text",
+                                required: true,
                                 class: "input input-bordered font-mono text-xs",
                                 placeholder: "https://enveil.example",
                                 value: "{audience}",
@@ -243,7 +266,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
                         button {
                             class: "btn btn-primary",
                             disabled: creating(),
-                            onclick: create,
+                            r#type: "submit",
                             if creating() { {crate::i18n::tr("Creating…")} } else { {crate::i18n::tr("Add policy")} }
                         }
                     }
@@ -253,7 +276,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
                     }
 
                     if let Some(message) = error() {
-                        div { class: "alert alert-error mt-4", span { "{message}" } }
+                        div { role: "alert", class: "alert alert-error mt-4", span { "{message}" } }
                     }
                 }
             }
@@ -339,11 +362,9 @@ fn PolicyRow(policy: PolicyInfo, on_deleted: EventHandler<()>) -> Element {
                 }
             }
             td {
-                button {
-                    class: "btn btn-ghost btn-xs text-error",
-                    disabled: busy(),
-                    onclick: remove,
-                    {crate::i18n::tr("Remove")}
+                ConfirmAction {
+                    label: "Remove", disabled: busy(), on_confirm: remove,
+                    consequence: format!("Remove {}? All identities issued by this policy will lose access.", policy.name),
                 }
             }
         }
@@ -390,10 +411,15 @@ fn MintForm(projects: Vec<ProjectInfo>, on_created: EventHandler<()>) -> Element
         .and_then(|r| r.as_ref().ok().cloned())
         .unwrap_or_default();
 
-    let mint = move |_| {
+    let mint = move |event: FormEvent| {
+        event.prevent_default();
         let label = name.peek().trim().to_string();
         let project = project_id.peek().clone();
-        if label.is_empty() || project.is_empty() || minting() {
+        if minting() || minted().is_some() {
+            return;
+        }
+        if label.is_empty() || project.is_empty() {
+            error.set(Some("Enter a name and choose a project.".into()));
             return;
         }
         let environment = environment_id.peek().clone();
@@ -402,10 +428,16 @@ fn MintForm(projects: Vec<ProjectInfo>, on_created: EventHandler<()>) -> Element
             .iter()
             .find(|(label, _)| *label == ttl_label.peek().as_str())
             .and_then(|(_, seconds)| *seconds);
-        // Blank means "leave it on the default", which is why these are
-        // parsed leniently rather than validated into an error.
-        let per_minute = reads_per_minute.peek().trim().parse::<i32>().ok();
-        let per_hour = reads_per_hour.peek().trim().parse::<i32>().ok();
+        let (per_minute, per_hour) = match (
+            parse_read_limit(&reads_per_minute.peek()),
+            parse_read_limit(&reads_per_hour.peek()),
+        ) {
+            (Ok(minute), Ok(hour)) => (minute, hour),
+            _ => {
+                error.set(Some("Enter a positive whole number for each read limit, or leave it blank to use the default.".into()));
+                return;
+            }
+        };
 
         minting.set(true);
         error.set(None);
@@ -429,27 +461,41 @@ fn MintForm(projects: Vec<ProjectInfo>, on_created: EventHandler<()>) -> Element
         });
     };
 
-    rsx! {
-        div { class: "card bg-base-200 border border-base-300 mb-6",
-            div { class: "card-body",
-                h2 { class: "card-title text-lg mb-4", {crate::i18n::tr("New identity")} }
+    let environments_ready = matches!(&*environments.read_unchecked(), Some(Ok(_)));
 
-                div { class: "grid grid-cols-1 md:grid-cols-2 gap-3",
+    rsx! {
+        form { class: "card bg-base-200 border border-base-300 mb-8", onsubmit: mint,
+            div { class: "card-body gap-6",
+                h2 { class: "card-title text-lg", "New identity" }
+
+                fieldset { class: "grid grid-cols-1 md:grid-cols-2 gap-4", disabled: minting(),
+                    legend { class: "font-semibold text-sm mb-3", "Identity details" }
                     label { class: "form-control",
-                        span { class: "label-text mb-1", {crate::i18n::tr("Name")} }
+                        span { class: "label-text", "Name" }
                         input {
-                            r#type: "text",
-                            class: "input input-bordered",
-                            placeholder: crate::i18n::tr("e.g. claude-code"),
-                            value: "{name}",
-                            oninput: move |e| name.set(e.value()),
+                            r#type: "text", required: true,
+                            class: "input input-bordered", placeholder: "e.g. claude-code",
+                            value: "{name}", oninput: move |e| name.set(e.value()),
                         }
                     }
                     label { class: "form-control",
-                        span { class: "label-text mb-1", {crate::i18n::tr("Project")} }
+                        span { class: "label-text", "Expires after" }
                         select {
-                            class: "select select-bordered",
-                            value: "{project_id}",
+                            class: "select select-bordered", value: "{ttl_label}",
+                            onchange: move |e| ttl_label.set(e.value()),
+                            for (label, _) in TTL_CHOICES {
+                                option { value: "{label}", {crate::i18n::tr(label)} }
+                            }
+                        }
+                    }
+                }
+
+                fieldset { class: "grid grid-cols-1 md:grid-cols-2 gap-4", disabled: minting(),
+                    legend { class: "font-semibold text-sm mb-3", "Access" }
+                    label { class: "form-control",
+                        span { class: "label-text", "Project" }
+                        select {
+                            class: "select select-bordered", required: true, value: "{project_id}",
                             onchange: move |e| {
                                 project_id.set(e.value());
                                 environment_id.set(String::new());
@@ -460,70 +506,63 @@ fn MintForm(projects: Vec<ProjectInfo>, on_created: EventHandler<()>) -> Element
                         }
                     }
                     label { class: "form-control",
-                        span { class: "label-text mb-1", {crate::i18n::tr("Environment")} }
+                        span { class: "label-text", "Environment" }
                         select {
-                            class: "select select-bordered",
-                            value: "{environment_id}",
+                            class: "select select-bordered", value: "{environment_id}",
+                            disabled: !environments_ready,
                             onchange: move |e| environment_id.set(e.value()),
-                            option { value: "", {crate::i18n::tr("All environments")} }
+                            option { value: "", if environments_ready { "All environments" } else { "Loading environments…" } }
                             for environment in env_list.clone() {
                                 option { value: "{environment.id}", "{environment.name}" }
                             }
                         }
                     }
                     label { class: "form-control",
-                        span { class: "label-text mb-1", {crate::i18n::tr("Capability")} }
+                        span { class: "label-text", "Permissions" }
                         select {
-                            class: "select select-bordered",
-                            value: "{capability}",
+                            class: "select select-bordered", value: "{capability}",
                             onchange: move |e| capability.set(e.value()),
-                            option { value: "read", {crate::i18n::tr("Read")} }
-                            option { value: "write", {crate::i18n::tr("Read and write")} }
+                            option { value: "read", "Read only" }
+                            option { value: "write", "Read and write" }
                         }
                     }
-                    label { class: "form-control",
-                        span { class: "label-text mb-1", {crate::i18n::tr("Expires")} }
-                        select {
-                            class: "select select-bordered",
-                            value: "{ttl_label}",
-                            onchange: move |e| ttl_label.set(e.value()),
-                            for (label, _) in TTL_CHOICES {
-                                option { value: "{label}", {crate::i18n::tr(label)} }
-                            }
-                        }
-                    }
-                    label { class: "form-control",
-                        span { class: "label-text mb-1", {crate::i18n::tr("Secrets per minute")} }
-                        input {
-                            r#type: "number",
-                            class: "input input-bordered",
-                            placeholder: "{DEFAULT_MAX_READS_PER_MINUTE}",
-                            value: "{reads_per_minute}",
-                            oninput: move |e| reads_per_minute.set(e.value()),
-                        }
-                    }
-                    label { class: "form-control",
-                        span { class: "label-text mb-1", {crate::i18n::tr("Secrets per hour")} }
-                        input {
-                            r#type: "number",
-                            class: "input input-bordered",
-                            placeholder: "{DEFAULT_MAX_READS_PER_HOUR}",
-                            value: "{reads_per_hour}",
-                            oninput: move |e| reads_per_hour.set(e.value()),
-                        }
-                    }
-                    div { class: "form-control justify-end",
-                        button {
-                            class: "btn btn-primary",
-                            disabled: minting(),
-                            onclick: mint,
-                            if minting() { {crate::i18n::tr("Creating…")} } else { {crate::i18n::tr("Create identity")} }
-                        }
+                    p { class: "text-sm text-base-content/70 self-end", "All environments includes current and future environments in this project." }
+                    if let Some(Err(e)) = &*environments.read_unchecked() {
+                        p { role: "alert", class: "text-error md:col-span-2", "Could not load environments: {e}" }
                     }
                 }
 
-                p { class: "text-xs text-base-content/60 mt-3",
-                    {crate::i18n::tr("The read budget bounds repeated mass reads and makes a runaway agent visible. It does not prevent one authorised export of what is already in scope — that is what the scope above is for.")}
+                fieldset { class: "grid grid-cols-1 md:grid-cols-2 gap-4", disabled: minting(),
+                    legend { class: "font-semibold text-sm mb-3", "Read limits" }
+                    label { class: "form-control",
+                        span { class: "label-text", "Secrets per minute" }
+                        input {
+                            r#type: "number", min: "1", max: "2147483647", step: "1",
+                            class: "input input-bordered", placeholder: "{DEFAULT_MAX_READS_PER_MINUTE}",
+                            value: "{reads_per_minute}", oninput: move |e| reads_per_minute.set(e.value()),
+                            aria_describedby: "read-limits-help",
+                        }
+                    }
+                    label { class: "form-control",
+                        span { class: "label-text", "Secrets per hour" }
+                        input {
+                            r#type: "number", min: "1", max: "2147483647", step: "1",
+                            class: "input input-bordered", placeholder: "{DEFAULT_MAX_READS_PER_HOUR}",
+                            value: "{reads_per_hour}", oninput: move |e| reads_per_hour.set(e.value()),
+                            aria_describedby: "read-limits-help",
+                        }
+                    }
+                    p { id: "read-limits-help", class: "text-sm text-base-content/70 md:col-span-2",
+                        "Leave blank for {DEFAULT_MAX_READS_PER_MINUTE} per minute and {DEFAULT_MAX_READS_PER_HOUR} per hour. Limits cap repeated reads; choose a specific environment to restrict access."
+                    }
+                }
+
+                div { class: "flex justify-end border-t border-base-300 pt-4",
+                    button {
+                        r#type: "submit", class: "btn btn-primary w-full sm:w-auto",
+                        disabled: minting() || !environments_ready || project_id().is_empty() || minted().is_some(),
+                        if minting() { "Creating…" } else { "Create identity" }
+                    }
                 }
 
                 if let Some(token) = minted() {
@@ -539,15 +578,33 @@ fn MintForm(projects: Vec<ProjectInfo>, on_created: EventHandler<()>) -> Element
                             span { class: "text-xs",
                                 {crate::i18n::tr("Give it to the agent as ENVEIL_TOKEN.")}
                             }
-                            button { class: "btn btn-xs", onclick: move |_| minted.set(None),
-                                {crate::i18n::tr("Dismiss")}
+                            div { class: "flex flex-wrap gap-2",
+                                button {
+                                    r#type: "button", class: "btn btn-sm",
+                                    onclick: move |_| {
+                                        let mut eval = document::eval("const token = await dioxus.recv(); try { await navigator.clipboard.writeText(token); dioxus.send(true); } catch (_) { dioxus.send(false); }");
+                                        if eval.send(token.clone()).is_ok() {
+                                            spawn(async move {
+                                                if eval.recv::<bool>().await.unwrap_or(false) {
+                                                    show_toast("Token copied", ToastLevel::Success);
+                                                } else {
+                                                    show_toast("Could not copy. Select the token and copy it manually.", ToastLevel::Error);
+                                                }
+                                            });
+                                        }
+                                    },
+                                    "Copy token"
+                                }
+                                button { r#type: "button", class: "btn btn-ghost btn-sm", onclick: move |_| minted.set(None),
+                                    "I’ve saved the token"
+                                }
                             }
                         }
                     }
                 }
 
                 if let Some(message) = error() {
-                    div { class: "alert alert-error mt-4", span { "{message}" } }
+                    div { role: "alert", class: "alert alert-error mt-4", span { "{message}" } }
                 }
             }
         }
@@ -617,11 +674,9 @@ fn IdentityRow(
             }
             td {
                 if !revoked {
-                    button {
-                        class: "btn btn-ghost btn-xs text-error",
-                        disabled: revoking(),
-                        onclick: revoke,
-                        {crate::i18n::tr("Revoke")}
+                    ConfirmAction {
+                        label: "Revoke", disabled: revoking(), on_confirm: revoke,
+                        consequence: format!("Revoke {}? Agents using this token will immediately lose access.", identity.name),
                     }
                 }
             }
@@ -652,4 +707,32 @@ fn describe_scopes(identity: &IdentityInfo, projects: &[ProjectInfo]) -> String 
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Blank keeps the server default; invalid input must not silently broaden a limit.
+fn parse_read_limit(value: &str) -> Result<Option<i32>, ()> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    value
+        .parse::<i32>()
+        .ok()
+        .filter(|value| *value > 0)
+        .map(Some)
+        .ok_or(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_read_limit;
+
+    #[test]
+    fn read_limits_preserve_defaults_and_reject_invalid_overrides() {
+        assert_eq!(parse_read_limit(" "), Ok(None));
+        assert_eq!(parse_read_limit(" 25 "), Ok(Some(25)));
+        for invalid in ["0", "-1", "1.5", "2147483648", "abc"] {
+            assert_eq!(parse_read_limit(invalid), Err(()));
+        }
+    }
 }

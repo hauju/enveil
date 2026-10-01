@@ -19,30 +19,31 @@ pub fn Audit(secret_key: String, project: String) -> Element {
         .and_then(|r| r.as_ref().ok().cloned())
         .unwrap_or_default();
 
-    let events = use_resource({
-        let secret_key = secret_key.clone();
-        let project = project.clone();
-        let project_list = project_list.clone();
-        move || {
-            let secret_key = secret_key.clone();
-            let project_slug = project.clone();
-            let project_list = project_list.clone();
-            async move {
-                if secret_key.is_empty() || project_slug.is_empty() {
-                    return recent_audit(None, 100).await;
-                }
-                let Some(project) = project_list.iter().find(|p| p.slug == project_slug) else {
-                    // The project list has not arrived yet; the resource re-runs
-                    // when it does.
-                    return Ok(Vec::new());
-                };
-                secret_readers(None, project.id.clone(), secret_key, 100).await
+    let filter = use_memo(use_reactive!(|secret_key, project| (secret_key, project)));
+    let events = use_resource(move || {
+        let (secret_key, project_slug) = filter();
+        let loaded_projects = projects.read().clone();
+        async move {
+            if secret_key.is_empty() || project_slug.is_empty() {
+                return recent_audit(None, 100).await;
             }
+            let Some(loaded_projects) = loaded_projects else {
+                return Ok(Vec::new());
+            };
+            let loaded_projects = loaded_projects?;
+            let project = loaded_projects
+                .iter()
+                .find(|p| p.slug == project_slug)
+                .ok_or_else(|| ServerFnError::new("Project not found"))?;
+            secret_readers(None, project.id.clone(), secret_key, 100).await
         }
     });
 
     rsx! {
         div { class: "max-w-5xl",
+            if filtered {
+                Link { to: crate::routes::Route::Audit { secret_key: String::new(), project: String::new() }, class: "link link-hover text-sm inline-block mb-3", "← All activity" }
+            }
             h1 { class: "text-3xl font-bold mb-2",
                 if filtered {
                     {crate::i18n::tr("Who has read this secret")}
@@ -54,11 +55,12 @@ pub fn Audit(secret_key: String, project: String) -> Element {
                 if filtered {
                     "{secret_key} in {project}"
                 } else {
-                    {crate::i18n::tr("Every read and write, attributed to the identity that made it. Reads are recorded because a read is how a credential actually leaves the system.")}
+                    {crate::i18n::tr("Review the latest 100 events. Secret disclosures are highlighted.")}
                 }
             }
 
             match &*events.read_unchecked() {
+                Some(Ok(_)) if filtered && projects.read_unchecked().is_none() => rsx! { p { role: "status", "Loading activity…" } },
                 Some(Ok(list)) if list.is_empty() => rsx! {
                     div { class: "text-base-content/60 py-8 text-center",
                         {crate::i18n::tr("Nothing recorded yet.")}

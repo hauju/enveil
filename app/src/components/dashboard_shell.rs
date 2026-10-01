@@ -11,6 +11,12 @@ use crate::routes::Route;
 pub fn DashboardShell() -> Element {
     let user_auth = use_context::<Memo<UserAuthState>>();
     let nav = use_navigator();
+    let mut drawer_open = use_signal(|| false);
+    let route = use_route::<Route>();
+    use_effect(use_reactive!(|route| {
+        let _ = route;
+        drawer_open.set(false);
+    }));
 
     // Redirect to login when not authenticated
     use_effect(move || {
@@ -44,10 +50,16 @@ pub fn DashboardShell() -> Element {
             let avatar_url = user.avatar_url.clone();
             rsx! {
                 div { class: "drawer lg:drawer-open admin-shell",
+                    onkeydown: move |e| { if e.key() == Key::Escape { drawer_open.set(false); } },
+                    a { href: "#dashboard-main", class: "skip-link btn btn-primary", "Skip to content" }
                     input {
                         id: "dashboard-drawer",
                         r#type: "checkbox",
                         class: "drawer-toggle",
+                        aria_hidden: true,
+                        tabindex: -1,
+                        checked: drawer_open(),
+                        onchange: move |e| drawer_open.set(e.checked()),
                     }
 
                     // Main content
@@ -55,21 +67,14 @@ pub fn DashboardShell() -> Element {
                         // Top bar (mobile drawer toggle)
                         div { class: "navbar glass-panel border-b border-base-300 lg:hidden",
                             div { class: "flex-none",
-                                label {
-                                    r#for: "dashboard-drawer",
-                                    class: "btn btn-square btn-ghost drawer-button",
-                                    svg {
-                                        xmlns: "http://www.w3.org/2000/svg",
-                                        fill: "none",
-                                        view_box: "0 0 24 24",
-                                        class: "inline-block w-5 h-5 stroke-current",
-                                        path {
-                                            stroke_linecap: "round",
-                                            stroke_linejoin: "round",
-                                            stroke_width: "2",
-                                            d: "M4 6h16M4 12h16M4 18h16",
-                                        }
-                                    }
+                                button {
+                                    r#type: "button",
+                                    class: "btn btn-square btn-ghost",
+                                    aria_label: "Open navigation",
+                                    aria_expanded: drawer_open(),
+                                    aria_controls: "dashboard-navigation",
+                                    onclick: move |_| drawer_open.set(!drawer_open()),
+                                    Icon { icon: LdMenu, width: 20, height: 20 }
                                 }
                             }
                             div { class: "flex-1",
@@ -81,7 +86,7 @@ pub fn DashboardShell() -> Element {
                         }
 
                         // Page content
-                        div { class: "flex-1 p-4 lg:p-8 animate-fade-up",
+                        main { id: "dashboard-main", tabindex: -1, class: "flex-1 min-w-0 p-4 lg:p-8",
                             Outlet::<Route> {}
                         }
                         crate::components::legal_footer::LegalFooter {}
@@ -89,11 +94,17 @@ pub fn DashboardShell() -> Element {
 
                     // Sidebar
                     div { class: "drawer-side z-40",
-                        label {
-                            r#for: "dashboard-drawer",
-                            class: "drawer-overlay",
+                        button {
+                            r#type: "button", class: "drawer-overlay",
+                            aria_label: "Close navigation", tabindex: -1,
+                            onclick: move |_| drawer_open.set(false),
                         }
                         aside { class: "border-r border-base-300 w-64 min-h-full flex flex-col",
+                            button {
+                                r#type: "button", class: "btn btn-ghost self-end m-2 lg:hidden",
+                                onclick: move |_| drawer_open.set(false),
+                                "Close navigation"
+                            }
                             // Logo / brand
                             div { class: "p-4 border-b border-base-300",
                                 Link {
@@ -105,7 +116,7 @@ pub fn DashboardShell() -> Element {
                             }
 
                             // Navigation
-                            nav { class: "flex-1 flex flex-col gap-1 p-4",
+                            nav { id: "dashboard-navigation", aria_label: "Dashboard", class: "flex-1 flex flex-col gap-1 p-4",
                                 NavItem {
                                     to: Route::Dashboard {},
                                     icon: rsx! { Icon { icon: LdLayoutDashboard, width: 18, height: 18 } },
@@ -148,11 +159,20 @@ pub fn DashboardShell() -> Element {
 /// Sidebar navigation link with icon + active-route highlighting.
 #[component]
 fn NavItem(to: Route, icon: Element, label: &'static str) -> Element {
+    let current = use_route::<Route>();
+    let active = current == to
+        || matches!(
+            (&to, &current),
+            (
+                Route::Projects {},
+                Route::ProjectDetail { .. } | Route::SecretDetail { .. }
+            ) | (Route::Audit { .. }, Route::Audit { .. })
+        );
     rsx! {
         Link {
             to,
-            class: "nav-link flex items-center text-sm font-medium text-base-content/70",
-            active_class: "active",
+            class: if active { "nav-link active flex items-center text-sm font-medium text-base-content/70" } else { "nav-link flex items-center text-sm font-medium text-base-content/70" },
+            aria_current: if active { "page" } else { "false" },
             {icon}
             {crate::i18n::tr(label)}
         }
@@ -173,9 +193,9 @@ fn UserMenu(username: String, email: String, avatar_url: Option<String>) -> Elem
     rsx! {
         div { class: "dropdown dropdown-top w-full",
             // Trigger
-            div {
-                tabindex: 0,
-                role: "button",
+            button {
+                r#type: "button",
+                aria_label: "Account menu",
                 class: "btn btn-ghost w-full justify-start gap-3 px-2 h-auto py-2 rounded-xl",
                 if let Some(url) = avatar_url.clone() {
                     img {
