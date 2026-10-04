@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT a.id, a.org_id, a.actor_kind, a.actor_id, a.action, a.project_id,\n                  a.environment_id, a.secret_key, a.secret_version,\n                  host(a.source_ip) as \"source_ip?\", a.occurred_at as \"occurred_at: Ts\"\n           FROM audit_events a\n           JOIN projects p ON p.id = a.project_id\n           WHERE a.org_id = $1 AND a.project_id = $2 AND a.secret_key = $3\n             AND a.action IN ('secret_read', 'environment_exported')\n             AND p.org_id = $1\n           ORDER BY a.occurred_at DESC\n           LIMIT $4",
+  "query": "SELECT a.id, a.org_id, a.actor_kind, a.actor_id, a.action, a.project_id,\n                  a.environment_id, a.secret_key, a.secret_version,\n                  host(a.source_ip) as \"source_ip?\", a.occurred_at as \"occurred_at: Ts\"\n           FROM audit_events a\n           JOIN projects p ON p.id = a.project_id\n           WHERE a.org_id = $1 AND a.project_id = $2 AND p.org_id = $1\n             AND ((a.action = 'secret_read' AND a.secret_key = $3)\n                  -- An export from before `disclosed_keys` may have carried\n                  -- it; an incident list that leaves out a possible reader\n                  -- is the worse mistake.\n                  OR (a.action = 'environment_exported'\n                      AND (a.disclosed_keys IS NULL OR $3 = ANY(a.disclosed_keys))))\n           ORDER BY a.occurred_at DESC\n           LIMIT $4",
   "describe": {
     "columns": [
       {
@@ -81,5 +81,5 @@
       false
     ]
   },
-  "hash": "9178e13c0b09b0736de80233a522431aec9ff2aa61a8ef7d204e94d076a438b6"
+  "hash": "cf49434258cd9555c72207f3cf4386d5239a6073ccaf02d8193dafa96e6d30dc"
 }

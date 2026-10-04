@@ -368,7 +368,8 @@ pub async fn manifest(
         });
     }
 
-    audit::record_disclosure(
+    let keys: Vec<String> = out.iter().map(|e| e.key.clone()).collect();
+    audit::record_export(
         db,
         Record {
             org_id: ctx.org_id(),
@@ -380,6 +381,7 @@ pub async fn manifest(
             secret_version: None,
             source_ip,
         },
+        &keys,
     )
     .await?;
 
@@ -961,6 +963,43 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(readers.len(), 1);
+    }
+
+    #[sqlx::test]
+    async fn an_export_counts_as_reading_each_key_it_carried(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (ctx, project, dev) = fixture(&db, &master).await;
+        let actor = Principal::User(ctx.user_id());
+        set(
+            &db,
+            &ctx,
+            actor,
+            project,
+            dev,
+            "API_TOKEN",
+            "v",
+            &master,
+            None,
+        )
+        .await
+        .unwrap();
+
+        export(&db, &ctx, actor, project, dev, &master, None)
+            .await
+            .unwrap();
+
+        let readers = crate::server::audit::readers_of(&db, &ctx, project, "API_TOKEN", 50)
+            .await
+            .unwrap();
+        assert_eq!(readers.len(), 1);
+        assert_eq!(readers[0].action, AuditAction::EnvironmentExported);
+
+        // A key the export did not carry was not disclosed by it.
+        let others = crate::server::audit::readers_of(&db, &ctx, project, "OTHER", 50)
+            .await
+            .unwrap();
+        assert!(others.is_empty());
     }
 
     #[sqlx::test]

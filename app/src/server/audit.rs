@@ -40,7 +40,7 @@ pub struct Record<'a> {
 pub async fn record(db: &Database, entry: Record<'_>) {
     let action = entry.action.as_db_str();
     let org_id = entry.org_id;
-    if let Err(error) = insert(db, entry).await {
+    if let Err(error) = insert(db, entry, None).await {
         tracing::error!(
             %error,
             action,
@@ -53,9 +53,27 @@ pub async fn record(db: &Database, entry: Record<'_>) {
 /// Append the event for a disclosure, or fail: the caller must not hand out
 /// the value unless this returned `Ok`.
 pub async fn record_disclosure(db: &Database, entry: Record<'_>) -> Result<(), AppError> {
+    disclose(db, entry, None).await
+}
+
+/// [`record_disclosure`] for a bulk export, naming every key it carried so
+/// [`readers_of`] finds the export under each of them.
+pub async fn record_export(
+    db: &Database,
+    entry: Record<'_>,
+    keys: &[String],
+) -> Result<(), AppError> {
+    disclose(db, entry, Some(keys)).await
+}
+
+async fn disclose(
+    db: &Database,
+    entry: Record<'_>,
+    keys: Option<&[String]>,
+) -> Result<(), AppError> {
     let action = entry.action.as_db_str();
     let org_id = entry.org_id;
-    insert(db, entry).await.map_err(|error| {
+    insert(db, entry, keys).await.map_err(|error| {
         tracing::error!(
             %error,
             action,
@@ -66,12 +84,16 @@ pub async fn record_disclosure(db: &Database, entry: Record<'_>) -> Result<(), A
     })
 }
 
-async fn insert(db: &Database, entry: Record<'_>) -> Result<(), sqlx::Error> {
+async fn insert(
+    db: &Database,
+    entry: Record<'_>,
+    disclosed_keys: Option<&[String]>,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"INSERT INTO audit_events
              (org_id, actor_kind, actor_id, action, project_id, environment_id, secret_key,
-              secret_version, source_ip)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::TEXT::INET)"#,
+              secret_version, source_ip, disclosed_keys)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::TEXT::INET, $10)"#,
     )
     .bind(entry.org_id)
     .bind(entry.actor.kind_str())
@@ -82,6 +104,7 @@ async fn insert(db: &Database, entry: Record<'_>) -> Result<(), sqlx::Error> {
     .bind(entry.secret_key)
     .bind(entry.secret_version)
     .bind(entry.source_ip)
+    .bind(disclosed_keys)
     .execute(&db.pool)
     .await?;
     Ok(())
@@ -146,9 +169,13 @@ pub async fn readers_of(
                   host(a.source_ip) as "source_ip?", a.occurred_at as "occurred_at: Ts"
            FROM audit_events a
            JOIN projects p ON p.id = a.project_id
-           WHERE a.org_id = $1 AND a.project_id = $2 AND a.secret_key = $3
-             AND a.action IN ('secret_read', 'environment_exported')
-             AND p.org_id = $1
+           WHERE a.org_id = $1 AND a.project_id = $2 AND p.org_id = $1
+             AND ((a.action = 'secret_read' AND a.secret_key = $3)
+                  -- An export from before `disclosed_keys` may have carried
+                  -- it; an incident list that leaves out a possible reader
+                  -- is the worse mistake.
+                  OR (a.action = 'environment_exported'
+                      AND (a.disclosed_keys IS NULL OR $3 = ANY(a.disclosed_keys))))
            ORDER BY a.occurred_at DESC
            LIMIT $4"#,
         ctx.org_id(),
