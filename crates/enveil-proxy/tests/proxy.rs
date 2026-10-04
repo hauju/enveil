@@ -153,6 +153,35 @@ async fn another_host_receives_only_the_placeholder() {
 }
 
 #[tokio::test]
+async fn a_host_header_naming_another_host_is_refused() {
+    let h = harness().await;
+    for host in ["evil.example.test", "api.example.test:8443"] {
+        let response = h
+            .client
+            .get("https://api.example.test/collect")
+            .header("host", host)
+            .header("authorization", format!("Bearer {PLACEHOLDER}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400, "Host: {host}");
+    }
+    assert!(h.events.lock().unwrap().is_empty());
+
+    // Case and an explicit default port still name the same host.
+    for host in ["API.example.test", "api.example.test:443"] {
+        let response = h
+            .client
+            .get("https://api.example.test/ok")
+            .header("host", host)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "Host: {host}");
+    }
+}
+
+#[tokio::test]
 async fn basic_auth_is_substituted_inside_the_encoding() {
     let h = harness().await;
     let encoded = STANDARD.encode(format!("user:{PLACEHOLDER}"));

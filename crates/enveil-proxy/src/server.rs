@@ -11,6 +11,7 @@ use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::Incoming;
 use hyper::header::{CONNECTION, HOST, HeaderMap, HeaderValue};
+use hyper::http::uri::Authority;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, Uri};
@@ -207,6 +208,24 @@ async fn intercept(
     req: Request<Incoming>,
 ) -> Response<Body> {
     let (mut parts, body) = req.into_parts();
+    // Rules are checked against the CONNECT host. A request naming another one
+    // would reach an upstream that routes by `Host` (a CDN, a shared ingress)
+    // carrying values under a name no rule allows.
+    let header = parts.headers.get(HOST).map(|value| {
+        value
+            .to_str()
+            .ok()
+            .and_then(|v| v.parse::<Authority>().ok())
+    });
+    let absolute = parts.uri.authority().cloned().map(Some);
+    if [header, absolute]
+        .into_iter()
+        .flatten()
+        .any(|named| !names_tunnel(named.as_ref(), host, port))
+    {
+        return text(StatusCode::BAD_REQUEST, "Host does not match the tunnel");
+    }
+
     let target = parts.uri.path_and_query().map_or("/", |p| p.as_str());
     let out = rewrite(host, target, &parts.headers, &shared.rules);
 
@@ -238,6 +257,13 @@ async fn intercept(
         parts.headers.insert(HOST, value);
     }
     send(shared, host, port, true, Request::from_parts(parts, body)).await
+}
+
+/// Whether a request's `Host`, or its absolute-form authority, names the
+/// tunnel's own host and port. An unparseable one names nothing.
+fn names_tunnel(named: Option<&Authority>, host: &str, port: u16) -> bool {
+    named
+        .is_some_and(|a| a.host().eq_ignore_ascii_case(host) && a.port_u16().unwrap_or(443) == port)
 }
 
 /// Forward a request upstream and stream the response back.
