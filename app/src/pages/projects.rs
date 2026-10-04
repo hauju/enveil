@@ -7,6 +7,8 @@
 
 use dioxus::prelude::*;
 
+use crate::orgs::SelectedOrg;
+
 use crate::components::confirm_action::ConfirmAction;
 use crate::components::toast::{ToastLevel, show_toast};
 use crate::routes::Route;
@@ -17,10 +19,11 @@ use crate::secrets::{
 
 #[component]
 pub fn Projects() -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let mut refresh = use_signal(|| 0u32);
     let projects = use_resource(move || async move {
         refresh();
-        list_projects(None).await
+        list_projects(org()).await
     });
 
     let mut adding = use_signal(|| false);
@@ -42,7 +45,7 @@ pub fn Projects() -> Element {
         creating.set(true);
         error.set(None);
         spawn(async move {
-            match create_project(None, label, None).await {
+            match create_project(org(), label, None).await {
                 Ok(project) => {
                     name.set(String::new());
                     refresh += 1;
@@ -139,11 +142,12 @@ fn ProjectCard(project: ProjectInfo) -> Element {
 
 #[component]
 pub fn ProjectDetail(slug: String) -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let slug_for_lookup = slug.clone();
     let project = use_resource(move || {
         let slug = slug_for_lookup.clone();
         async move {
-            let projects = list_projects(None).await?;
+            let projects = list_projects(org()).await?;
             projects
                 .into_iter()
                 .find(|p| p.slug == slug)
@@ -175,6 +179,7 @@ struct SecretTarget {
 
 #[component]
 fn SecretGrid(project: ProjectInfo) -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let mut refresh = use_signal(|| 0u32);
     let mut adding = use_signal(|| false);
     let mut editing = use_signal(|| None::<SecretTarget>);
@@ -183,7 +188,7 @@ fn SecretGrid(project: ProjectInfo) -> Element {
         let id = project.id.clone();
         move || {
             let id = id.clone();
-            async move { list_environments(None, id).await }
+            async move { list_environments(org(), id).await }
         }
     });
     let secrets = use_resource({
@@ -192,7 +197,7 @@ fn SecretGrid(project: ProjectInfo) -> Element {
             let id = id.clone();
             async move {
                 refresh();
-                list_secrets(None, id).await
+                list_secrets(org(), id).await
             }
         }
     });
@@ -277,6 +282,7 @@ fn SecretEditor(
     on_cancel: EventHandler<()>,
     on_saved: EventHandler<()>,
 ) -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let mut name = use_signal(|| target.as_ref().map(|t| t.key.clone()).unwrap_or_default());
     let mut environment = use_signal(|| {
         target
@@ -333,7 +339,7 @@ fn SecretEditor(
         saving.set(true);
         error.set(None);
         spawn(async move {
-            match set_secret(None, project_id, env, key.clone(), new_value).await {
+            match set_secret(org(), project_id, env, key.clone(), new_value).await {
                 Ok(_) => {
                     value.set(String::new());
                     visible.set(false);
@@ -450,6 +456,7 @@ fn SecretSettings(
     on_close: EventHandler<()>,
     on_changed: EventHandler<()>,
 ) -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let mut hosts = use_signal(|| secret.proxy_hosts.join(", "));
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -477,7 +484,7 @@ fn SecretSettings(
             busy.set(true);
             error.set(None);
             spawn(async move {
-                match set_proxy_hosts(None, project_id, key, allowed_hosts).await {
+                match set_proxy_hosts(org(), project_id, key, allowed_hosts).await {
                     Ok(()) => {
                         show_toast("Secret settings saved", ToastLevel::Success);
                         on_changed.call(());
@@ -499,7 +506,7 @@ fn SecretSettings(
             busy.set(true);
             error.set(None);
             spawn(async move {
-                match delete_secret(None, project_id, key.clone()).await {
+                match delete_secret(org(), project_id, key.clone()).await {
                     Ok(()) => {
                         show_toast(format!("{key} deleted"), ToastLevel::Success);
                         on_changed.call(());
@@ -543,6 +550,7 @@ fn RevealButton(
     environment_id: String,
     revealed: Signal<Option<(String, String)>>,
 ) -> Element {
+    let org = use_context::<SelectedOrg>().0;
     rsx! {
         button {
             class: "btn btn-ghost btn-sm",
@@ -552,7 +560,7 @@ fn RevealButton(
                 let environment_id = environment_id.clone();
                 let mut revealed = revealed;
                 spawn(async move {
-                    match reveal_secret(None, project_id, environment_id.clone(), secret_key).await {
+                    match reveal_secret(org(), project_id, environment_id.clone(), secret_key).await {
                         Ok(value) => revealed.set(Some((environment_id, value))),
                         Err(e) => show_toast(e.to_string(), ToastLevel::Error),
                     }

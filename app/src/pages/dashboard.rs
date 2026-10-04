@@ -1,5 +1,7 @@
 use dioxus::prelude::*;
 
+use crate::orgs::SelectedOrg;
+
 use crate::routes::Route;
 use crate::secrets::{list_identities, list_projects, recent_audit};
 
@@ -18,9 +20,10 @@ pub fn Dashboard() -> Element {
 
 #[component]
 fn Stats() -> Element {
-    let mut projects = use_resource(move || async move { list_projects(None).await });
-    let mut identities = use_resource(move || async move { list_identities(None).await });
-    let mut events = use_resource(move || async move { recent_audit(None, 100).await });
+    let org = use_context::<SelectedOrg>().0;
+    let mut projects = use_resource(move || async move { list_projects(org()).await });
+    let mut identities = use_resource(move || async move { list_identities(org()).await });
+    let mut events = use_resource(move || async move { recent_audit(org(), 100).await });
 
     let project_count = count(&projects.read_unchecked());
     let live_identities = identities

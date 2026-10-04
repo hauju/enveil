@@ -6,6 +6,8 @@
 
 use dioxus::prelude::*;
 
+use crate::orgs::SelectedOrg;
+
 use crate::components::confirm_action::ConfirmAction;
 use crate::components::toast::{ToastLevel, show_toast};
 use crate::routes::Route;
@@ -28,13 +30,14 @@ const TTL_CHOICES: [(&str, Option<f64>); 5] = [
 
 #[component]
 pub fn Identities() -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let mut refresh = use_signal(|| 0u32);
     let mut creating = use_signal(|| false);
     let identities = use_resource(move || async move {
         refresh();
-        list_identities(None).await
+        list_identities(org()).await
     });
-    let projects = use_resource(move || async move { list_projects(None).await });
+    let projects = use_resource(move || async move { list_projects(org()).await });
 
     let project_list = projects
         .read_unchecked()
@@ -129,11 +132,21 @@ pub fn Identities() -> Element {
 /// stored token.
 #[component]
 fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let mut refresh = use_signal(|| 0u32);
     let policies = use_resource(move || async move {
         refresh();
-        list_policies(None).await
+        list_policies(org()).await
     });
+    // The exchange names its organization, so the workflow needs this slug.
+    let orgs = use_resource(crate::orgs::list_orgs);
+    let slug = match (orgs(), org()) {
+        (Some(Ok(list)), selected) => list
+            .into_iter()
+            .find(|o| selected.as_ref().map_or(o.personal, |id| &o.id == id))
+            .map(|o| o.slug),
+        _ => None,
+    };
 
     let mut name = use_signal(String::new);
     let mut issuer = use_signal(|| "https://token.actions.githubusercontent.com".to_string());
@@ -205,6 +218,10 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
             h2 { class: "text-2xl font-bold mb-2", {crate::i18n::tr("Federated trust")} }
             p { class: "text-base-content/70 mb-6",
                 {crate::i18n::tr("Let CI workflows request short-lived credentials without storing a token. In GitHub Actions, set permissions: id-token: write.")}
+                if let Some(slug) = slug {
+                    " "
+                    {crate::i18n::tr("Also set ENVEIL_ORG: {slug} in the workflow's env.").replace("{slug}", &slug)}
+                }
             }
 
             form { class: "card bg-base-200 border border-base-300 mb-6", onsubmit: create,
@@ -334,6 +351,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
 
 #[component]
 fn PolicyRow(policy: PolicyInfo, on_deleted: EventHandler<()>) -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let mut busy = use_signal(|| false);
     let remove = {
         let id = policy.id.clone();
@@ -346,7 +364,7 @@ fn PolicyRow(policy: PolicyInfo, on_deleted: EventHandler<()>) -> Element {
             let name = name.clone();
             busy.set(true);
             spawn(async move {
-                match delete_policy(None, id).await {
+                match delete_policy(org(), id).await {
                     Ok(()) => {
                         show_toast(
                             format!("{name} removed; anything it issued is revoked"),
@@ -391,6 +409,7 @@ fn MintForm(
     on_created: EventHandler<()>,
     on_close: EventHandler<()>,
 ) -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let mut name = use_signal(String::new);
     let mut project_id = use_signal(String::new);
     let mut environment_id = use_signal(String::new);
@@ -420,7 +439,7 @@ fn MintForm(
         if id.is_empty() {
             return Ok(Vec::<EnvironmentInfo>::new());
         }
-        list_environments(None, id).await
+        list_environments(org(), id).await
     });
 
     let env_list = environments
@@ -466,7 +485,7 @@ fn MintForm(
                 environment_id: (!environment.is_empty()).then_some(environment),
                 capability,
             };
-            match create_identity(None, label, vec![scope], ttl, per_minute, per_hour).await {
+            match create_identity(org(), label, vec![scope], ttl, per_minute, per_hour).await {
                 Ok(created) => {
                     minted.set(Some(created.token));
                     name.set(String::new());
@@ -640,6 +659,7 @@ fn IdentityRow(
     projects: Vec<ProjectInfo>,
     on_revoked: EventHandler<()>,
 ) -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let mut revoking = use_signal(|| false);
     let revoked = identity.revoked_at.is_some();
 
@@ -654,7 +674,7 @@ fn IdentityRow(
             let name = name.clone();
             revoking.set(true);
             spawn(async move {
-                match revoke_identity(None, id).await {
+                match revoke_identity(org(), id).await {
                     Ok(()) => {
                         show_toast(format!("{name} revoked"), ToastLevel::Success);
                         on_revoked.call(());

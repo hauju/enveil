@@ -230,11 +230,18 @@ pub async fn accept_invite(token: String) -> Result<OrgInfo, ServerFnError> {
 // UI
 // ============================================================================
 
+/// The organization the dashboard acts in; `None` is the personal one.
+///
+/// Provided by the dashboard shell so every page uses the one chosen in
+/// Settings, not just Settings itself.
+#[derive(Clone, Copy)]
+pub struct SelectedOrg(pub Signal<Option<String>>);
+
 /// Settings card: switch organization, manage members and invitations.
 #[component]
 pub fn OrganizationCard() -> Element {
     let mut refresh = use_signal(|| 0u32);
-    let mut selected = use_signal(|| None::<String>);
+    let mut selected = use_context::<SelectedOrg>().0;
     let mut error = use_signal(|| None::<String>);
     let mut notice = use_signal(|| None::<String>);
 

@@ -12,6 +12,7 @@ pub fn DashboardShell() -> Element {
     let user_auth = use_context::<Memo<UserAuthState>>();
     let nav = use_navigator();
     let mut drawer_open = use_signal(|| false);
+    use_context_provider(|| crate::orgs::SelectedOrg(Signal::new(None)));
     let route = use_route::<Route>();
     use_effect(use_reactive!(|route| {
         let _ = route;

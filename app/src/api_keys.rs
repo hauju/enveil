@@ -9,6 +9,7 @@ use crate::models::AppError;
 
 use crate::components::toast::{ToastLevel, show_toast};
 use crate::models::api_key::{ApiKeyInfo, NewApiKey};
+use crate::orgs::SelectedOrg;
 
 // ============================================================================
 // Server functions
@@ -92,10 +93,11 @@ pub async fn revoke_api_key(id: String, org_id: Option<String>) -> Result<(), Se
 /// Settings card to create, list, and revoke API keys.
 #[component]
 pub fn ApiKeysCard() -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let mut refresh = use_signal(|| 0u32);
     let keys = use_resource(move || async move {
         refresh();
-        list_api_keys(None).await
+        list_api_keys(org()).await
     });
 
     let mut name = use_signal(String::new);
@@ -112,7 +114,7 @@ pub fn ApiKeysCard() -> Element {
         creating.set(true);
         error.set(None);
         spawn(async move {
-            match create_api_key(label, None).await {
+            match create_api_key(label, org()).await {
                 Ok(created) => {
                     new_token.set(Some(created.token));
                     name.set(String::new());
@@ -201,6 +203,7 @@ fn ApiKeyRow(
     expires_at: Option<String>,
     on_revoked: EventHandler<()>,
 ) -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let mut revoking = use_signal(|| false);
     let id_for_click = key_id.clone();
 
@@ -211,7 +214,7 @@ fn ApiKeyRow(
         revoking.set(true);
         let id = id_for_click.clone();
         spawn(async move {
-            if revoke_api_key(id, None).await.is_ok() {
+            if revoke_api_key(id, org()).await.is_ok() {
                 on_revoked.call(());
                 show_toast("API key revoked", ToastLevel::Success);
             }

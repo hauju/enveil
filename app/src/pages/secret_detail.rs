@@ -7,6 +7,8 @@
 
 use dioxus::prelude::*;
 
+use crate::orgs::SelectedOrg;
+
 use crate::components::confirm_action::ConfirmAction;
 use crate::components::toast::{ToastLevel, show_toast};
 use crate::routes::Route;
@@ -17,11 +19,12 @@ use crate::secrets::{
 
 #[component]
 pub fn SecretDetail(slug: String, secret: String) -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let lookup = slug.clone();
     let project = use_resource(move || {
         let slug = lookup.clone();
         async move {
-            list_projects(None)
+            list_projects(org())
                 .await?
                 .into_iter()
                 .find(|p| p.slug == slug)
@@ -60,6 +63,7 @@ pub fn SecretDetail(slug: String, secret: String) -> Element {
 
 #[component]
 fn History(project_id: String, project_slug: String, secret_key: String) -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let mut refresh = use_signal(|| 0u32);
     let mut environment_id = use_signal(String::new);
 
@@ -67,7 +71,7 @@ fn History(project_id: String, project_slug: String, secret_key: String) -> Elem
         let project_id = project_id.clone();
         move || {
             let project_id = project_id.clone();
-            async move { list_environments(None, project_id).await }
+            async move { list_environments(org(), project_id).await }
         }
     });
 
@@ -92,7 +96,7 @@ fn History(project_id: String, project_slug: String, secret_key: String) -> Elem
                 if environment.is_empty() {
                     return Ok(Vec::<VersionInfo>::new());
                 }
-                list_versions(None, project_id, environment, secret_key).await
+                list_versions(org(), project_id, environment, secret_key).await
             }
         }
     });
@@ -170,6 +174,7 @@ fn VersionRow(
     secret_key: String,
     on_changed: EventHandler<()>,
 ) -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let mut revealed = use_signal(|| None::<String>);
     let mut busy = use_signal(|| false);
 
@@ -183,7 +188,7 @@ fn VersionRow(
             let environment_id = environment_id.clone();
             let secret_key = secret_key.clone();
             spawn(async move {
-                match reveal_version(None, project_id, environment_id, secret_key, version).await {
+                match reveal_version(org(), project_id, environment_id, secret_key, version).await {
                     Ok(value) => revealed.set(Some(value)),
                     Err(e) => show_toast(e.to_string(), ToastLevel::Error),
                 }
@@ -205,7 +210,8 @@ fn VersionRow(
             let secret_key = secret_key.clone();
             busy.set(true);
             spawn(async move {
-                match rollback_secret(None, project_id, environment_id, secret_key, version).await {
+                match rollback_secret(org(), project_id, environment_id, secret_key, version).await
+                {
                     Ok(restored) => {
                         show_toast(
                             format!("Restored v{version} as v{restored}"),

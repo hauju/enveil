@@ -6,13 +6,16 @@
 
 use dioxus::prelude::*;
 
+use crate::orgs::SelectedOrg;
+
 use crate::secrets::{AuditEntry, ProjectInfo, list_projects, recent_audit, secret_readers};
 
 #[component]
 pub fn Audit(secret_key: String, project: String) -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let filtered = !secret_key.is_empty() && !project.is_empty();
 
-    let projects = use_resource(move || async move { list_projects(None).await });
+    let projects = use_resource(move || async move { list_projects(org()).await });
     let project_list = projects
         .read_unchecked()
         .as_ref()
@@ -25,7 +28,7 @@ pub fn Audit(secret_key: String, project: String) -> Element {
         let loaded_projects = projects.read().clone();
         async move {
             if secret_key.is_empty() || project_slug.is_empty() {
-                return recent_audit(None, 100).await;
+                return recent_audit(org(), 100).await;
             }
             let Some(loaded_projects) = loaded_projects else {
                 return Ok(Vec::new());
@@ -35,7 +38,7 @@ pub fn Audit(secret_key: String, project: String) -> Element {
                 .iter()
                 .find(|p| p.slug == project_slug)
                 .ok_or_else(|| ServerFnError::new("Project not found"))?;
-            secret_readers(None, project.id.clone(), secret_key, 100).await
+            secret_readers(org(), project.id.clone(), secret_key, 100).await
         }
     });
 
