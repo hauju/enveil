@@ -2093,6 +2093,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "enveil-core",
  "http-body-util",
  "hyper",
  "hyper-util",

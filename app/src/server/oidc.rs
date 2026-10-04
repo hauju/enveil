@@ -12,10 +12,12 @@
 //! trusted before its signature is.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use enveil_core::identity::{Capability, Scope};
+use enveil_core::netguard::is_forbidden;
 use enveil_core::oidc::{SubjectPattern, TrustPolicy, clamp_ttl};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, jwk::JwkSet};
 use serde::Deserialize;
@@ -57,16 +59,72 @@ struct CachedKeys {
     fetched_at: Instant,
 }
 
+/// Clock skew tolerated on `exp` and `nbf`. The replay record outlives `exp` by
+/// the same margin, or a token would be accepted after its record was gone.
+const LEEWAY_SECS: u64 = 60;
+
 /// Per-issuer JWKS cache.
-#[derive(Clone, Default)]
+///
+/// Issuers are registered by tenant admins, so every fetch is one a tenant
+/// chose. Each URL must be https and every address it resolves to public, and
+/// redirects are not followed — otherwise a discovery document could point the
+/// server at the metadata service or a database on its own network.
+#[derive(Clone)]
 pub struct JwksCache {
     issuers: Arc<RwLock<HashMap<String, Arc<CachedKeys>>>>,
     http: reqwest::Client,
+    /// Off only in tests, whose fake provider is plain http on loopback.
+    guarded: bool,
+}
+
+impl Default for JwksCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl JwksCache {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_guard(true)
+    }
+
+    #[cfg(test)]
+    pub fn unguarded() -> Self {
+        Self::with_guard(false)
+    }
+
+    fn with_guard(guarded: bool) -> Self {
+        // A redirect would be a second URL that skipped `check_url`.
+        let mut http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+        if guarded {
+            http = http.dns_resolver(Arc::new(PublicOnly));
+        }
+        Self {
+            issuers: Arc::default(),
+            http: http.build().expect("static client configuration"),
+            guarded,
+        }
+    }
+
+    /// Refuse anything but https, and a host that is a private address.
+    ///
+    /// Names are checked as they resolve, by [`PublicOnly`]; reqwest does not
+    /// consult the resolver for a literal address, so those are checked here.
+    fn check_url(&self, url: &str) -> Result<(), AppError> {
+        if !self.guarded {
+            return Ok(());
+        }
+        let refused = || AppError::Internal(format!("{url} is not a URL this server will fetch"));
+        let parsed = reqwest::Url::parse(url).map_err(|_| refused())?;
+        let host = parsed.host_str().ok_or_else(refused)?;
+        let literal = host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>();
+        if parsed.scheme() != "https" || literal.is_ok_and(is_forbidden) {
+            return Err(refused());
+        }
+        Ok(())
     }
 
     /// Verify a token against `issuer`, requiring `audience`.
@@ -95,6 +153,7 @@ impl JwksCache {
 
         let key = DecodingKey::from_jwk(&jwk).map_err(|_| AppError::Unauthorized)?;
         let mut validation = Validation::new(Algorithm::RS256);
+        validation.leeway = LEEWAY_SECS;
         validation.validate_nbf = true;
         validation.set_issuer(&[issuer]);
         validation.set_audience(&[audience]);
@@ -123,6 +182,7 @@ impl JwksCache {
             "{}/.well-known/openid-configuration",
             issuer.trim_end_matches('/')
         );
+        self.check_url(&discovery_url)?;
         let discovery: Discovery = self
             .http
             .get(&discovery_url)
@@ -137,6 +197,7 @@ impl JwksCache {
                 AppError::Internal(format!("{discovery_url} is not OIDC discovery: {e}"))
             })?;
 
+        self.check_url(&discovery.jwks_uri)?;
         let keys: JwkSet = self
             .http
             .get(&discovery.jwks_uri)
@@ -160,7 +221,37 @@ impl JwksCache {
     }
 }
 
+/// DNS resolution for issuer fetches that refuses private answers.
+///
+/// Any forbidden answer refuses the name: one resolving to both a public and a
+/// private address is the shape of a rebinding attempt. The client connects
+/// to the addresses returned here, so the check and the connect agree.
+struct PublicOnly;
+
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> =
+                tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            if let Some(bad) = addrs.iter().find(|a| is_forbidden(a.ip())) {
+                return Err(format!(
+                    "{} resolves to {}, which this server will not reach",
+                    name.as_str(),
+                    bad.ip()
+                )
+                .into());
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 /// Trade a verified OIDC token for a freshly minted, short-lived identity.
+///
+/// Only policies of the organization the caller names are considered. Matching
+/// across every organization would let any tenant register a policy for
+/// someone else's workflow — and either receive its CI or, refused as
+/// ambiguous, break it.
 ///
 /// Every candidate policy for the token's issuer is verified against before a
 /// subject is compared, so a token that fails signature or audience checks is
@@ -168,6 +259,7 @@ impl JwksCache {
 pub async fn exchange(
     db: &Database,
     jwks: &JwksCache,
+    org_slug: &str,
     token: &str,
 ) -> Result<NewMachineIdentity, AppError> {
     // The issuer is read unverified only to *select* which registered policies
@@ -176,37 +268,14 @@ pub async fn exchange(
     // the token.
     let unverified = decode_issuer(token)?;
 
-    let candidates = policies_for_issuer(db, &unverified).await?;
-    if candidates.is_empty() {
-        return Err(AppError::Unauthorized);
-    }
-
-    let mut matched = Vec::new();
-    for policy in candidates {
+    for policy in policies_for_issuer(db, org_slug, &unverified).await? {
         let Ok(claims) = jwks.verify(token, &policy.issuer, &policy.audience).await else {
             continue;
         };
         if policy.subject.matches(&claims.sub) {
-            matched.push((policy, claims));
+            consume_token_id(db, &policy.issuer, &claims).await?;
+            return mint(db, &policy, &claims).await;
         }
-    }
-
-    // Policies are per organization, so another org can register one that
-    // matches the same workflow. Picking either would let one org receive the
-    // other's CI, so a token that more than one org trusts is refused.
-    if let Some((first, _)) = matched.first()
-        && matched.iter().any(|(p, _)| p.org_id != first.org_id)
-    {
-        tracing::warn!(
-            issuer = %first.issuer,
-            "OIDC token matches trust policies in more than one organization; refusing"
-        );
-        return Err(AppError::Unauthorized);
-    }
-
-    if let Some((policy, claims)) = matched.into_iter().next() {
-        consume_token_id(db, &policy.issuer, &claims).await?;
-        return mint(db, &policy, &claims).await;
     }
 
     // One refusal for every failure — a bad signature, a wrong audience, an
@@ -221,8 +290,11 @@ async fn consume_token_id(
     issuer: &str,
     claims: &OidcClaims,
 ) -> Result<(), AppError> {
-    let expires_at =
-        chrono::DateTime::from_timestamp(claims.exp, 0).ok_or(AppError::Unauthorized)?;
+    let expires_at = claims
+        .exp
+        .checked_add(LEEWAY_SECS as i64)
+        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+        .ok_or(AppError::Unauthorized)?;
     sqlx::query("DELETE FROM oidc_used_tokens WHERE expires_at < NOW()")
         .execute(&db.pool)
         .await?;
@@ -263,13 +335,20 @@ fn decode_issuer(token: &str) -> Result<String, AppError> {
 
 type Ts = chrono::DateTime<chrono::Utc>;
 
-async fn policies_for_issuer(db: &Database, issuer: &str) -> Result<Vec<TrustPolicy>, AppError> {
+async fn policies_for_issuer(
+    db: &Database,
+    org_slug: &str,
+    issuer: &str,
+) -> Result<Vec<TrustPolicy>, AppError> {
     let rows = sqlx::query!(
-        r#"SELECT id, org_id, name, issuer, subject, audience, ttl_seconds,
-                  created_at as "created_at: Ts", created_by,
-                  last_used_at as "last_used_at: Ts"
-           FROM oidc_trust_policies WHERE issuer = $1
-           ORDER BY created_at, id"#,
+        r#"SELECT p.id, p.org_id, p.name, p.issuer, p.subject, p.audience, p.ttl_seconds,
+                  p.created_at as "created_at: Ts", p.created_by,
+                  p.last_used_at as "last_used_at: Ts"
+           FROM oidc_trust_policies p
+           JOIN organizations o ON o.id = p.org_id
+           WHERE o.slug = $1 AND p.issuer = $2
+           ORDER BY p.created_at, p.id"#,
+        org_slug,
         issuer
     )
     .fetch_all(&db.pool)
@@ -681,7 +760,7 @@ mod tests {
         issuer: &str,
         subject: &str,
         audience: &str,
-    ) -> (OrgContext, Uuid) {
+    ) -> (OrgContext, Uuid, String) {
         let user = seed_user(db, "owner").await;
         let organization = org::create_personal(db, user, "owner@example.test")
             .await
@@ -722,14 +801,14 @@ mod tests {
         .await
         .unwrap();
 
-        (ctx, policy_id)
+        (ctx, policy_id, organization.slug)
     }
 
     #[sqlx::test]
     async fn a_workflow_token_becomes_a_short_lived_identity(pool: PgPool) {
         let db = Database::from_pool(pool);
         let provider = provider("k1").await;
-        let (ctx, policy_id) = policy_for(
+        let (ctx, policy_id, org) = policy_for(
             &db,
             &provider.issuer,
             "repo:acme/api:ref:refs/heads/main",
@@ -742,7 +821,9 @@ mod tests {
             "https://enveil.example",
             600,
         );
-        let minted = exchange(&db, &JwksCache::new(), &token).await.unwrap();
+        let minted = exchange(&db, &JwksCache::unguarded(), &org, &token)
+            .await
+            .unwrap();
 
         assert!(minted.token.starts_with("evl_"));
         // Short-lived is the whole point: nothing durable is left in the CI
@@ -773,7 +854,7 @@ mod tests {
     async fn a_token_minted_for_another_service_is_refused(pool: PgPool) {
         let db = Database::from_pool(pool);
         let provider = provider("k1").await;
-        policy_for(
+        let (_, _, org) = policy_for(
             &db,
             &provider.issuer,
             "repo:acme/api:ref:refs/heads/main",
@@ -789,7 +870,7 @@ mod tests {
             600,
         );
         assert!(matches!(
-            exchange(&db, &JwksCache::new(), &token).await,
+            exchange(&db, &JwksCache::unguarded(), &org, &token).await,
             Err(AppError::Unauthorized)
         ));
     }
@@ -798,7 +879,7 @@ mod tests {
     async fn a_subject_outside_the_policy_is_refused(pool: PgPool) {
         let db = Database::from_pool(pool);
         let provider = provider("k1").await;
-        policy_for(
+        let (_, _, org) = policy_for(
             &db,
             &provider.issuer,
             "repo:acme/api:ref:refs/heads/main",
@@ -814,7 +895,7 @@ mod tests {
             let token = provider.token(subject, "https://enveil.example", 600);
             assert!(
                 matches!(
-                    exchange(&db, &JwksCache::new(), &token).await,
+                    exchange(&db, &JwksCache::unguarded(), &org, &token).await,
                     Err(AppError::Unauthorized)
                 ),
                 "{subject} must not be accepted"
@@ -827,7 +908,7 @@ mod tests {
         let db = Database::from_pool(pool);
         let registered = provider("k1").await;
         let stranger = provider("k1").await;
-        policy_for(
+        let (_, _, org) = policy_for(
             &db,
             &registered.issuer,
             "repo:acme/api:ref:refs/heads/main",
@@ -842,7 +923,7 @@ mod tests {
             600,
         );
         assert!(matches!(
-            exchange(&db, &JwksCache::new(), &token).await,
+            exchange(&db, &JwksCache::unguarded(), &org, &token).await,
             Err(AppError::Unauthorized)
         ));
     }
@@ -852,7 +933,7 @@ mod tests {
         let db = Database::from_pool(pool);
         let real = provider("k1").await;
         let forger = provider("k1").await;
-        policy_for(
+        let (_, _, org) = policy_for(
             &db,
             &real.issuer,
             "repo:acme/api:ref:refs/heads/main",
@@ -874,7 +955,7 @@ mod tests {
         let forged = jsonwebtoken::encode(&header, &claims, &forger.encoding).unwrap();
 
         assert!(matches!(
-            exchange(&db, &JwksCache::new(), &forged).await,
+            exchange(&db, &JwksCache::unguarded(), &org, &forged).await,
             Err(AppError::Unauthorized)
         ));
     }
@@ -883,7 +964,7 @@ mod tests {
     async fn an_expired_token_is_refused(pool: PgPool) {
         let db = Database::from_pool(pool);
         let provider = provider("k1").await;
-        policy_for(
+        let (_, _, org) = policy_for(
             &db,
             &provider.issuer,
             "repo:acme/api:ref:refs/heads/main",
@@ -897,7 +978,7 @@ mod tests {
             -120,
         );
         assert!(matches!(
-            exchange(&db, &JwksCache::new(), &token).await,
+            exchange(&db, &JwksCache::unguarded(), &org, &token).await,
             Err(AppError::Unauthorized)
         ));
     }
@@ -906,7 +987,7 @@ mod tests {
     async fn a_wildcard_policy_admits_every_branch_but_only_that_repository(pool: PgPool) {
         let db = Database::from_pool(pool);
         let provider = provider("k1").await;
-        policy_for(
+        let (_, _, org) = policy_for(
             &db,
             &provider.issuer,
             "repo:acme/api:*",
@@ -920,7 +1001,9 @@ mod tests {
         ] {
             let token = provider.token(subject, "https://enveil.example", 600);
             assert!(
-                exchange(&db, &JwksCache::new(), &token).await.is_ok(),
+                exchange(&db, &JwksCache::unguarded(), &org, &token)
+                    .await
+                    .is_ok(),
                 "{subject} is inside the policy"
             );
         }
@@ -932,7 +1015,7 @@ mod tests {
         );
         assert!(
             matches!(
-                exchange(&db, &JwksCache::new(), &token).await,
+                exchange(&db, &JwksCache::unguarded(), &org, &token).await,
                 Err(AppError::Unauthorized)
             ),
             "a neighbouring repository must not be admitted by a `:*` policy"
@@ -943,7 +1026,7 @@ mod tests {
     async fn withdrawing_trust_revokes_what_it_issued(pool: PgPool) {
         let db = Database::from_pool(pool);
         let provider = provider("k1").await;
-        let (ctx, policy_id) = policy_for(
+        let (ctx, policy_id, org) = policy_for(
             &db,
             &provider.issuer,
             "repo:acme/api:ref:refs/heads/main",
@@ -956,7 +1039,9 @@ mod tests {
             "https://enveil.example",
             600,
         );
-        let minted = exchange(&db, &JwksCache::new(), &token).await.unwrap();
+        let minted = exchange(&db, &JwksCache::unguarded(), &org, &token)
+            .await
+            .unwrap();
         assert!(
             machine_identity::authenticate(&db, &minted.token)
                 .await
@@ -1046,23 +1131,44 @@ mod tests {
         let db = Database::from_pool(pool);
         let provider = provider("k1").await;
         let subject = "repo:acme/api:ref:refs/heads/main";
-        policy_for(&db, &provider.issuer, subject, "https://enveil.example").await;
+        let (_, _, org) =
+            policy_for(&db, &provider.issuer, subject, "https://enveil.example").await;
 
         let token = provider.token(subject, "https://enveil.example", 600);
-        let jwks = JwksCache::new();
-        exchange(&db, &jwks, &token).await.unwrap();
+        let jwks = JwksCache::unguarded();
+        exchange(&db, &jwks, &org, &token).await.unwrap();
         assert!(matches!(
-            exchange(&db, &jwks, &token).await,
+            exchange(&db, &jwks, &org, &token).await,
             Err(AppError::Unauthorized)
         ));
     }
 
     #[sqlx::test]
-    async fn a_token_two_organizations_trust_is_refused(pool: PgPool) {
+    async fn a_token_inside_the_leeway_is_still_exchanged_only_once(pool: PgPool) {
         let db = Database::from_pool(pool);
         let provider = provider("k1").await;
         let subject = "repo:acme/api:ref:refs/heads/main";
-        policy_for(&db, &provider.issuer, subject, "https://enveil.example").await;
+        let (_, _, org) =
+            policy_for(&db, &provider.issuer, subject, "https://enveil.example").await;
+
+        // Past `exp` but inside the clock-skew leeway, so still accepted once.
+        // Its replay record must outlive `exp` too, or the second try passes.
+        let token = provider.token(subject, "https://enveil.example", -30);
+        let jwks = JwksCache::unguarded();
+        exchange(&db, &jwks, &org, &token).await.unwrap();
+        assert!(matches!(
+            exchange(&db, &jwks, &org, &token).await,
+            Err(AppError::Unauthorized)
+        ));
+    }
+
+    #[sqlx::test]
+    async fn another_organization_cannot_claim_or_block_a_workflow(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let provider = provider("k1").await;
+        let subject = "repo:acme/api:ref:refs/heads/main";
+        let (ctx, _, org) =
+            policy_for(&db, &provider.issuer, subject, "https://enveil.example").await;
 
         // Another organization registers a policy for the same workflow.
         let other = seed_user(&db, "other").await;
@@ -1082,9 +1188,76 @@ mod tests {
         .await
         .unwrap();
 
+        // The workflow names its own organization and still lands there.
+        let token = provider.token(subject, "https://enveil.example", 600);
+        let minted = exchange(&db, &JwksCache::unguarded(), &org, &token)
+            .await
+            .unwrap();
+        let (_, resolved) = machine_identity::authenticate(&db, &minted.token)
+            .await
+            .unwrap();
+        assert_eq!(resolved.org_id(), ctx.org_id());
+    }
+
+    #[sqlx::test]
+    async fn an_organization_without_a_matching_policy_is_refused(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let provider = provider("k1").await;
+        let subject = "repo:acme/api:ref:refs/heads/main";
+        policy_for(&db, &provider.issuer, subject, "https://enveil.example").await;
+        let other = seed_user(&db, "other").await;
+        let other_org = org::create_personal(&db, other, "other@example.test")
+            .await
+            .unwrap();
+
+        let token = provider.token(subject, "https://enveil.example", 600);
+        for slug in [other_org.slug.as_str(), "no-such-org"] {
+            assert!(matches!(
+                exchange(&db, &JwksCache::unguarded(), slug, &token).await,
+                Err(AppError::Unauthorized)
+            ));
+        }
+    }
+
+    #[test]
+    fn issuer_urls_must_be_public_https() {
+        let jwks = JwksCache::new();
+        for url in [
+            "http://token.actions.githubusercontent.com/.well-known/jwks",
+            "https://127.0.0.1/jwks",
+            "https://169.254.169.254/latest/meta-data",
+            "https://10.0.0.5/jwks",
+            "https://[::1]/jwks",
+            "https://[::ffff:127.0.0.1]/jwks",
+            "file:///etc/passwd",
+        ] {
+            assert!(jwks.check_url(url).is_err(), "{url} must be refused");
+        }
+        jwks.check_url("https://token.actions.githubusercontent.com/.well-known/jwks")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_name_resolving_to_a_private_address_is_refused() {
+        use reqwest::dns::Resolve as _;
+        use std::str::FromStr as _;
+
+        let name = reqwest::dns::Name::from_str("localhost").unwrap();
+        assert!(PublicOnly.resolve(name).await.is_err());
+    }
+
+    #[sqlx::test]
+    async fn a_loopback_issuer_is_never_fetched(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let provider = provider("k1").await;
+        let subject = "repo:acme/api:ref:refs/heads/main";
+        let (_, _, org) =
+            policy_for(&db, &provider.issuer, subject, "https://enveil.example").await;
+
+        // The same setup that succeeds unguarded fails with the guard on.
         let token = provider.token(subject, "https://enveil.example", 600);
         assert!(matches!(
-            exchange(&db, &JwksCache::new(), &token).await,
+            exchange(&db, &JwksCache::new(), &org, &token).await,
             Err(AppError::Unauthorized)
         ));
     }

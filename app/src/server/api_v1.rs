@@ -69,6 +69,9 @@ struct RollbackBody {
 struct ExchangeBody {
     /// The OIDC token the CI provider minted for this run.
     token: String,
+    /// Slug of the organization whose trust policies apply. Optional in the
+    /// body only so its absence gets a clear error instead of a parse failure.
+    org: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -154,7 +157,15 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
 
 /// Trade a CI provider's OIDC token for a short-lived machine identity.
 async fn exchange_token(State(state): State<AppState>, Json(body): Json<ExchangeBody>) -> Response {
-    match crate::server::oidc::exchange(&state.db, &state.oidc_jwks, &body.token).await {
+    let Some(org) = body.org.filter(|org| !org.trim().is_empty()) else {
+        return fail(AppError::Validation(
+            "Name the organization to exchange into: `org` in the request (ENVEIL_ORG or \
+             `org` in .enveil.toml for the CLI)."
+                .to_string(),
+        ));
+    };
+    match crate::server::oidc::exchange(&state.db, &state.oidc_jwks, org.trim(), &body.token).await
+    {
         Ok(minted) => Json(ExchangeResponse {
             token: minted.token,
             expires_at: minted.identity.expires_at.map(|t| t.to_rfc3339()),

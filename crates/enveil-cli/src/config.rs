@@ -20,6 +20,9 @@ pub struct ProjectConfig {
     pub project: String,
     /// Environment used when `--environment` is not given.
     pub environment: String,
+    /// Organization slug a CI run exchanges its OIDC token into.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
 }
 
 impl ProjectConfig {
@@ -86,6 +89,18 @@ fn audience(server: &str) -> String {
         .unwrap_or_else(|| server.trim_end_matches('/').to_string())
 }
 
+/// Organization to exchange into: `ENVEIL_ORG`, then `org` in `.enveil.toml`.
+fn org() -> Option<String> {
+    std::env::var("ENVEIL_ORG")
+        .ok()
+        .or_else(|| {
+            let cwd = std::env::current_dir().ok()?;
+            ProjectConfig::find(&cwd).ok()?.0.org
+        })
+        .map(|org| org.trim().to_string())
+        .filter(|org| !org.is_empty())
+}
+
 /// Mint a GitHub Actions OIDC token and exchange it, when running there.
 ///
 /// Returns `Ok(None)` outside Actions, or when the workflow did not grant
@@ -108,6 +123,12 @@ async fn github_actions_token(server: &str) -> Result<Option<String>> {
         token: String,
     }
 
+    let Some(org) = org() else {
+        bail!(
+            "Set ENVEIL_ORG, or `org` in {FILE_NAME}, to the organization whose trust policy \
+             this workflow should use."
+        );
+    };
     let audience = audience(server);
     let http = reqwest::Client::new();
 
@@ -128,7 +149,7 @@ async fn github_actions_token(server: &str) -> Result<Option<String>> {
             "{}/api/v1/oidc/token",
             server.trim_end_matches('/')
         ))
-        .json(&serde_json::json!({ "token": id_token.value }))
+        .json(&serde_json::json!({ "token": id_token.value, "org": org }))
         .send()
         .await
         .context("exchanging the OIDC token")?;
@@ -138,7 +159,7 @@ async fn github_actions_token(server: &str) -> Result<Option<String>> {
         let body = response.text().await.unwrap_or_default();
         bail!(
             "The server would not exchange this workflow's OIDC token ({status}): {body}\n\
-             Check that a trust policy exists for this repository and that its audience is \
+             Check that {org} has a trust policy for this repository and that its audience is \
              {audience}."
         );
     }

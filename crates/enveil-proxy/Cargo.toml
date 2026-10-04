@@ -8,6 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+enveil-core = { path = "../enveil-core" }
 base64 = { workspace = true }
 bytes = "1"
 http-body-util = "0.1"

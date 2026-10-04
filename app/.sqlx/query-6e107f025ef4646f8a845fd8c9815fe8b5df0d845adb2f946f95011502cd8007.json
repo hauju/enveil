@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, org_id, name, issuer, subject, audience, ttl_seconds,\n                  created_at as \"created_at: Ts\", created_by,\n                  last_used_at as \"last_used_at: Ts\"\n           FROM oidc_trust_policies WHERE issuer = $1\n           ORDER BY created_at, id",
+  "query": "SELECT p.id, p.org_id, p.name, p.issuer, p.subject, p.audience, p.ttl_seconds,\n                  p.created_at as \"created_at: Ts\", p.created_by,\n                  p.last_used_at as \"last_used_at: Ts\"\n           FROM oidc_trust_policies p\n           JOIN organizations o ON o.id = p.org_id\n           WHERE o.slug = $1 AND p.issuer = $2\n           ORDER BY p.created_at, p.id",
   "describe": {
     "columns": [
       {
@@ -56,6 +56,7 @@
     ],
     "parameters": {
       "Left": [
+        "Text",
         "Text"
       ]
     },
@@ -72,5 +73,5 @@
       true
     ]
   },
-  "hash": "0802962c339a9fe4039896d05d9fe5934b81cadee75fb05bb281ca974a1b4ecf"
+  "hash": "6e107f025ef4646f8a845fd8c9815fe8b5df0d845adb2f946f95011502cd8007"
 }

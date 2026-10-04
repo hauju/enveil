@@ -139,6 +139,8 @@ GitHub mints per run:
 ```yaml
 permissions:
   id-token: write        # the only credential this job needs
+env:
+  ENVEIL_ORG: acme       # whose trust policies apply; or `org` in .enveil.toml
 steps:
   - run: enveil run -- ./deploy.sh
 ```
@@ -146,6 +148,10 @@ steps:
 `enveil` notices it is running in Actions, mints an OIDC token, exchanges it for
 an identity that expires in minutes, and uses that. Nothing durable is stored on
 the CI side.
+
+The exchange names its organization, and only that organization's policies are
+matched — another tenant registering a policy for your workflow can neither
+receive its credentials nor block them.
 
 A policy names one issuer, one subject pattern and one audience. Subjects may
 end in `:*` to cover every branch of a repository; an unanchored `repo:acme/api*`
