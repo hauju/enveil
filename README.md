@@ -89,6 +89,12 @@ so a model can prefer the ones that do not. A project the identity holds no
 scope for is reported as absent rather than forbidden, so an agent cannot map
 the organization by guessing slugs.
 
+Budget refusals and conflicts are MCP tool errors (`isError: true`), with
+`reason` and `retryable` fields in the structured result and its text content.
+The token API returns the same fields alongside its existing `error` message.
+For `read_budget_exceeded` or `rate_limit_exceeded`, wait for the budget window
+to reset; do not retry in a loop. A `conflict` needs changed input.
+
 ### Using a secret without seeing it
 
 `enveil run` puts real values in the child's environment, so an agent that can

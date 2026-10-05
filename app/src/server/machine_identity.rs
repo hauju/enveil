@@ -241,7 +241,7 @@ pub async fn authenticate(
 
 /// Charge `secrets` against an identity's read budget.
 ///
-/// Returns `LimitExceeded` when the identity has just gone over, and the caller
+/// Returns `ReadBudgetExceeded` when the identity has just gone over, and the caller
 /// must not disclose anything. The units are counted even when the call is
 /// refused: a caller hammering the endpoint should stay refused rather than
 /// getting a fresh allowance for every rejected attempt.
@@ -310,7 +310,7 @@ pub async fn consume(
                 cap,
                 "credential is over its read budget; refusing"
             );
-            Err(AppError::LimitExceeded(format!(
+            Err(AppError::ReadBudgetExceeded(format!(
                 "This credential has read {count} secrets in the last {}, over its limit of {cap}. It is being throttled; an organization admin can raise the limit or revoke it.",
                 window.label()
             )))
@@ -862,7 +862,7 @@ mod budget_tests {
             .await
             .unwrap_err();
         assert!(
-            matches!(err, AppError::LimitExceeded(_)),
+            matches!(err, AppError::ReadBudgetExceeded(_)),
             "the 4th read exceeds a budget of 3, got {err:?}"
         );
     }
@@ -879,7 +879,7 @@ mod budget_tests {
             .await
             .unwrap_err();
         assert!(
-            matches!(err, AppError::LimitExceeded(_)),
+            matches!(err, AppError::ReadBudgetExceeded(_)),
             "exporting 10 secrets on a budget of 5 must be refused, got {err:?}"
         );
     }
@@ -943,7 +943,7 @@ mod budget_tests {
         let err = secret::get(&db, &token_ctx, actor, project, dev, "KEY_0", &master, None)
             .await
             .unwrap_err();
-        assert!(matches!(err, AppError::LimitExceeded(_)), "{err:?}");
+        assert!(matches!(err, AppError::ReadBudgetExceeded(_)), "{err:?}");
 
         // The same person in the browser is not held to the token's budget.
         secret::get(&db, &ctx, actor, project, dev, "KEY_0", &master, None)

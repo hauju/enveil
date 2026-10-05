@@ -1138,6 +1138,49 @@ mod tests {
         // The message names the cap, so the operator knows what to change.
         let body = second.text().await.unwrap();
         assert!(body.contains("throttled"), "got {body}");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["reason"], "read_budget_exceeded");
+        assert_eq!(body["retryable"], true);
+    }
+
+    #[sqlx::test]
+    async fn mcp_budget_refusals_are_structured_tool_errors(pool: PgPool) {
+        let (token, project) =
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Read).await;
+        sqlx::query("UPDATE machine_identities SET max_reads_per_minute = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let base = serve(pool).await;
+        let session = mcp_handshake(&base, &token, "2025-06-18").await;
+        for id in 2..=3 {
+            let (_, _, body) = mcp_call(
+                &base,
+                &token,
+                Some(&session),
+                serde_json::json!({
+                    "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": { "name": "get_secret", "arguments": {
+                        "project": project, "environment": "dev", "key": "DATABASE_URL"
+                    }}
+                }),
+            )
+            .await;
+            let body = body.unwrap();
+            assert!(body["error"].is_null(), "{body}");
+            if id == 3 {
+                assert_eq!(body["result"]["isError"], true);
+                let result = &body["result"]["structuredContent"];
+                assert_eq!(result["reason"], "read_budget_exceeded");
+                assert_eq!(result["retryable"], true);
+                assert!(
+                    body["result"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("read_budget_exceeded")
+                );
+            }
+        }
     }
 
     /// The server must answer with the version the *client* asked for, not its

@@ -20,9 +20,37 @@ pub enum AppError {
 
     #[error("Limit exceeded: {0}")]
     LimitExceeded(String),
+
+    #[error("Read budget exceeded: {0}")]
+    ReadBudgetExceeded(String),
+
+    #[error("Code invalid or expired. Try again or request a new code.")]
+    VerificationRequired,
 }
 
 impl AppError {
+    /// Stable public reasons: clients must not branch on translated messages.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::NotFound => "not_found",
+            Self::Validation(_) => "validation_failed",
+            Self::Unauthorized => "unauthorized",
+            Self::Conflict(_) => "conflict",
+            Self::Internal(_) => "internal_error",
+            Self::LimitExceeded(_) => "rate_limit_exceeded",
+            Self::ReadBudgetExceeded(_) => "read_budget_exceeded",
+            Self::VerificationRequired => "verification_required",
+        }
+    }
+
+    pub fn retryable(&self) -> bool {
+        matches!(self, Self::LimitExceeded(_) | Self::ReadBudgetExceeded(_))
+    }
+
+    pub fn details(&self) -> serde_json::Value {
+        serde_json::json!({ "reason": self.reason(), "retryable": self.retryable() })
+    }
+
     /// HTTP status this error should be reported as.
     ///
     /// Defined once, and deliberately not behind `#[cfg(feature = "server")]`:
@@ -35,7 +63,8 @@ impl AppError {
             AppError::Unauthorized => 401,
             AppError::Conflict(_) => 409,
             AppError::Internal(_) => 500,
-            AppError::LimitExceeded(_) => 429,
+            AppError::LimitExceeded(_) | AppError::ReadBudgetExceeded(_) => 429,
+            AppError::VerificationRequired => 403,
         }
     }
 }
@@ -50,7 +79,7 @@ impl From<AppError> for ServerFnError {
         ServerFnError::ServerError {
             message: err.to_string(),
             code: err.status_code(),
-            details: None,
+            details: Some(err.details()),
         }
     }
 }
@@ -65,6 +94,8 @@ impl axum::response::IntoResponse for AppError {
 
         let body = serde_json::json!({
             "error": self.to_string(),
+            "reason": self.reason(),
+            "retryable": self.retryable(),
         });
 
         (status, axum::Json(body)).into_response()
@@ -110,15 +141,23 @@ mod tests {
             (AppError::Conflict("exists".into()), 409),
             (AppError::Validation("bad".into()), 400),
             (AppError::LimitExceeded("slow down".into()), 429),
+            (AppError::ReadBudgetExceeded("slow down".into()), 429),
+            (AppError::VerificationRequired, 403),
             (AppError::Internal("boom".into()), 500),
         ];
 
         for (err, expected) in cases {
             let text = err.to_string();
+            let expected_details = err.details();
             match ServerFnError::from(err) {
-                ServerFnError::ServerError { code, message, .. } => {
+                ServerFnError::ServerError {
+                    code,
+                    message,
+                    details,
+                } => {
                     assert_eq!(code, expected, "wrong status for {message}");
                     assert_eq!(message, text);
+                    assert_eq!(details, Some(expected_details));
                 }
                 other => panic!("expected a ServerError, got {other:?}"),
             }

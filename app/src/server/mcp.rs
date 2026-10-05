@@ -584,13 +584,18 @@ fn denied(caller: &Caller, capability: &str, project: &str, environment: &str) -
 /// asking for a project in another tenant and asking for one that does not
 /// exist must look the same from outside.
 fn to_mcp_error(error: AppError) -> McpError {
+    let details = Some(error.details());
     match error {
-        AppError::NotFound => McpError::invalid_request("Not found.", None),
-        AppError::Validation(message) => McpError::invalid_params(message, None),
+        AppError::NotFound => McpError::invalid_request("Not found.", details),
+        AppError::Validation(message) => McpError::invalid_params(message, details),
         AppError::Unauthorized => {
-            McpError::invalid_request("This credential may not perform that action.", None)
+            McpError::invalid_request("This credential may not perform that action.", details)
         }
-        other => McpError::internal_error(other.to_string(), None),
+        AppError::Conflict(_)
+        | AppError::LimitExceeded(_)
+        | AppError::ReadBudgetExceeded(_)
+        | AppError::VerificationRequired => McpError::invalid_request(error.to_string(), details),
+        AppError::Internal(_) => McpError::internal_error("Internal error.", details),
     }
 }
 
@@ -676,7 +681,8 @@ impl McpTools {
     }
 }
 
-/// `#[tool_handler]` generates `call_tool`, `list_tools`, and `get_tool`. The
+/// `#[tool_handler]` generates `list_tools` and `get_tool`; `call_tool` below
+/// translates budget and conflict refusals into visible tool results. The
 /// explicit `router = self.tool_router` matters: the attribute otherwise defaults
 /// to `Self::tool_router()`, which rebuilds the router — re-deriving every tool's
 /// JSON schema — on every `tools/list` and `tools/call`. Pointing it at the field
@@ -690,6 +696,33 @@ impl McpTools {
 /// clients.
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for McpTools {
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, McpError> {
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        match self.tool_router.call(call).await {
+            // These are tool execution refusals, not malformed MCP requests.
+            // Put the reason in content as well as structuredContent so clients
+            // show it to the agent instead of hiding a JSON-RPC error.
+            Err(error)
+                if matches!(
+                    error.data.as_ref().and_then(|d| d["reason"].as_str()),
+                    Some("read_budget_exceeded" | "rate_limit_exceeded" | "conflict")
+                ) =>
+            {
+                Ok(CallToolResult::structured_error(serde_json::json!({
+                    "error": error.message,
+                    "reason": error.data.as_ref().unwrap()["reason"],
+                    "retryable": error.data.as_ref().unwrap()["retryable"],
+                }))
+                .into())
+            }
+            result => result,
+        }
+    }
+
     fn get_info(&self) -> ServerInfo {
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(
@@ -706,6 +739,9 @@ impl ServerHandler for McpTools {
                  A secret's past values are still credentials: secret_history is \
                  free to call, but rollback_secret restores one without ever \
                  returning it, which is the safer way to undo a bad rotation.\n\n\
+                 A tool error includes a stable reason and retryable flag. For \
+                 read_budget_exceeded or rate_limit_exceeded, wait for the budget \
+                 window to reset; do not retry in a loop. Conflicts require changed input.\n\n\
                  Tools: whoami, echo, list_projects, list_environments, list_secrets, \
                  get_secret, set_secret, export_environment, secret_history, \
                  rollback_secret.",
@@ -806,6 +842,40 @@ pub fn mcp_router(state: AppState, trust_proxy_headers: bool) -> Router {
 #[cfg(test)]
 mod tests {
     use super::allowed_hosts;
+
+    #[test]
+    fn business_refusals_are_actionable_and_not_server_faults() {
+        use crate::models::AppError;
+        use rmcp::model::ErrorCode;
+        for (error, reason, retryable) in [
+            (
+                AppError::ReadBudgetExceeded("wait".into()),
+                "read_budget_exceeded",
+                true,
+            ),
+            (
+                AppError::LimitExceeded("wait".into()),
+                "rate_limit_exceeded",
+                true,
+            ),
+            (AppError::Conflict("exists".into()), "conflict", false),
+            (
+                AppError::VerificationRequired,
+                "verification_required",
+                false,
+            ),
+        ] {
+            let mapped = super::to_mcp_error(error);
+            assert_eq!(mapped.code, ErrorCode::INVALID_REQUEST);
+            assert_eq!(
+                mapped.data,
+                Some(serde_json::json!({"reason": reason, "retryable": retryable}))
+            );
+        }
+        let internal = super::to_mcp_error(AppError::Internal("private detail".into()));
+        assert_eq!(internal.code, ErrorCode::INTERNAL_ERROR);
+        assert!(!internal.message.contains("private detail"));
+    }
 
     #[test]
     fn deployment_host_is_derived_from_base_url() {

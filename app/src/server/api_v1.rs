@@ -218,13 +218,7 @@ pub(super) async fn caller(state: &AppState, headers: &HeaderMap) -> Result<Call
 /// Map a store error to a status, keeping NotFound and Unauthorized distinct
 /// from anything internal.
 pub(super) fn fail(error: AppError) -> Response {
-    let status =
-        StatusCode::from_u16(error.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (
-        status,
-        Json(serde_json::json!({ "error": error.to_string() })),
-    )
-        .into_response()
+    error.into_response()
 }
 
 /// The address a request came from, for the audit trail.
