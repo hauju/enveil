@@ -38,6 +38,8 @@ Start in `local` mode. A fresh clone signs in within minutes, and the passkeys u
 
 <Warning>
 A passkey only works against the Relying Party ID it was registered under. Moving the app to another host invalidates every enrolled passkey; users fall back to the email code and enroll again.
+
+Removing a passkey from Settings requires a fresh email code. The code expires after five minutes, allows five attempts, and works only for that passkey in the browser session that requested it. Verifying access to the mailbox makes it safe to remove the last passkey: email codes remain available for sign-in. FerrisKey manages its own credentials when `AUTH_MODE=ferriskey`.
 </Warning>
 
 ## FerrisKey mode

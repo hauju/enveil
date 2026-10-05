@@ -21,9 +21,8 @@ use crate::server::state::AppState;
 
 /// Mount the application's routes and middleware onto `base`.
 ///
-/// `main` passes the Dioxus SSR router as `base`. Tests pass `Router::new()`,
-/// which exercises everything except server-side rendering — that needs a built
-/// client bundle on disk and is not what these tests are about.
+/// `main` passes the Dioxus SSR router as `base`. Tests register the same server
+/// functions on a headless router, without requiring a built client bundle.
 pub async fn build(base: Router, app_state: AppState) -> Router {
     // PostgreSQL session store (reuses the application connection pool).
     let session_store = PostgresStore::new(app_state.db.pool.clone());
@@ -136,6 +135,7 @@ mod tests {
     use super::*;
     use crate::server::db::Database;
     use crate::server::test_support::test_state;
+    use dioxus::prelude::DioxusRouterExt;
     use sqlx::PgPool;
 
     /// Serve the real router on a loopback port and return its base URL.
@@ -155,7 +155,10 @@ mod tests {
         if let Some(url) = base_url {
             state.config.base_url = url.to_string();
         }
-        let router = build(Router::new(), state).await;
+        let base = Router::new()
+            .register_server_functions()
+            .with_state(dioxus::server::FullstackState::headless());
+        let router = build(base, state).await;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -373,6 +376,75 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), 303, "dev login should succeed");
+    }
+
+    #[sqlx::test]
+    async fn passkey_removal_routes_require_login_origin_ownership_and_fresh_proof(pool: PgPool) {
+        let base = serve(pool.clone()).await;
+        let http = client();
+        let id = uuid::Uuid::new_v4();
+        let delete = serde_json::json!({ "id": id.to_string(), "code": "123456" });
+        let guest = http
+            .post(format!("{base}/api/passkeys/delete"))
+            .header("Origin", "http://localhost:8099")
+            .json(&delete)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(guest.status(), 401);
+        login(&base, &http).await;
+        let user: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO user_passkeys (id, user_id, credential_id, public_key) VALUES ($1, $2, $3, $4)")
+            .bind(id).bind(user).bind(id.to_string()).bind(vec![1u8])
+            .execute(&pool).await.unwrap();
+        let unverified = http
+            .post(format!("{base}/api/passkeys/delete"))
+            .header("Origin", "http://localhost:8099")
+            .json(&delete)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unverified.status(), 403);
+        assert!(
+            unverified
+                .text()
+                .await
+                .unwrap()
+                .contains("verification_required")
+        );
+        for route in ["delete", "removal-code"] {
+            let cross_site = http
+                .post(format!("{base}/api/passkeys/{route}"))
+                .header("Origin", "https://evil.example")
+                .json(&delete)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(cross_site.status(), 401);
+        }
+        let other =
+            crate::server::test_support::seed_user(&Database::from_pool(pool.clone()), "foreign")
+                .await;
+        let foreign = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO user_passkeys (id, user_id, credential_id, public_key) VALUES ($1, $2, $3, $4)")
+            .bind(foreign).bind(other).bind(foreign.to_string()).bind(vec![1u8])
+            .execute(&pool).await.unwrap();
+        let refused = http
+            .post(format!("{base}/api/passkeys/removal-code"))
+            .header("Origin", "http://localhost:8099")
+            .json(&serde_json::json!({"id": foreign.to_string()}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), 404);
+        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_passkeys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, 2);
     }
 
     async fn register_client(base: &str, http: &reqwest::Client) -> String {

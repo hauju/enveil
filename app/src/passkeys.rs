@@ -27,23 +27,41 @@ pub async fn list_passkeys() -> Result<Vec<PasskeySummary>, ServerFnError> {
     Ok(crate::server::passkey_store::list_summaries(&state.db, user_id).await?)
 }
 
-/// Remove one of the caller's passkeys. The store scopes the delete by owner,
-/// so someone else's id removes nothing and reads as not found.
-#[post("/api/passkeys/delete", session: auth::UserSession)]
-pub async fn delete_passkey(id: String) -> Result<(), ServerFnError> {
-    use auth::AuthPasskeyStore;
-
+#[post("/api/passkeys/removal-code", session: auth::UserSession, browser: tower_sessions::Session, headers: axum::http::HeaderMap, state: axum::Extension<crate::server::state::AppState>)]
+pub async fn request_removal_code(id: String) -> Result<(), ServerFnError> {
     let data = session
         .data()
         .map_err(|_| ServerFnError::from(AppError::Unauthorized))?;
-    let state = crate::server::state::AppState::global();
-    let removed = crate::server::passkey_store::AppAuthPasskeyStore::new(state.clone())
-        .delete_passkey(&data.id, &id)
-        .await
-        .map_err(|e| ServerFnError::from(AppError::Internal(e.to_string())))?;
-    if !removed {
-        return Err(ServerFnError::from(AppError::NotFound));
-    }
+    let state = &state.0;
+    let session_hash = crate::server::passkey_removal::session_hash(state, &browser, &headers)?;
+    crate::server::passkey_removal::request(
+        state,
+        &crate::server::auth_store::AppEmailSender::new(state.clone()),
+        data.id.parse().map_err(AppError::from)?,
+        &session_hash,
+        id.parse().map_err(AppError::from)?,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Removal consumes fresh, session-bound email proof, including for the last
+/// passkey: email OTP remains the account's sign-in fallback.
+#[post("/api/passkeys/delete", session: auth::UserSession, browser: tower_sessions::Session, headers: axum::http::HeaderMap, state: axum::Extension<crate::server::state::AppState>)]
+pub async fn delete_passkey(id: String, code: String) -> Result<(), ServerFnError> {
+    let data = session
+        .data()
+        .map_err(|_| ServerFnError::from(AppError::Unauthorized))?;
+    let state = &state.0;
+    let session_hash = crate::server::passkey_removal::session_hash(state, &browser, &headers)?;
+    crate::server::passkey_removal::confirm(
+        state,
+        data.id.parse().map_err(AppError::from)?,
+        &session_hash,
+        id.parse().map_err(AppError::from)?,
+        code,
+    )
+    .await?;
     Ok(())
 }
 
@@ -138,6 +156,7 @@ pub fn PasskeysCard() -> Element {
                         div { class: "space-y-2",
                             for passkey in list {
                                 PasskeyRow {
+                                    key: "{passkey.id}",
                                     passkey: passkey.clone(),
                                     on_removed: move |_| refresh += 1,
                                 }
@@ -162,21 +181,45 @@ pub fn PasskeysCard() -> Element {
 #[component]
 fn PasskeyRow(passkey: PasskeySummary, on_removed: EventHandler<()>) -> Element {
     let mut removing = use_signal(|| false);
+    let mut code_sent = use_signal(|| false);
+    let mut code = use_signal(String::new);
+    let mut error = use_signal(|| None::<String>);
     let id_for_click = passkey.id.clone();
+    let id_for_confirm = passkey.id.clone();
 
     let remove = move |_| {
         if removing() {
             return;
         }
         removing.set(true);
+        error.set(None);
         let id = id_for_click.clone();
         spawn(async move {
-            match delete_passkey(id).await {
+            match request_removal_code(id).await {
+                Ok(()) => code_sent.set(true),
+                Err(e) => error.set(Some(e.to_string())),
+            }
+            removing.set(false);
+        });
+    };
+
+    let confirm = move |event: FormEvent| {
+        event.prevent_default();
+        if removing() {
+            return;
+        }
+        removing.set(true);
+        error.set(None);
+        let id = id_for_confirm.clone();
+        let submitted_code = code();
+        code.set(String::new());
+        spawn(async move {
+            match delete_passkey(id, submitted_code).await {
                 Ok(()) => {
                     on_removed.call(());
                     show_toast("Passkey removed", ToastLevel::Success);
                 }
-                Err(e) => show_toast(format!("Could not remove passkey: {e}"), ToastLevel::Error),
+                Err(e) => error.set(Some(e.to_string())),
             }
             removing.set(false);
         });
@@ -208,8 +251,32 @@ fn PasskeyRow(passkey: PasskeySummary, on_removed: EventHandler<()>) -> Element 
                 class: "btn btn-ghost btn-xs text-error shrink-0",
                 disabled: removing(),
                 onclick: remove,
-                {crate::i18n::tr("Remove")}
+                if code_sent() { "Send new code" } else { {crate::i18n::tr("Remove")} }
             }
+        }
+        if code_sent() {
+            form { class: "space-y-2", onsubmit: confirm,
+                label { class: "form-control",
+                    span { class: "label-text", "Enter the code sent to your email to remove this passkey." }
+                    input {
+                        class: "input input-bordered", r#type: "text", inputmode: "numeric",
+                        autocomplete: "one-time-code", pattern: "[0-9]{6}", maxlength: "6",
+                        required: true, value: "{code}",
+                        oninput: move |event| code.set(event.value()),
+                    }
+                }
+                div { class: "flex gap-2",
+                    button { r#type: "submit", class: "btn btn-error btn-sm", disabled: removing(), "Confirm removal" }
+                    button {
+                        r#type: "button", class: "btn btn-ghost btn-sm", disabled: removing(),
+                        onclick: move |_| { code_sent.set(false); code.set(String::new()); error.set(None); },
+                        "Cancel"
+                    }
+                }
+            }
+        }
+        if let Some(message) = error() {
+            p { role: "alert", class: "text-sm text-error", "{message}" }
         }
     }
 }

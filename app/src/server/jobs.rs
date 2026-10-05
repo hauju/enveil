@@ -113,6 +113,10 @@ async fn execute(state: &AppState, job: &Claimed) -> Result<(), &'static str> {
                 .map_err(|_| "Email delivery failed")?;
         }
         Task::Maintenance => {
+            sqlx::query("DELETE FROM passkey_removals WHERE expires_at < NOW()")
+                .execute(&state.db.pool)
+                .await
+                .map_err(|_| "Maintenance failed")?;
             sqlx::query("DELETE FROM background_jobs WHERE status='completed' AND finished_at < NOW()-INTERVAL '7 days'")
                 .execute(&state.db.pool).await.map_err(|_| "Maintenance failed")?;
         }

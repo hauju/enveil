@@ -15,6 +15,7 @@ pub mod oidc;
 pub mod org;
 pub mod org_context;
 pub mod org_email;
+pub mod passkey_removal;
 pub mod passkey_store;
 pub mod project;
 pub mod proxy;
