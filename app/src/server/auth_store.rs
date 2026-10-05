@@ -202,17 +202,10 @@ impl AppEmailSender {
     }
 }
 
-#[async_trait::async_trait]
-impl AuthEmailSender for AppEmailSender {
-    async fn send_verification_code(
-        &self,
-        to_email: &str,
-        code: &str,
-        expires_in_minutes: u32,
-    ) -> AuthResult<()> {
+impl smtp::AsyncSmtpClient for AppEmailSender {
+    async fn send_email(&self, email: smtp::Email) -> smtp::error::Result<()> {
         let config = &self.state.config;
         let secrets = &self.state.secrets;
-
         let smtp_config = smtp::SmtpConfig {
             from: config.smtp_from.clone(),
             host: config.smtp_host.clone(),
@@ -221,29 +214,33 @@ impl AuthEmailSender for AppEmailSender {
             password: secrets.smtp_password.clone(),
             security: config.smtp_security,
         };
+        let client = smtp::AsyncSmtpClientImpl::new(smtp_config)?;
+        smtp::AsyncSmtpClient::send_email(&client, email).await
+    }
+}
 
-        let client = smtp::AsyncSmtpClientImpl::new(smtp_config).map_err(|e| {
-            AuthError::ServerStateError(format!("Failed to create SMTP client: {e}"))
-        })?;
-
+#[async_trait::async_trait]
+impl AuthEmailSender for AppEmailSender {
+    async fn send_verification_code(
+        &self,
+        to_email: &str,
+        code: &str,
+        expires_in_minutes: u32,
+    ) -> AuthResult<()> {
         let to_mailbox: smtp::Mailbox = to_email
             .parse()
             .map_err(|e| AuthError::BadRequest(format!("Invalid email: {e}")))?;
-
         let subject = "Your verification code";
         let body = format!(
             "<h2>{subject}</h2><p>Your code is: <strong>{code}</strong></p><p>This code expires in {expires_in_minutes} minutes.</p>"
         );
-
         let email = smtp::Email::builder(to_mailbox)
             .subject(subject)
             .body(body)
             .build();
-
-        smtp::AsyncSmtpClient::send_email(&client, email)
+        smtp::AsyncSmtpClient::send_email(self, email)
             .await
             .map_err(|e| AuthError::ServerStateError(format!("Failed to send email: {e}")))?;
-
         Ok(())
     }
 }

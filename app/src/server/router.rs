@@ -155,6 +155,10 @@ mod tests {
         if let Some(url) = base_url {
             state.config.base_url = url.to_string();
         }
+        serve_state(state).await
+    }
+
+    async fn serve_state(state: AppState) -> String {
         let base = Router::new()
             .register_server_functions()
             .with_state(dioxus::server::FullstackState::headless());
@@ -445,6 +449,128 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(remaining, 2);
+    }
+
+    /// Capture one real SMTP delivery without sending mail outside this test.
+    async fn capture_email() -> (u16, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream
+                .write_all(b"220 localhost test SMTP\r\n")
+                .await
+                .unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut message = String::new();
+            let mut data = false;
+            loop {
+                let mut line = String::new();
+                assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                if data {
+                    if line == ".\r\n" {
+                        stream
+                            .get_mut()
+                            .write_all(b"250 accepted\r\n")
+                            .await
+                            .unwrap();
+                        return message;
+                    }
+                    message.push_str(&line);
+                } else if line == "DATA\r\n" {
+                    data = true;
+                    stream
+                        .get_mut()
+                        .write_all(b"354 send message\r\n")
+                        .await
+                        .unwrap();
+                } else {
+                    stream.get_mut().write_all(b"250 OK\r\n").await.unwrap();
+                }
+            }
+        });
+        (port, task)
+    }
+
+    #[sqlx::test]
+    async fn passkey_removal_succeeds_through_http_with_a_specific_email_and_one_use_code(
+        pool: PgPool,
+    ) {
+        let (smtp_port, delivery) = capture_email().await;
+        let mut state = test_state(Database::from_pool(pool.clone()));
+        state.config.smtp_port = smtp_port;
+        let base = serve_state(state).await;
+        let http = client();
+        login(&base, &http).await;
+        let user: uuid::Uuid = sqlx::query_scalar("SELECT id FROM users LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let id = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO user_passkeys (id, user_id, credential_id, public_key, name) VALUES ($1, $2, $3, $4, $5)")
+            .bind(id).bind(user).bind(id.to_string()).bind(vec![1u8]).bind("Laptop <test>")
+            .execute(&pool).await.unwrap();
+        let response = http
+            .post(format!("{base}/api/passkeys/removal-code"))
+            .header("Origin", "http://localhost:8099")
+            .json(&serde_json::json!({"id": id.to_string()}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{}", response.text().await.unwrap());
+        let mail = tokio::time::timeout(std::time::Duration::from_secs(5), delivery)
+            .await
+            .unwrap()
+            .unwrap()
+            .replace("=\r\n", "");
+        assert!(
+            mail.contains("Subject: Confirm passkey removal"),
+            "missing removal subject"
+        );
+        assert!(
+            mail.contains("Laptop &lt;test&gt;"),
+            "passkey label must be named and HTML-escaped"
+        );
+        assert!(
+            mail.contains("If you did not request this"),
+            "missing unexpected-action warning"
+        );
+        let code = mail
+            .split("<strong>")
+            .nth(1)
+            .unwrap()
+            .split("</strong>")
+            .next()
+            .unwrap();
+        assert_eq!(code.len(), 6);
+        let body = serde_json::json!({"id": id.to_string(), "code": code});
+        let removed = http
+            .post(format!("{base}/api/passkeys/delete"))
+            .header("Origin", "http://localhost:8099")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(removed.status(), 200, "{}", removed.text().await.unwrap());
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM user_passkeys WHERE user_id = $1")
+                .bind(user)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            count, 0,
+            "the last passkey may be removed after verifying email access"
+        );
+        let replay = http
+            .post(format!("{base}/api/passkeys/delete"))
+            .header("Origin", "http://localhost:8099")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), 403);
     }
 
     async fn register_client(base: &str, http: &reqwest::Client) -> String {

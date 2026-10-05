@@ -99,22 +99,21 @@ impl SharedRateLimiter {
     }
 }
 
+/// Keep the longest live window: passkey removal has a 24-hour quota.
+async fn sweep(pool: &PgPool) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM rate_limits WHERE window_start < now() - interval '1 day'")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Delete elapsed windows periodically so the table stays small.
-///
-/// Rows are only read for the window they belong to, so anything older than a
-/// few minutes is dead weight; an hour of slack keeps the sweep well clear of
-/// in-flight windows.
 pub fn spawn_sweeper(pool: PgPool) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(10 * 60));
         loop {
             ticker.tick().await;
-            if let Err(e) = sqlx::query!(
-                "DELETE FROM rate_limits WHERE window_start < now() - interval '1 hour'"
-            )
-            .execute(&pool)
-            .await
-            {
+            if let Err(e) = sweep(&pool).await {
                 tracing::warn!("rate limit sweep failed: {e}");
             }
         }
@@ -280,25 +279,23 @@ mod tests {
         // A window from well before the sweep horizon.
         sqlx::query(
             "INSERT INTO rate_limits (key, window_start, count) \
-             VALUES ('test:stale', now() - interval '3 hours', 1)",
+             VALUES ('test:stale', now() - interval '2 days', 1),
+                    ('test:daily', now() - interval '12 hours', 10)",
         )
         .execute(&pool)
         .await
         .unwrap();
 
-        sqlx::query("DELETE FROM rate_limits WHERE window_start < now() - interval '1 hour'")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sweep(&pool).await.unwrap();
 
-        let remaining: Vec<String> = sqlx::query_scalar("SELECT key FROM rate_limits")
+        let remaining: Vec<String> = sqlx::query_scalar("SELECT key FROM rate_limits ORDER BY key")
             .fetch_all(&pool)
             .await
             .unwrap();
         assert_eq!(
             remaining,
-            vec!["test:current"],
-            "the live window must survive the sweep"
+            vec!["test:current", "test:daily"],
+            "both minute/hour and daily windows must survive the sweep"
         );
     }
 }

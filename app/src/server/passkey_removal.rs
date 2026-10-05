@@ -3,7 +3,7 @@
 //! Proofs are session-, user- and target-bound, expire, and are consumed in the
 //! same transaction as deletion. No reusable elevation token is needed here.
 
-use auth::AuthEmailSender;
+use smtp::AsyncSmtpClient;
 use uuid::Uuid;
 
 use super::{config::AuthMode, rate_limit::SharedRateLimiter, state::AppState};
@@ -33,7 +33,7 @@ pub fn session_hash(
 
 pub async fn request(
     state: &AppState,
-    sender: &dyn AuthEmailSender,
+    sender: &(impl AsyncSmtpClient + Sync),
     user_id: Uuid,
     session_hash: &str,
     passkey_id: Uuid,
@@ -46,10 +46,25 @@ pub async fn request(
             "Wait a minute before requesting another code.".into(),
         ));
     }
+    // Resending resets the per-code attempt count. Bound how many codes an
+    // account can obtain across sessions, even after minute windows reset.
+    if !SharedRateLimiter::per_window(
+        state.db.pool.clone(),
+        "passkey-removal-send-daily",
+        10,
+        86_400.0,
+    )
+    .check(&user_id.to_string())
+    .await?
+    {
+        return Err(AppError::LimitExceeded(
+            "Daily verification-code limit reached. Try again tomorrow.".into(),
+        ));
+    }
     // Resolve the recipient from the account, never from request input or a
     // potentially stale session email. The join also checks target ownership.
-    let email: String = sqlx::query_scalar(
-        "SELECT u.email FROM users u JOIN user_passkeys p ON p.user_id = u.id
+    let (email, name): (String, String) = sqlx::query_as(
+        "SELECT u.email, p.name FROM users u JOIN user_passkeys p ON p.user_id = u.id
          WHERE u.id = $1 AND p.id = $2",
     )
     .bind(user_id)
@@ -77,11 +92,21 @@ pub async fn request(
     .bind(&code_hash)
     .execute(&state.db.pool)
     .await?;
-    if sender
-        .send_verification_code(&email, &code, 5)
-        .await
-        .is_err()
-    {
+    let name = super::org_email::html_escape(if name.trim().is_empty() {
+        "Unnamed passkey"
+    } else {
+        &name
+    });
+    let message = smtp::Email::builder(email.parse().map_err(|_| AppError::Internal("Invalid account email".into()))?)
+        .subject("Confirm passkey removal")
+        .body(format!(
+            "<h2>Confirm passkey removal</h2>\n\
+             <p>A request was made to remove the passkey &quot;{name}&quot; from your Enveil account.</p>\n\
+             <p>Your removal code is: <strong>{code}</strong></p>\n\
+             <p>This code expires in 5 minutes. It does not sign you in.</p>\n\
+             <p>If you did not request this, do not share or enter this code. Your passkey will remain in place.</p>"
+        )).build();
+    if sender.send_email(message).await.is_err() {
         // Do not erase a newer request if sending this one raced a resend.
         sqlx::query("DELETE FROM passkey_removals WHERE user_id = $1 AND session_hash = $2 AND code_hash = $3")
             .bind(user_id).bind(session_hash).bind(code_hash).execute(&state.db.pool).await?;
@@ -223,22 +248,19 @@ mod tests {
 
     #[derive(Default)]
     struct Mail {
-        sent: Mutex<Option<(String, String)>>,
+        sent: Mutex<Option<smtp::Email>>,
         fail: bool,
     }
 
-    #[async_trait::async_trait]
-    impl AuthEmailSender for Mail {
-        async fn send_verification_code(
-            &self,
-            email: &str,
-            code: &str,
-            _: u32,
-        ) -> auth::AuthResult<()> {
+    impl AsyncSmtpClient for Mail {
+        async fn send_email(&self, email: smtp::Email) -> smtp::error::Result<()> {
             if self.fail {
-                return Err(auth::AuthError::ServerStateError("offline".into()));
+                // A deterministic transport failure, without contacting SMTP.
+                return Err(smtp::error::Error::from(
+                    "invalid".parse::<smtp::Mailbox>().unwrap_err(),
+                ));
             }
-            *self.sent.lock().unwrap() = Some((email.into(), code.into()));
+            *self.sent.lock().unwrap() = Some(email);
             Ok(())
         }
     }
@@ -256,9 +278,19 @@ mod tests {
     async fn issue(state: &AppState, user: Uuid, key: Uuid) -> String {
         let mail = Mail::default();
         request(state, &mail, user, "browser-a", key).await.unwrap();
-        let (email, code) = mail.sent.lock().unwrap().take().unwrap();
-        assert_eq!(email, "removal@example.test");
-        code
+        let email = mail.sent.lock().unwrap().take().unwrap();
+        assert_eq!(email.to.to_string(), "removal@example.test");
+        assert_eq!(email.subject, "Confirm passkey removal");
+        assert!(email.body.contains("If you did not request this"));
+        email
+            .body
+            .split("<strong>")
+            .nth(1)
+            .unwrap()
+            .split("</strong>")
+            .next()
+            .unwrap()
+            .to_string()
     }
 
     async fn remains(state: &AppState, key: Uuid) -> bool {
@@ -432,6 +464,31 @@ mod tests {
             request(&state, &Mail::default(), user, "browser-b", key).await,
             Err(AppError::LimitExceeded(_))
         ));
+        confirm(&state, user, "browser-a", key, code).await.unwrap();
+    }
+
+    #[sqlx::test]
+    async fn daily_limit_survives_resends_and_new_sessions(pool: sqlx::PgPool) {
+        let (state, user, key) = fixture(pool).await;
+        let code = issue(&state, user, key).await;
+        SharedRateLimiter::per_window(
+            state.db.pool.clone(),
+            "passkey-removal-send-daily",
+            10,
+            86_400.0,
+        )
+        .consume(&user.to_string(), 9)
+        .await
+        .unwrap();
+        let mail = Mail::default();
+        for browser in ["browser-a", "browser-b"] {
+            assert!(matches!(
+                request(&state, &mail, user, browser, key).await,
+                Err(AppError::LimitExceeded(_))
+            ));
+        }
+        assert!(mail.sent.lock().unwrap().is_none());
+        // Being unable to resend must not invalidate an already-delivered code.
         confirm(&state, user, "browser-a", key, code).await.unwrap();
     }
 }
