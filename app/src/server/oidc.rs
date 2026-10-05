@@ -395,6 +395,7 @@ async fn scopes_for(db: &Database, policy_id: Uuid) -> Result<Vec<Scope>, AppErr
                 project_id: row.project_id,
                 environment_id: row.environment_id,
                 capability: match row.capability.as_str() {
+                    "proxy" => Capability::Proxy,
                     "read" => Capability::Read,
                     "write" => Capability::Write,
                     _ => return None,
@@ -554,6 +555,7 @@ pub async fn create_policy(
             scope.project_id,
             scope.environment_id,
             match scope.capability {
+                Capability::Proxy => "proxy",
                 Capability::Read => "read",
                 Capability::Write => "write",
             },

@@ -112,6 +112,10 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
         .with_state(state.clone());
 
     Router::new()
+        .route(
+            "/api/v1/projects/{project}/environments/{environment}/proxy",
+            get(super::proxy::manifest).post(super::proxy::forward),
+        )
         .route("/api/v1/projects", get(list_projects).post(create_project))
         .route(
             "/api/v1/projects/{project}/environments",
@@ -187,7 +191,7 @@ async fn exchange_token(State(state): State<AppState>, Json(body): Json<Exchange
 }
 
 /// Resolve the caller, or the 401 an API client can act on.
-async fn caller(state: &AppState, headers: &HeaderMap) -> Result<Caller, Response> {
+pub(super) async fn caller(state: &AppState, headers: &HeaderMap) -> Result<Caller, Response> {
     let caller = authenticate_caller(state, headers).await.map_err(|_| {
         (
             StatusCode::UNAUTHORIZED,
@@ -213,7 +217,7 @@ async fn caller(state: &AppState, headers: &HeaderMap) -> Result<Caller, Respons
 
 /// Map a store error to a status, keeping NotFound and Unauthorized distinct
 /// from anything internal.
-fn fail(error: AppError) -> Response {
+pub(super) fn fail(error: AppError) -> Response {
     let status =
         StatusCode::from_u16(error.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (
@@ -224,7 +228,7 @@ fn fail(error: AppError) -> Response {
 }
 
 /// The address a request came from, for the audit trail.
-fn source_ip(headers: &HeaderMap, trust_proxy: bool) -> Option<String> {
+pub(super) fn source_ip(headers: &HeaderMap, trust_proxy: bool) -> Option<String> {
     if !trust_proxy {
         return None;
     }
@@ -413,7 +417,7 @@ async fn export_environment(
     }
 }
 
-/// Every value with the hosts it may be sent to, for `enveil run --proxy`.
+/// Plaintext manifest for older CLI clients; remote proxy mode does not use it.
 /// Discloses what the export does and is recorded the same way.
 async fn environment_manifest(
     State(state): State<AppState>,

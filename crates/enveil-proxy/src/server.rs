@@ -1,13 +1,14 @@
 //! The proxy itself: an HTTP/1.1 forward proxy on loopback that terminates
 //! TLS for `CONNECT` tunnels so it can substitute placeholders.
 
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use http_body_util::combinators::BoxBody;
+use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::Incoming;
 use hyper::header::{CONNECTION, HOST, HeaderMap, HeaderValue};
@@ -30,7 +31,7 @@ use crate::ca::Ca;
 use crate::netguard;
 use crate::rules::{Rule, rewrite};
 
-type Body = BoxBody<Bytes, hyper::Error>;
+type Body = UnsyncBoxBody<Bytes, io::Error>;
 
 /// Something the proxy did that the person running it should see. Carries
 /// key names and hosts, never a value or a query string.
@@ -64,6 +65,9 @@ struct Shared {
     on_event: Box<dyn Fn(Event) + Send + Sync>,
     upstream: Upstream,
     tls: TlsConnector,
+    /// The server relay and the allowed hosts it serves; other hosts pass
+    /// through locally.
+    remote: Option<(crate::relay::Remote, HashSet<String>)>,
 }
 
 pub struct Proxy;
@@ -85,6 +89,36 @@ impl Proxy {
         on_event: impl Fn(Event) + Send + Sync + 'static,
         upstream: Upstream,
     ) -> io::Result<(SocketAddr, JoinHandle<()>)> {
+        Self::start(ca, rules, on_event, upstream, None).await
+    }
+
+    /// Local TLS adapter; only the remote server has secret values. Requests
+    /// to `hosts` on 443 are relayed; everything else passes through untouched.
+    pub async fn bind_remote(
+        ca: Arc<Ca>,
+        remote: crate::relay::Remote,
+        hosts: HashSet<String>,
+    ) -> io::Result<(SocketAddr, JoinHandle<()>)> {
+        Self::bind_remote_with(ca, remote, hosts, Upstream::Internet).await
+    }
+
+    #[doc(hidden)]
+    pub async fn bind_remote_with(
+        ca: Arc<Ca>,
+        remote: crate::relay::Remote,
+        hosts: HashSet<String>,
+        upstream: Upstream,
+    ) -> io::Result<(SocketAddr, JoinHandle<()>)> {
+        Self::start(ca, vec![], |_| {}, upstream, Some((remote, hosts))).await
+    }
+
+    async fn start(
+        ca: Arc<Ca>,
+        rules: Vec<Rule>,
+        on_event: impl Fn(Event) + Send + Sync + 'static,
+        upstream: Upstream,
+        remote: Option<(crate::relay::Remote, HashSet<String>)>,
+    ) -> io::Result<(SocketAddr, JoinHandle<()>)> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
 
@@ -99,6 +133,7 @@ impl Proxy {
 
         let shared = Arc::new(Shared {
             ca,
+            remote,
             rules,
             on_event: Box::new(on_event),
             upstream,
@@ -226,6 +261,20 @@ async fn intercept(
         return text(StatusCode::BAD_REQUEST, "Host does not match the tunnel");
     }
 
+    // Only allowed hosts go to the server; with no local rules, the rest pass
+    // through below without substitution.
+    if let Some((remote, hosts)) = &shared.remote
+        && port == 443
+        && hosts.contains(host)
+    {
+        parts.uri = origin_form(&parts.uri);
+        strip_hop_by_hop(&mut parts.headers);
+        return remote
+            .send(host, Request::from_parts(parts, body))
+            .await
+            .unwrap_or_else(|_| text(StatusCode::BAD_GATEWAY, "Server proxy unavailable"));
+    }
+
     let target = parts.uri.path_and_query().map_or("/", |p| p.as_str());
     let out = rewrite(host, target, &parts.headers, &shared.rules);
 
@@ -301,7 +350,7 @@ async fn send(
         Ok(response) => {
             let (mut parts, body) = response.into_parts();
             strip_hop_by_hop(&mut parts.headers);
-            Response::from_parts(parts, body.boxed())
+            Response::from_parts(parts, body.map_err(io::Error::other).boxed_unsync())
         }
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             text(StatusCode::FORBIDDEN, &error.to_string())
@@ -328,7 +377,7 @@ where
 
 /// Headers that describe one hop and must not be forwarded, plus the proxy's
 /// own credentials, which are for this proxy and nobody upstream.
-fn strip_hop_by_hop(headers: &mut HeaderMap) {
+pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap) {
     let named: Vec<String> = headers
         .get_all(CONNECTION)
         .iter()
@@ -363,14 +412,14 @@ fn origin_form(uri: &Uri) -> Uri {
 }
 
 fn empty() -> Body {
-    Empty::new().map_err(|never| match never {}).boxed()
+    Empty::new().map_err(|never| match never {}).boxed_unsync()
 }
 
 fn text(status: StatusCode, message: &str) -> Response<Body> {
     let mut response = Response::new(
         Full::new(Bytes::from(format!("{message}\n")))
             .map_err(|never| match never {})
-            .boxed(),
+            .boxed_unsync(),
     );
     *response.status_mut() = status;
     response

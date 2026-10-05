@@ -32,14 +32,6 @@ pub struct Secret {
     pub proxy_hosts: Vec<String>,
 }
 
-/// One secret for `run --proxy`: its value and where it may be sent.
-#[derive(Debug, Deserialize)]
-pub struct ManifestEntry {
-    pub key: String,
-    pub value: String,
-    pub proxy_hosts: Vec<String>,
-}
-
 #[derive(Debug, Deserialize)]
 struct SecretValue {
     value: String,
@@ -183,21 +175,33 @@ impl Client {
         crate::dotenv::parse(&text)
     }
 
-    /// Every value with its allowed proxy hosts. Recorded like an export.
-    pub async fn manifest(&self, project: &str, environment: &str) -> Result<Vec<ManifestEntry>> {
+    /// Metadata only: this endpoint never returns plaintext values.
+    pub async fn proxy_secrets(&self, project: &str, environment: &str) -> Result<Vec<Secret>> {
         let response = self
             .http
             .get(self.url(&format!(
-                "/api/v1/projects/{project}/environments/{environment}/manifest"
+                "/api/v1/projects/{project}/environments/{environment}/proxy"
             )))
             .bearer_auth(&self.token)
             .send()
-            .await
-            .context("contacting the server")?;
-        Ok(Self::check(response, "reading the environment")
+            .await?;
+        Ok(Self::check(response, "reading proxy metadata")
             .await?
             .json()
             .await?)
+    }
+
+    pub fn remote_proxy(
+        &self,
+        project: &str,
+        environment: &str,
+    ) -> Result<enveil_proxy::relay::Remote> {
+        Ok(enveil_proxy::relay::Remote::new(
+            &self.url(&format!(
+                "/api/v1/projects/{project}/environments/{environment}/proxy"
+            )),
+            self.token.clone(),
+        )?)
     }
 
     /// Replace the hosts a secret may be sent to through the proxy, in every

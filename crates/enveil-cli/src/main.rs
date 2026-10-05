@@ -83,7 +83,7 @@ enum Command {
     Hosts {
         key: String,
         hosts: Vec<String>,
-        /// Stop proxying the secret: the child gets its real value again.
+        /// Remove the secret from proxy mode.
         #[arg(long, conflicts_with = "hosts")]
         clear: bool,
     },
@@ -145,8 +145,8 @@ enum Command {
     /// Run a command with the environment's secrets in its environment.
     ///
     /// Nothing is written to disk. With --proxy, a secret that has allowed
-    /// hosts reaches the command as a placeholder, and a local proxy swaps in
-    /// the value only on HTTPS requests to those hosts.
+    /// hosts reaches the command as a placeholder. The server injects values
+    /// on HTTPS requests to those hosts. Other secrets are omitted.
     Run {
         /// Hand proxied secrets to the command as placeholders.
         #[arg(long)]
@@ -607,41 +607,32 @@ async fn run_with(argv: &[String], values: &BTreeMap<String, String>) -> Result<
         .unwrap_or(if status.success() { 0 } else { 1 }))
 }
 
-/// `run --proxy`: proxied secrets become placeholders, the rest go in as they
-/// are, and this process stays alive as the proxy until the command exits.
+/// `run --proxy`: only placeholders reach this process; the server holds values.
 async fn run_proxied(
     client: &Client,
     project: &str,
     environment: &str,
     argv: &[String],
 ) -> Result<i32> {
+    let remote = client.remote_proxy(project, environment)?;
     let mut env = BTreeMap::new();
-    let mut rules = Vec::new();
-    for entry in client.manifest(project, environment).await? {
-        if entry.proxy_hosts.is_empty() {
-            env.insert(entry.key, entry.value);
-            continue;
-        }
-        let placeholder = enveil_proxy::placeholder(&entry.key);
+    let mut hosts = std::collections::HashSet::new();
+    for entry in client.proxy_secrets(project, environment).await? {
+        let placeholder = enveil_proxy::relay::placeholder(&entry.key, &remote.nonce);
         eprintln!(
-            "enveil: {} is proxied to {}",
+            "enveil: {} is proxied on the server to {}",
             entry.key,
             entry.proxy_hosts.join(", ")
         );
-        env.insert(entry.key.clone(), placeholder.clone());
-        rules.push(enveil_proxy::Rule {
-            key: entry.key,
-            placeholder,
-            value: entry.value,
-            hosts: entry.proxy_hosts,
-        });
+        hosts.extend(entry.proxy_hosts);
+        env.insert(entry.key, placeholder);
     }
-    if rules.is_empty() {
-        eprintln!(
-            "enveil: warning: no secret in {project}/{environment} has allowed hosts, so the \
-             command receives every value as it is; set some with `enveil hosts KEY HOST...`"
+    if env.is_empty() {
+        bail!(
+            "No proxied secrets in {project}/{environment}; configure allowed hosts with `enveil hosts KEY HOST...`"
         );
     }
+    eprintln!("enveil: proxy mode supplies only secrets with allowed hosts");
 
     use etcetera::BaseStrategy;
     let dir = etcetera::choose_base_strategy()
@@ -655,21 +646,9 @@ async fn run_proxied(
     ca.write_bundle(&bundle)
         .with_context(|| format!("writing {}", bundle.display()))?;
 
-    let (addr, _proxy) =
-        enveil_proxy::Proxy::bind(std::sync::Arc::new(ca), rules, |event| match event {
-            enveil_proxy::Event::Injected {
-                key,
-                method,
-                host,
-                path,
-            } => eprintln!("enveil: {key} → {method} {host}{path}"),
-            enveil_proxy::Event::Blocked { key, host } => eprintln!(
-                "enveil: warning: {key} was sent to {host}, which is not one of its allowed \
-                 hosts; it went out as the placeholder"
-            ),
-        })
+    let (addr, proxy) = enveil_proxy::Proxy::bind_remote(std::sync::Arc::new(ca), remote, hosts)
         .await
-        .context("starting the proxy")?;
+        .context("starting the proxy adapter")?;
 
     let (program, args) = argv.split_first().expect("clap requires at least one");
     let proxy_url = format!("http://{addr}");
@@ -706,11 +685,16 @@ async fn run_proxied(
         command.env(name, &bundle);
     }
 
-    let mut child = command
-        .spawn()
-        .with_context(|| format!("running {program}"))?;
-    let status = wait_forwarding_signals(&mut child).await?;
-    Ok(exit_code(status))
+    let result = async {
+        let mut child = command
+            .spawn()
+            .with_context(|| format!("running {program}"))?;
+        let status = wait_forwarding_signals(&mut child).await?;
+        Ok(exit_code(status))
+    }
+    .await;
+    proxy.abort();
+    result
 }
 
 /// Wait for the child. This process can no longer `exec` into the command, so

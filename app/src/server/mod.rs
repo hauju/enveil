@@ -17,6 +17,7 @@ pub mod org_context;
 pub mod org_email;
 pub mod passkey_store;
 pub mod project;
+pub mod proxy;
 pub mod pwa;
 pub mod rate_limit;
 pub mod rotate;

@@ -50,7 +50,7 @@ enveil login                         # browser sign-in; token goes to the OS key
 enveil list                          # key names; no values fetched
 enveil get DATABASE_URL              # one value, recorded in the trail
 enveil run -- cargo test             # secrets in the child's environment only
-enveil run --proxy -- npm run dev    # proxied secrets as placeholders (below)
+enveil run --proxy -- bun run dev    # proxied secrets as placeholders (below)
 enveil history DATABASE_URL          # every value it has held, no values fetched
 enveil rollback DATABASE_URL 3       # undo a bad rotation without seeing it
 enveil pull                          # write .env (0600) when you must
@@ -98,36 +98,50 @@ APIs, give it allowed hosts:
 ```sh
 enveil hosts STRIPE_SECRET_KEY api.stripe.com   # or: enveil set KEY --hosts a,b
 enveil hosts STRIPE_SECRET_KEY                  # show them; --clear removes them
-enveil run --proxy -- npm run dev
+enveil run --proxy -- bun run dev
 ```
 
-With `--proxy`, a secret that has allowed hosts reaches the command as a random
-placeholder (`__enveil_STRIPE_SECRET_KEY_…__`). `enveil` stays running as a
-local HTTPS proxy, points the child at it (`HTTPS_PROXY` and friends) and at a
-CA bundle that trusts it (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`,
-`REQUESTS_CA_BUNDLE`, …), and swaps the placeholder for the value only on
-requests to those hosts. Secrets without hosts are passed as they are — the
-application still needs its `DATABASE_URL`. Every substitution is printed as
-key, method, host and path; a placeholder sent anywhere else goes out unchanged
-and is reported.
+With `--proxy`, the CLI fetches **metadata only** and gives the command random
+placeholders (`__enveil_STRIPE_SECRET_KEY_…__`). A local HTTPS adapter forwards
+requests over authenticated HTTPS to enveil. The server checks the identity and
+allowed hosts on every request, injects the values, and connects to the upstream.
+No secret values are downloaded by the CLI. Revocation, expiry, rotation and
+removed hosts apply to subsequent requests without restarting the command. The
+adapter reads the allowed hosts at startup, so a newly added host is relayed
+only after the command restarts.
 
-The hosts are stored on the server, per secret, and changing them needs write
-access to the whole project. An agent editing the repository cannot add a host
-of its own.
+Give agents a machine identity with **Proxy only** access to the required
+environment. This grants use through the proxy, but denies reads, exports,
+history and writes. Read/write tokens still work, but retain their ability to
+fetch plaintext. Proxy usage is metered and audited separately as `secret_proxied`.
 
-What is substituted: request headers, the path and the query string
-(percent-encoded), and `Authorization: Basic`, which is decoded, substituted and
-re-encoded because SDKs encode `user:pass` before the request is sent. Request
-bodies are never touched, and plain `http://` requests are forwarded without
-substitution. The proxy refuses private, loopback and link-local upstreams, so
-it is not a way to the metadata service. Its CA is generated once per machine
-in `~/.config/enveil/proxy-ca` (or `$XDG_CONFIG_HOME/enveil/proxy-ca`) and only
-its owner can read the key.
+Only secrets with allowed hosts are supplied in proxy mode. Other values, such as
+`DATABASE_URL`, must come from your application's development configuration.
+There is no plaintext fallback, including when connecting to an older server.
+The server URL must use HTTPS; loopback HTTP is allowed for local development.
 
-The limit is plain: the values are in `enveil`'s memory on the same machine as
-the agent. This stops an agent from printing a credential; it does not stop a
-process with the rights to read another process's memory. Running the proxy on
-the server, so the values never reach the agent's machine, is the next step.
+The adapter sets `HTTPS_PROXY` and related variables plus a CA bundle
+(`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, …). Its CA lives in
+`~/.config/enveil/proxy-ca` (or `$XDG_CONFIG_HOME/enveil/proxy-ca`). Only its owner
+can read the key. The server needs no publicly exposed forward-proxy port:
+traffic uses the existing authenticated API through your HTTPS ingress.
+
+Allowed hosts are stored on the server, per secret. Changing them needs write
+access to the whole project. Remote requests are limited to these hosts over
+HTTPS on port 443. Private, loopback and link-local upstream addresses are
+refused, DNS answers are pinned to the connection, and redirects are returned
+to the client for a fresh policy check. Responses stream back, including SSE.
+
+Substitution covers request headers, the URL path and query (percent-encoded),
+and `Authorization: Basic`. Request bodies are unchanged. Plain HTTP requests,
+and HTTPS requests to hosts not on any secret's allowed list, pass through the
+local adapter without injection. Clients must honour the proxy
+and CA settings; certificate pinning and non-HTTP protocols are unsupported.
+
+Trust the allowed upstreams: the proxy controls where it sends credentials, but
+cannot prevent an upstream from reflecting a value in a response or storing it.
+A proxy-only identity still authorises actions at those upstreams. It is not a
+sandbox or an API-operation allowlist.
 
 ### CI without a stored token
 

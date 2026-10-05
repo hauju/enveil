@@ -1,0 +1,353 @@
+//! Authenticated HTTPS relay. The local adapter holds placeholders only; the
+//! server validates this envelope and injects values just before upstream TLS.
+
+use std::{io, time::Duration};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use bytes::Bytes;
+use futures_util::TryStreamExt;
+use http_body_util::{BodyExt, StreamBody, combinators::UnsyncBoxBody};
+use hyper::{HeaderMap, Method, Request, Response, Uri, body::Frame};
+use serde::{Deserialize, Serialize};
+
+use crate::server::strip_hop_by_hop;
+
+pub const METADATA_HEADER: &str = "x-enveil-request";
+pub type Body = UnsyncBoxBody<Bytes, io::Error>;
+
+#[derive(Serialize, Deserialize)]
+pub struct Metadata {
+    pub host: String,
+    pub method: String,
+    pub target: String,
+    pub headers: Vec<(String, Vec<u8>)>,
+    pub nonce: String,
+}
+
+impl Metadata {
+    pub fn encode(&self) -> io::Result<String> {
+        let encoded = STANDARD.encode(serde_json::to_vec(self).map_err(io::Error::other)?);
+        if encoded.len() > 32 * 1024 {
+            return Err(io::Error::other("Proxy request headers are too large"));
+        }
+        Ok(encoded)
+    }
+
+    pub fn decode(value: &str) -> io::Result<Self> {
+        if value.len() > 32 * 1024 {
+            return Err(io::Error::other("Proxy request headers are too large"));
+        }
+        serde_json::from_slice(&STANDARD.decode(value).map_err(io::Error::other)?)
+            .map_err(io::Error::other)
+    }
+
+    /// Validate routing before any secret is decrypted. Only HTTPS on 443;
+    /// caller-supplied Host headers cannot override the approved destination.
+    pub fn request(&self) -> io::Result<Request<()>> {
+        let invalid = || io::Error::other("Invalid proxy request");
+        let host = enveil_core::proxy::validate_host(&self.host).map_err(|_| invalid())?;
+        if host != self.host
+            || self.nonce.len() != 32
+            || !self.nonce.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(invalid());
+        }
+        let target: Uri = self.target.parse().map_err(|_| invalid())?;
+        if !self.target.starts_with('/')
+            || self.target.starts_with("//")
+            || target.scheme().is_some()
+            || target.authority().is_some()
+            || self.target.contains('#')
+        {
+            return Err(invalid());
+        }
+        let method: Method = self.method.parse().map_err(|_| invalid())?;
+        if method == Method::CONNECT || method == Method::TRACE {
+            return Err(invalid());
+        }
+        let mut request = Request::builder()
+            .method(method)
+            .uri(target)
+            .body(())
+            .map_err(|_| invalid())?;
+        for (name, value) in &self.headers {
+            let name =
+                hyper::header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid())?;
+            let value = hyper::header::HeaderValue::from_bytes(value).map_err(|_| invalid())?;
+            if name == hyper::header::HOST {
+                let authority: hyper::http::uri::Authority = value
+                    .to_str()
+                    .map_err(|_| invalid())?
+                    .parse()
+                    .map_err(|_| invalid())?;
+                if !authority.host().eq_ignore_ascii_case(&host)
+                    || authority.port_u16().unwrap_or(443) != 443
+                {
+                    return Err(invalid());
+                }
+            }
+            request.headers_mut().append(name, value);
+        }
+        strip_hop_by_hop(request.headers_mut());
+        request
+            .headers_mut()
+            .insert(hyper::header::HOST, host.parse().map_err(|_| invalid())?);
+        // Framing is calculated from the streamed body, not untrusted metadata.
+        request.headers_mut().remove(hyper::header::CONTENT_LENGTH);
+        Ok(request)
+    }
+}
+
+pub fn nonce() -> String {
+    rand::random::<[u8; 16]>()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub fn placeholder(key: &str, nonce: &str) -> String {
+    format!("__enveil_{key}_{nonce}__")
+}
+
+pub struct Remote {
+    client: reqwest::Client,
+    endpoint: reqwest::Url,
+    token: String,
+    pub nonce: String,
+}
+
+impl Remote {
+    pub fn new(endpoint: &str, token: String) -> io::Result<Self> {
+        let endpoint = reqwest::Url::parse(endpoint).map_err(io::Error::other)?;
+        let loopback = endpoint
+            .host_str()
+            .is_some_and(|h| h == "localhost" || h == "127.0.0.1" || h == "[::1]");
+        if (endpoint.scheme() != "https" && !(endpoint.scheme() == "http" && loopback))
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+        {
+            return Err(io::Error::other(
+                "The server proxy requires HTTPS (HTTP is allowed only on loopback for development)",
+            ));
+        }
+        Ok(Self {
+            client: client_builder().build().map_err(io::Error::other)?,
+            endpoint,
+            token,
+            nonce: nonce(),
+        })
+    }
+
+    pub async fn send<B>(&self, host: &str, req: Request<B>) -> io::Result<Response<Body>>
+    where
+        B: hyper::body::Body<Data = Bytes> + Send + 'static,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        let (parts, body) = req.into_parts();
+        let meta = Metadata {
+            host: host.into(),
+            method: parts.method.to_string(),
+            target: parts.uri.to_string(),
+            headers: parts
+                .headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
+                .collect(),
+            nonce: self.nonce.clone(),
+        };
+        let response = self
+            .client
+            .post(self.endpoint.clone())
+            .bearer_auth(&self.token)
+            .header(METADATA_HEADER, meta.encode()?)
+            .body(reqwest::Body::wrap_stream(body.into_data_stream()))
+            .send()
+            .await
+            .map_err(|_| io::Error::other("Server proxy unavailable"))?;
+        Ok(response_body(response))
+    }
+}
+
+fn client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(300))
+}
+
+/// DNS is resolved and checked once, then pinned to the upstream socket. Never
+/// follow redirects: the client must make a new, freshly authorised request.
+pub async fn forward(host: &str, req: Request<reqwest::Body>) -> io::Result<Response<Body>> {
+    let addr = crate::netguard::resolve(host, 443).await?;
+    let client = client_builder()
+        .resolve(host, addr)
+        .build()
+        .map_err(io::Error::other)?;
+    let (mut parts, body) = req.into_parts();
+    strip_hop_by_hop(&mut parts.headers);
+    // Host and framing are transport-owned even after substitution.
+    parts
+        .headers
+        .insert(hyper::header::HOST, host.parse().map_err(io::Error::other)?);
+    parts.headers.remove(hyper::header::CONTENT_LENGTH);
+    let url = format!("https://{host}{}", parts.uri);
+    let response = client
+        .request(parts.method, url)
+        .headers(parts.headers)
+        .body(body)
+        .send()
+        .await
+        .map_err(|_| io::Error::other("Upstream request failed"))?;
+    Ok(response_body(response))
+}
+
+fn response_body(response: reqwest::Response) -> Response<Body> {
+    let mut headers: HeaderMap = response.headers().clone();
+    strip_hop_by_hop(&mut headers);
+    // The outer POST must not inherit HEAD/304 representation lengths.
+    headers.remove(hyper::header::CONTENT_LENGTH);
+    let status = response.status();
+    let body = StreamBody::new(
+        response
+            .bytes_stream()
+            .map_ok(Frame::data)
+            .map_err(|_| io::Error::other("Proxy response interrupted")),
+    )
+    .boxed_unsync();
+    let mut out = Response::new(body);
+    *out.status_mut() = status;
+    *out.headers_mut() = headers;
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn metadata() -> Metadata {
+        Metadata {
+            host: "api.example.test".into(),
+            method: "POST".into(),
+            target: "/v1?key=value".into(),
+            headers: vec![],
+            nonce: nonce(),
+        }
+    }
+
+    #[test]
+    fn rejects_routing_overrides_and_unsafe_methods() {
+        for target in [
+            "https://evil.test/",
+            "//evil.test/",
+            "evil.test:443",
+            "/#fragment",
+        ] {
+            let mut meta = metadata();
+            meta.target = target.into();
+            assert!(meta.request().is_err(), "{target}");
+        }
+        for host in [
+            "api.example.test:8443",
+            "evil.test",
+            "api.example.test@evil.test",
+        ] {
+            let mut meta = metadata();
+            meta.headers.push(("host".into(), host.as_bytes().to_vec()));
+            assert!(meta.request().is_err(), "{host}");
+        }
+        for method in ["CONNECT", "TRACE"] {
+            let mut meta = metadata();
+            meta.method = method.into();
+            assert!(meta.request().is_err());
+        }
+        let mut meta = metadata();
+        meta.nonce = "short".into();
+        assert!(meta.request().is_err());
+    }
+
+    #[test]
+    fn strips_transport_credentials_and_untrusted_framing() {
+        let mut meta = metadata();
+        meta.headers = [
+            ("authorization", "Bearer placeholder"),
+            ("proxy-authorization", "private"),
+            ("connection", "x-remove"),
+            ("x-remove", "private"),
+            ("content-length", "999"),
+            ("transfer-encoding", "chunked"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.as_bytes().to_vec()))
+        .collect();
+        let req = Metadata::decode(&meta.encode().unwrap())
+            .unwrap()
+            .request()
+            .unwrap();
+        assert_eq!(req.headers()["authorization"], "Bearer placeholder");
+        assert_eq!(req.headers()["host"], "api.example.test");
+        for name in [
+            "proxy-authorization",
+            "connection",
+            "x-remove",
+            "content-length",
+            "transfer-encoding",
+        ] {
+            assert!(!req.headers().contains_key(name));
+        }
+    }
+
+    #[test]
+    fn requires_encrypted_transport_except_local_development() {
+        assert!(Remote::new("https://enveil.test/proxy", "token".into()).is_ok());
+        assert!(Remote::new("http://127.0.0.1/proxy", "token".into()).is_ok());
+        assert!(Remote::new("http://enveil.test/proxy", "token".into()).is_err());
+        assert!(Remote::new("https://user:pass@enveil.test/proxy", "token".into()).is_err());
+    }
+
+    #[tokio::test]
+    async fn relay_redirects_never_replay_the_authentication_token() {
+        use http_body_util::Empty;
+        use hyper::{server::conn::http1, service::service_fn};
+        use hyper_util::rt::TokioIo;
+        use std::convert::Infallible;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/proxy", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let service = service_fn(|req: Request<hyper::body::Incoming>| async move {
+                assert_eq!(req.uri().path(), "/proxy", "redirect must not be followed");
+                Ok::<_, Infallible>(
+                    Response::builder()
+                        .status(307)
+                        .header("location", "/steal-token")
+                        .body(Empty::<Bytes>::new())
+                        .unwrap(),
+                )
+            });
+            let _ = http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        });
+        let remote = Remote::new(&endpoint, "private-token".into()).unwrap();
+        let request = Request::builder()
+            .uri("/")
+            .body(Empty::<Bytes>::new())
+            .unwrap();
+        let response = remote.send("api.example.test", request).await.unwrap();
+        assert_eq!(response.status(), 307);
+        assert_eq!(response.headers()["location"], "/steal-token");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn private_upstreams_are_refused_before_connecting() {
+        let req = Request::builder()
+            .uri("/")
+            .body(reqwest::Body::from("unchanged"))
+            .unwrap();
+        let error = forward("localhost", req).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+}

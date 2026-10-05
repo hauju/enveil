@@ -1,0 +1,404 @@
+//! Remote credential injection. Authentication and policy are checked anew for
+//! every request; the agent receives metadata and upstream responses only.
+
+use axum::{
+    Json,
+    body::Body,
+    extract::{Path, State},
+    http::{HeaderMap, Request, StatusCode},
+    response::{IntoResponse, Response},
+};
+use enveil_core::identity::Capability;
+use enveil_proxy::relay::{METADATA_HEADER, Metadata};
+
+use super::{
+    access,
+    api_v1::{caller, fail, source_ip},
+    secret,
+    state::AppState,
+};
+use crate::models::AppError;
+
+pub async fn manifest(
+    State(state): State<AppState>,
+    Path((project_slug, environment_slug)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let (project, environment) = match access::environment_for(
+        &state.db,
+        &caller,
+        &project_slug,
+        &environment_slug,
+        Capability::Proxy,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => return fail(error),
+    };
+    match secret::list(&state.db, caller.org(), project.id).await {
+        Ok(secrets) => Json(
+            secrets
+                .into_iter()
+                .filter(|s| s.set_in.contains(&environment.id) && !s.proxy_hosts.is_empty())
+                .map(|s| serde_json::json!({"key": s.key, "proxy_hosts": s.proxy_hosts}))
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+pub async fn forward(
+    State(state): State<AppState>,
+    Path((project_slug, environment_slug)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let (project, environment) = match access::environment_for(
+        &state.db,
+        &caller,
+        &project_slug,
+        &environment_slug,
+        Capability::Proxy,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => return fail(error),
+    };
+    let Some(metadata) = headers
+        .get(METADATA_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| Metadata::decode(s).ok())
+    else {
+        return fail(AppError::Validation("Invalid proxy metadata".into()));
+    };
+    let mut request = match metadata.request() {
+        Ok(request) => request,
+        Err(_) => return fail(AppError::Validation("Invalid proxy request".into())),
+    };
+    let ip = source_ip(&headers, state.config.trust_proxy_headers);
+    let rules = match secret::proxy_rules(
+        &state.db,
+        caller.org(),
+        caller.principal(),
+        project.id,
+        environment.id,
+        &state.secrets.encryption_key,
+        &metadata,
+        &request,
+        ip.as_deref(),
+    )
+    .await
+    {
+        Ok(rules) => rules,
+        Err(error) => return fail(error),
+    };
+    let rewritten =
+        enveil_proxy::rules::rewrite(&metadata.host, &metadata.target, request.headers(), &rules);
+    let Ok(uri) = rewritten.path_and_query.parse() else {
+        return fail(AppError::Validation("Invalid proxy target".into()));
+    };
+    *request.uri_mut() = uri;
+    *request.headers_mut() = rewritten.headers;
+    let (parts, _) = request.into_parts();
+    let request = Request::from_parts(parts, reqwest::Body::wrap_stream(body.into_data_stream()));
+    match enveil_proxy::relay::forward(&metadata.host, request).await {
+        Ok(response) => response.map(Body::new),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            (StatusCode::FORBIDDEN, "Upstream address is not allowed").into_response()
+        }
+        Err(_) => (StatusCode::BAD_GATEWAY, "Upstream request failed").into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::{
+        db::Database,
+        machine_identity, org,
+        org_context::OrgContext,
+        project,
+        test_support::{TEST_MASTER_KEY, seed_user, test_state},
+    };
+    use enveil_core::identity::{Principal, Scope};
+    use sqlx::PgPool;
+
+    #[sqlx::test]
+    async fn proxy_only_metadata_does_not_grant_plaintext_and_revocation_is_immediate(
+        pool: PgPool,
+    ) {
+        let db = Database::from_pool(pool.clone());
+        let user = seed_user(&db, "proxy").await;
+        let org = org::create_personal(&db, user, "proxy@example.test")
+            .await
+            .unwrap();
+        let ctx = OrgContext::resolve(&db, user, org.id).await.unwrap();
+        let project = project::create(&db, &ctx, "Proxy Test", None, &TEST_MASTER_KEY)
+            .await
+            .unwrap();
+        let envs = project::environments(&db, &ctx, project.id).await.unwrap();
+        let dev = envs.iter().find(|e| e.slug == "dev").unwrap().id;
+        for key in ["API_TOKEN", "UNPROXIED"] {
+            secret::set(
+                &db,
+                &ctx,
+                Principal::User(user),
+                project.id,
+                dev,
+                key,
+                "never-download-this",
+                &TEST_MASTER_KEY,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        secret::set_proxy_hosts(
+            &db,
+            &ctx,
+            Principal::User(user),
+            project.id,
+            "API_TOKEN",
+            &["localhost".into()],
+            None,
+        )
+        .await
+        .unwrap();
+        let minted = machine_identity::create(
+            &db,
+            &ctx,
+            "proxy-only",
+            &[Scope {
+                project_id: project.id,
+                environment_id: Some(dev),
+                capability: Capability::Proxy,
+            }],
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!(
+            "http://{}/api/v1/projects/{}/environments",
+            listener.local_addr().unwrap(),
+            project.slug
+        );
+        let router = crate::server::api_v1::router(test_state(db.clone()), false);
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let http = reqwest::Client::new();
+        let read = |path: String| http.get(path).bearer_auth(&minted.token);
+        let metadata = read(format!("{base}/dev/proxy")).send().await.unwrap();
+        assert_eq!(metadata.status(), 200);
+        let text = metadata.text().await.unwrap();
+        assert!(text.contains("API_TOKEN"));
+        assert!(!text.contains("never-download-this") && !text.contains("UNPROXIED"));
+        assert!(!text.contains("\"value\""));
+        for path in [
+            "export",
+            "manifest",
+            "secrets/API_TOKEN",
+            "secrets/API_TOKEN/versions",
+        ] {
+            let response = read(format!("{base}/dev/{path}")).send().await.unwrap();
+            assert!(!response.status().is_success(), "{path}");
+            assert!(
+                !response
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("never-download-this")
+            );
+        }
+        assert!(
+            !read(format!("{base}/prod/proxy"))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+        let nonce = enveil_proxy::relay::nonce();
+        let mut meta = Metadata {
+            host: "localhost".into(),
+            method: "GET".into(),
+            target: "/".into(),
+            nonce: nonce.clone(),
+            headers: vec![(
+                "authorization".into(),
+                enveil_proxy::relay::placeholder("API_TOKEN", &nonce).into_bytes(),
+            )],
+        };
+        // Authorised host, but its private address must never be contacted.
+        let request = |meta: &Metadata| {
+            http.post(format!("{base}/dev/proxy"))
+                .bearer_auth(&minted.token)
+                .header(METADATA_HEADER, meta.encode().unwrap())
+        };
+        assert_eq!(request(&meta).send().await.unwrap().status(), 403);
+        meta.host = "not-allowed.example".into();
+        assert!(!request(&meta).send().await.unwrap().status().is_success());
+        // Host changes take effect without changing the token or nonce.
+        secret::set_proxy_hosts(
+            &db,
+            &ctx,
+            Principal::User(user),
+            project.id,
+            "API_TOKEN",
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read(format!("{base}/dev/proxy"))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "[]"
+        );
+        machine_identity::revoke(&db, &ctx, minted.identity.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            read(format!("{base}/dev/proxy"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        assert_eq!(request(&meta).send().await.unwrap().status(), 401);
+        server.abort();
+    }
+
+    #[sqlx::test]
+    async fn server_decrypts_only_used_credentials_and_rechecks_rotation_and_hosts(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let user = seed_user(&db, "proxy-store").await;
+        let org = org::create_personal(&db, user, "store@example.test")
+            .await
+            .unwrap();
+        let ctx = OrgContext::resolve(&db, user, org.id).await.unwrap();
+        let project = project::create(&db, &ctx, "Proxy Store", None, &TEST_MASTER_KEY)
+            .await
+            .unwrap();
+        let envs = project::environments(&db, &ctx, project.id).await.unwrap();
+        let dev = envs.iter().find(|e| e.slug == "dev").unwrap().id;
+        let actor = Principal::User(user);
+        for key in ["API_TOKEN", "UNUSED"] {
+            secret::set(
+                &db,
+                &ctx,
+                actor,
+                project.id,
+                dev,
+                key,
+                "original",
+                &TEST_MASTER_KEY,
+                None,
+            )
+            .await
+            .unwrap();
+            secret::set_proxy_hosts(
+                &db,
+                &ctx,
+                actor,
+                project.id,
+                key,
+                &["api.example.test".into()],
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        let nonce = enveil_proxy::relay::nonce();
+        let placeholder = enveil_proxy::relay::placeholder("API_TOKEN", &nonce);
+        let meta = Metadata {
+            host: "api.example.test".into(),
+            method: "GET".into(),
+            target: format!("/v1?key={placeholder}"),
+            nonce,
+            headers: vec![(
+                "authorization".into(),
+                format!("Bearer {placeholder}").into_bytes(),
+            )],
+        };
+        let req = meta.request().unwrap();
+        for value in ["original", "rotated"] {
+            secret::set(
+                &db,
+                &ctx,
+                actor,
+                project.id,
+                dev,
+                "API_TOKEN",
+                value,
+                &TEST_MASTER_KEY,
+                None,
+            )
+            .await
+            .unwrap();
+            let rules = secret::proxy_rules(
+                &db,
+                &ctx,
+                actor,
+                project.id,
+                dev,
+                &TEST_MASTER_KEY,
+                &meta,
+                &req,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(rules.len(), 1);
+            let out = enveil_proxy::rules::rewrite(&meta.host, &meta.target, req.headers(), &rules);
+            assert_eq!(out.headers["authorization"], format!("Bearer {value}"));
+            assert_eq!(out.path_and_query, format!("/v1?key={value}"));
+        }
+        let used: Vec<String> = sqlx::query_scalar(
+            "SELECT secret_key FROM audit_events WHERE action = 'secret_proxied'",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(used, vec!["API_TOKEN", "API_TOKEN"]);
+        let reads: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_events WHERE action IN ('secret_read','environment_exported')").fetch_one(&db.pool).await.unwrap();
+        assert_eq!(reads, 0);
+        secret::set_proxy_hosts(&db, &ctx, actor, project.id, "API_TOKEN", &[], None)
+            .await
+            .unwrap();
+        let rules = secret::proxy_rules(
+            &db,
+            &ctx,
+            actor,
+            project.id,
+            dev,
+            &TEST_MASTER_KEY,
+            &meta,
+            &req,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(rules.is_empty());
+    }
+}

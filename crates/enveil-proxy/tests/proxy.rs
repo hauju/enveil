@@ -242,3 +242,165 @@ async fn the_proxy_will_not_reach_a_private_address() {
     assert_eq!(response.status(), 403);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[tokio::test]
+async fn remote_adapter_sends_placeholders_and_streams_without_waiting_for_completion() {
+    use enveil_proxy::relay::{METADATA_HEADER, Metadata, Remote};
+    use http_body_util::{BodyExt, StreamBody};
+    use hyper::body::Frame;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/proxy", listener.local_addr().unwrap());
+    let (chunks, rx) = tokio::sync::mpsc::channel::<Bytes>(2);
+    let rx = Arc::new(tokio::sync::Mutex::new(Some(rx)));
+    let (seen, mut received) = tokio::sync::mpsc::channel(1);
+    let relay = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let service = service_fn(move |req: Request<hyper::body::Incoming>| {
+            let seen = seen.clone();
+            let rx = rx.clone();
+            async move {
+                assert_eq!(req.headers()["authorization"], "Bearer proxy-only-token");
+                let meta =
+                    Metadata::decode(req.headers()[METADATA_HEADER].to_str().unwrap()).unwrap();
+                let body = req.into_body().collect().await.unwrap().to_bytes();
+                seen.send((meta, body)).await.unwrap();
+                let receiver = rx.lock().await.take().unwrap();
+                let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
+                    receiver
+                        .recv()
+                        .await
+                        .map(|bytes| (Ok::<_, Infallible>(Frame::data(bytes)), receiver))
+                });
+                Ok::<_, Infallible>(
+                    Response::builder()
+                        .header("content-type", "text/event-stream")
+                        .body(StreamBody::new(stream))
+                        .unwrap(),
+                )
+            }
+        });
+        http1::Builder::new()
+            .serve_connection(TokioIo::new(stream), service)
+            .await
+            .unwrap();
+    });
+    let remote = Remote::new(&endpoint, "proxy-only-token".into()).unwrap();
+    let placeholder = enveil_proxy::relay::placeholder("API_TOKEN", &remote.nonce);
+    let dir = std::env::temp_dir().join(format!("enveil-remote-test-{}", rand::random::<u64>()));
+    let ca = Arc::new(Ca::load_or_create(&dir).unwrap());
+    let hosts = ["api.example.test".to_string()].into();
+    let (addr, proxy) = Proxy::bind_remote(ca.clone(), remote, hosts).await.unwrap();
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://{addr}")).unwrap())
+        .add_root_certificate(reqwest::Certificate::from_pem(ca.cert_pem().as_bytes()).unwrap())
+        .build()
+        .unwrap();
+    chunks
+        .send(Bytes::from_static(b"data: first\n\n"))
+        .await
+        .unwrap();
+    let mut response = client
+        .post("https://api.example.test/v1/stream")
+        .header("authorization", format!("Bearer {placeholder}"))
+        .body("body stays unchanged")
+        .send()
+        .await
+        .unwrap();
+    let (meta, body) = received.recv().await.unwrap();
+    assert_eq!(meta.host, "api.example.test");
+    assert_eq!(meta.target, "/v1/stream");
+    assert_eq!(
+        meta.request().unwrap().headers()["authorization"],
+        format!("Bearer {placeholder}")
+    );
+    assert_eq!(body, "body stays unchanged");
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let first = tokio::time::timeout(std::time::Duration::from_secs(2), response.chunk())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(first, "data: first\n\n");
+    chunks
+        .send(Bytes::from_static(b"data: second\n\n"))
+        .await
+        .unwrap();
+    drop(chunks);
+    assert_eq!(response.text().await.unwrap(), "data: second\n\n");
+    proxy.abort();
+    relay.abort();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn remote_adapter_relays_only_allowed_hosts() {
+    use enveil_proxy::relay::{METADATA_HEADER, Metadata, Remote};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/proxy", listener.local_addr().unwrap());
+    let relayed = Arc::new(Mutex::new(Vec::new()));
+    let log = relayed.clone();
+    let relay = tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let log = log.clone();
+            tokio::spawn(async move {
+                let service = service_fn(move |req: Request<hyper::body::Incoming>| {
+                    let log = log.clone();
+                    async move {
+                        let meta =
+                            Metadata::decode(req.headers()[METADATA_HEADER].to_str().unwrap())
+                                .unwrap();
+                        log.lock().unwrap().push(meta.host);
+                        Ok::<_, Infallible>(Response::new(Full::new(Bytes::from("relayed"))))
+                    }
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    let remote = Remote::new(&endpoint, "proxy-only-token".into()).unwrap();
+    let dir = std::env::temp_dir().join(format!("enveil-remote-test-{}", rand::random::<u64>()));
+    let ca = Arc::new(Ca::load_or_create(&dir).unwrap());
+    let (addr, proxy) = Proxy::bind_remote_with(
+        ca.clone(),
+        remote,
+        ["api.example.test".to_string()].into(),
+        Upstream::Plain(upstream().await),
+    )
+    .await
+    .unwrap();
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://{addr}")).unwrap())
+        .add_root_certificate(reqwest::Certificate::from_pem(ca.cert_pem().as_bytes()).unwrap())
+        .build()
+        .unwrap();
+
+    // An unlisted host, or a listed one on another port, goes straight upstream.
+    for url in [
+        "https://github.example.test/repo",
+        "https://api.example.test:8443/other",
+    ] {
+        let seen = get(&client, url, &format!("Bearer {PLACEHOLDER}")).await;
+        assert_eq!(seen[1], format!("Bearer {PLACEHOLDER}"), "{url}");
+    }
+    assert!(relayed.lock().unwrap().is_empty());
+
+    let response = client
+        .get("https://api.example.test/v1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.text().await.unwrap(), "relayed");
+    assert_eq!(
+        *relayed.lock().unwrap(),
+        vec!["api.example.test".to_string()]
+    );
+
+    proxy.abort();
+    relay.abort();
+    std::fs::remove_dir_all(dir).unwrap();
+}

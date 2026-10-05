@@ -6,11 +6,12 @@
 //! the placeholder goes out as it is, and is reported. The child can print its
 //! environment all it likes: what it holds is not the credential.
 //!
-//! Library only, with no enveil client or server types, so the same proxy can
-//! later run server-side.
+//! The CLI uses the remote relay: its local adapter has no secret values.
+//! The application server authorises each request and performs substitution.
 
 pub mod ca;
 pub mod netguard;
+pub mod relay;
 pub mod rules;
 pub mod server;
 

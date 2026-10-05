@@ -664,6 +664,7 @@ impl McpTools {
             AppError::Unauthorized => denied(
                 caller,
                 match capability {
+                    Capability::Proxy => "proxy",
                     Capability::Read => "read",
                     Capability::Write => "write",
                 },

@@ -20,6 +20,7 @@ path = "src/main.rs"
 # Domain types and rules, kept out of the app crate so they stay testable
 # without a database.
 enveil-core = { path = "../crates/enveil-core" }
+enveil-proxy = { path = "../crates/enveil-proxy", optional = true }
 
 # Framework
 dioxus = { version = "0.7.10", features = ["router", "fullstack"] }
@@ -107,6 +108,7 @@ gloo-timers = { version = "0.3.0", features = ["futures"], optional = true }
 default = ["web"]
 web = ["dioxus/web", "auth/web", "dep:gloo-timers", "dioxus-docs-kit/web"]
 server = [
+    "dep:enveil-proxy",
     "dioxus-docs-kit/server",
     "dioxus/server",
     "dep:sqlx",

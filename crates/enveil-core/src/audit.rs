@@ -16,6 +16,8 @@ use crate::identity::Principal;
 #[serde(rename_all = "snake_case")]
 pub enum AuditAction {
     SecretRead,
+    /// A credential was prepared for an allowed upstream, not disclosed to the agent.
+    SecretProxied,
     SecretCreated,
     SecretUpdated,
     SecretDeleted,
@@ -41,6 +43,7 @@ impl AuditAction {
     pub fn as_db_str(self) -> &'static str {
         match self {
             Self::SecretRead => "secret_read",
+            Self::SecretProxied => "secret_proxied",
             Self::SecretCreated => "secret_created",
             Self::SecretUpdated => "secret_updated",
             Self::SecretDeleted => "secret_deleted",
@@ -59,6 +62,7 @@ impl AuditAction {
     pub fn from_db_str(value: &str) -> Option<Self> {
         Some(match value {
             "secret_read" => Self::SecretRead,
+            "secret_proxied" => Self::SecretProxied,
             "secret_created" => Self::SecretCreated,
             "secret_updated" => Self::SecretUpdated,
             "secret_deleted" => Self::SecretDeleted,
@@ -113,6 +117,7 @@ mod tests {
         // and then fail to read back.
         for action in [
             AuditAction::SecretRead,
+            AuditAction::SecretProxied,
             AuditAction::SecretCreated,
             AuditAction::SecretUpdated,
             AuditAction::SecretDeleted,

@@ -81,11 +81,11 @@ pub struct SecretSummary {
     /// filled without decrypting anything.
     pub set_in: Vec<Uuid>,
     /// Hosts `enveil run --proxy` may send this secret to. Empty means the
-    /// secret is handed to the child as its real value.
+    /// secret is omitted from remote proxy mode.
     pub proxy_hosts: Vec<String>,
 }
 
-/// One secret in an environment, for `enveil run --proxy`.
+/// A plaintext manifest entry, retained for older CLI clients.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ManifestEntry {
     pub key: String,
@@ -310,8 +310,8 @@ pub async fn export(
     Ok(entries.into_iter().map(|e| (e.key, e.value)).collect())
 }
 
-/// Every secret in one environment with the hosts it may be sent to — what
-/// `enveil run --proxy` needs to decide which values the child sees.
+/// Plaintext export with host metadata, retained for older CLI clients.
+/// Remote proxy mode uses metadata and `proxy_rules` instead.
 ///
 /// The bulk read behind [`export`] too, so both are metered and recorded as
 /// one `EnvironmentExported`.
@@ -808,6 +808,97 @@ pub async fn delete(
     .await;
 
     Ok(())
+}
+
+/// Decrypt only placeholders used on an allowed host. Host policy and values
+/// come from the same database snapshot; no caller supplies either of them.
+#[allow(clippy::too_many_arguments)]
+pub async fn proxy_rules(
+    db: &Database,
+    ctx: &OrgContext,
+    actor: Principal,
+    project_id: Uuid,
+    environment_id: Uuid,
+    master: &[u8; 32],
+    metadata: &enveil_proxy::relay::Metadata,
+    request: &axum::http::Request<()>,
+    source_ip: Option<&str>,
+) -> Result<Vec<enveil_proxy::Rule>, AppError> {
+    project::get(db, ctx, project_id).await?;
+    let rows: Vec<(String, String, i32)> = sqlx::query_as(
+        "SELECT s.key, v.ciphertext, v.version FROM secrets s
+         JOIN secret_values v ON v.secret_id = s.id
+         WHERE s.project_id = $1 AND v.environment_id = $2 AND $3 = ANY(s.proxy_hosts)",
+    )
+    .bind(project_id)
+    .bind(environment_id)
+    .bind(&metadata.host)
+    .fetch_all(&db.pool)
+    .await?;
+    if rows.is_empty() {
+        return Err(AppError::Unauthorized);
+    }
+    let mut rules = Vec::new();
+    let mut dek = None;
+    for (key, ciphertext, version) in rows {
+        let mut rule = enveil_proxy::Rule {
+            placeholder: enveil_proxy::relay::placeholder(&key, &metadata.nonce),
+            key,
+            value: String::new(),
+            hosts: vec![metadata.host.clone()],
+        };
+        let probe = enveil_proxy::rules::rewrite(
+            &metadata.host,
+            &metadata.target,
+            request.headers(),
+            std::slice::from_ref(&rule),
+        );
+        if probe.applied.is_empty() {
+            continue;
+        }
+        meter(
+            db,
+            ctx,
+            1,
+            Record {
+                org_id: ctx.org_id(),
+                actor,
+                action: AuditAction::IdentityThrottled,
+                project_id: Some(project_id),
+                environment_id: Some(environment_id),
+                secret_key: Some(&rule.key),
+                secret_version: None,
+                source_ip,
+            },
+        )
+        .await?;
+        if dek.is_none() {
+            dek = Some(project::data_key(db, ctx, project_id, master).await?);
+        }
+        rule.value = decrypt_value(
+            &ciphertext,
+            dek.as_ref().unwrap(),
+            environment_id,
+            &rule.key,
+        )?;
+        // Fail closed if usage cannot be recorded, just like plaintext reads.
+        audit::record_disclosure(
+            db,
+            Record {
+                org_id: ctx.org_id(),
+                actor,
+                action: AuditAction::SecretProxied,
+                project_id: Some(project_id),
+                environment_id: Some(environment_id),
+                secret_key: Some(&rule.key),
+                secret_version: Some(version),
+                source_ip,
+            },
+        )
+        .await?;
+        rules.push(rule);
+    }
+    Ok(rules)
 }
 
 #[cfg(test)]

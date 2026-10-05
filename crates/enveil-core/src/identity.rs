@@ -91,11 +91,13 @@ impl ReadLimits {
     }
 }
 
-/// What a scope allows. `Write` implies `Read`: an identity that may rotate a
-/// secret can necessarily see whether the rotation took.
+/// What a scope allows. Write includes Read; Read includes Proxy. Proxy alone
+/// never permits fetching a value or modifying its allowed hosts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Capability {
+    /// Use credentials through the server proxy without reading their values.
+    Proxy,
     Read,
     Write,
 }
@@ -331,6 +333,15 @@ mod tests {
         }]);
         assert!(wide.permits_project(Utc::now(), project, Capability::Write));
         assert!(!wide.permits_project(Utc::now(), Uuid::new_v4(), Capability::Write));
+    }
+
+    #[test]
+    fn proxy_only_cannot_read_or_change_secrets() {
+        assert!(Capability::Proxy.permits(Capability::Proxy));
+        assert!(!Capability::Proxy.permits(Capability::Read));
+        assert!(!Capability::Proxy.permits(Capability::Write));
+        assert!(Capability::Read.permits(Capability::Proxy));
+        assert!(Capability::Write.permits(Capability::Proxy));
     }
 
     #[test]

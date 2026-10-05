@@ -287,6 +287,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
                                 class: "select select-bordered",
                                 value: "{capability}",
                                 onchange: move |e| capability.set(e.value()),
+                                option { value: "proxy", "Proxy only" }
                                 option { value: "read", {crate::i18n::tr("Read")} }
                                 option { value: "write", {crate::i18n::tr("Read and write")} }
                             }
@@ -559,6 +560,7 @@ fn MintForm(
                         select {
                             class: "select select-bordered", value: "{capability}",
                             onchange: move |e| capability.set(e.value()),
+                            option { value: "proxy", "Proxy only" }
                             option { value: "read", "Read only" }
                             option { value: "write", "Read and write" }
                         }

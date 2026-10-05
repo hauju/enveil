@@ -401,6 +401,7 @@ async fn load_scopes(db: &Database, identity_id: Uuid) -> Result<Vec<Scope>, App
 
 fn capability_str(capability: Capability) -> &'static str {
     match capability {
+        Capability::Proxy => "proxy",
         Capability::Read => "read",
         Capability::Write => "write",
     }
@@ -408,6 +409,7 @@ fn capability_str(capability: Capability) -> &'static str {
 
 fn capability_from_str(value: &str) -> Option<Capability> {
     match value {
+        "proxy" => Some(Capability::Proxy),
         "read" => Some(Capability::Read),
         "write" => Some(Capability::Write),
         _ => None,

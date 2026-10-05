@@ -467,13 +467,13 @@ fn Limits() -> Element {
         section { class: "container mx-auto px-4 py-24 max-w-3xl",
             div { class: "rounded-2xl border border-warning/30 bg-warning/5 p-8",
                 p { class: "font-mono text-xs uppercase tracking-[0.2em] text-warning mb-4",
-                    {crate::i18n::tr("what it does not do (yet)")}
+                    {crate::i18n::tr("where the boundary is")}
                 }
                 p { class: "text-lg leading-relaxed mb-4",
-                    {crate::i18n::tr("The proxy behind enveil run --proxy runs on the agent's machine. It stops an agent from printing a secret it was given; it does not stop a process with the rights to read enveil's memory. Substitution covers headers and the URL, not request bodies.")}
+                    {crate::i18n::tr("With enveil run --proxy, secret values stay on the server. The local adapter holds placeholders and forwards requests; the server injects credentials only for their allowed HTTPS hosts. Substitution covers headers and the URL, not request bodies.")}
                 }
                 p { class: "text-base-content/60 leading-relaxed",
-                    {crate::i18n::tr("Running the proxy on the server, so values never reach the agent's machine, is the next step. Until then: give agents dev, and let prod reach them only through the proxy.")}
+                    {crate::i18n::tr("Give agents a proxy-only identity so they can use credentials without fetching them. Choose allowed hosts carefully: an upstream can still return a secret in its response, and proxy access still permits actions at that upstream.")}
                 }
             }
         }

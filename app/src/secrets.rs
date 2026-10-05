@@ -521,6 +521,7 @@ fn to_identity_info(identity: enveil_core::identity::MachineIdentity) -> Identit
                 project_id: scope.project_id.to_string(),
                 environment_id: scope.environment_id.map(|id| id.to_string()),
                 capability: match scope.capability {
+                    enveil_core::identity::Capability::Proxy => "proxy".to_string(),
                     enveil_core::identity::Capability::Read => "read".to_string(),
                     enveil_core::identity::Capability::Write => "write".to_string(),
                 },
@@ -538,11 +539,12 @@ fn to_identity_info(identity: enveil_core::identity::MachineIdentity) -> Identit
 #[cfg(feature = "server")]
 fn to_scope(input: &ScopeInput) -> Result<enveil_core::identity::Scope, ServerFnError> {
     let capability = match input.capability.as_str() {
+        "proxy" => enveil_core::identity::Capability::Proxy,
         "read" => enveil_core::identity::Capability::Read,
         "write" => enveil_core::identity::Capability::Write,
         other => {
             return Err(ServerFnError::from(AppError::Validation(format!(
-                "unknown capability '{other}'; expected read or write"
+                "unknown capability '{other}'; expected proxy, read or write"
             ))));
         }
     };
@@ -671,6 +673,7 @@ fn to_policy_info(policy: enveil_core::oidc::TrustPolicy) -> PolicyInfo {
                 project_id: scope.project_id.to_string(),
                 environment_id: scope.environment_id.map(|id| id.to_string()),
                 capability: match scope.capability {
+                    enveil_core::identity::Capability::Proxy => "proxy".to_string(),
                     enveil_core::identity::Capability::Read => "read".to_string(),
                     enveil_core::identity::Capability::Write => "write".to_string(),
                 },
