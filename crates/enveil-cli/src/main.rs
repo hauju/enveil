@@ -242,7 +242,7 @@ async fn main() -> Result<()> {
         let server = resolve_server(cli.server.clone())?;
         if matches!(cli.command, Command::Login) {
             login::login(&server).await?;
-        } else if login::logout(&server)? {
+        } else if login::logout(&server).await? {
             println!("Signed out of {server}.");
         } else {
             println!("No stored token for {server}.");
@@ -670,8 +670,8 @@ async fn run_proxied(
     argv: &[String],
 ) -> Result<i32> {
     let secrets = client.proxy_secrets(project, environment).await?;
-    // After a request, so a login close to expiry has renewed before its
-    // token is handed to the relay for the life of the child.
+    // The relay asks the client for a token per request, renewing as `send`
+    // does, so a child that outlives the access token keeps working.
     let remote = client.remote_proxy(project, environment)?;
     let mut env = BTreeMap::new();
     let mut hosts = std::collections::HashSet::new();

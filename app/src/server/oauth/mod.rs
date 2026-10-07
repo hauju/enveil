@@ -10,6 +10,7 @@
 //! - `POST /oauth/register`                             — RFC 7591 (DCR)
 //! - `GET  /oauth/authorize` + `/resume`, `POST /oauth/authorize/decision`
 //! - `POST /oauth/token`
+//! - `POST /oauth/revoke` (RFC 7009)
 
 mod authorize;
 mod metadata;
@@ -82,6 +83,7 @@ pub fn oauth_router(pool: sqlx::PgPool, trust_proxy_headers: bool) -> Router {
         .route("/oauth/authorize/resume", get(authorize::resume))
         .route("/oauth/authorize/decision", post(authorize::decision))
         .route("/oauth/token", post(token::token))
+        .route("/oauth/revoke", post(token::revoke))
         .layer(axum::middleware::from_fn(ip_rate_limit))
         .layer(Extension(limiter));
 

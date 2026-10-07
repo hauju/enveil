@@ -170,9 +170,34 @@ pub async fn renew(http: &reqwest::Client, server: &str, held: &Credential) -> R
 
 /// Forget the token stored for this server. Returns whether there was one.
 ///
-/// Local only: the server has no revocation endpoint, so the refresh token
-/// stays valid there until it expires unused.
-pub fn logout(server: &str) -> Result<bool> {
+/// A keychain login is revoked on the server first, which ends its refresh
+/// token family. When the server cannot be reached the token is forgotten
+/// anyway and the session expires on its own.
+pub async fn logout(server: &str) -> Result<bool> {
+    let server = server.trim_end_matches('/');
+    if let Ok(Some(Credential {
+        refresh: Some(refresh),
+        client_id: Some(client_id),
+        ..
+    })) = stored_token(server)
+    {
+        let revoked = reqwest::Client::new()
+            .post(format!("{server}/oauth/revoke"))
+            .form(&[
+                ("token", refresh.as_str()),
+                ("token_type_hint", "refresh_token"),
+                ("client_id", client_id.as_str()),
+            ])
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await
+            .is_ok_and(|response| response.status().is_success());
+        if !revoked {
+            eprintln!(
+                "enveil: could not reach {server} to revoke the session; it will expire on its own."
+            );
+        }
+    }
     match entry(server)?.delete_credential() {
         Ok(()) => Ok(true),
         Err(keyring::Error::NoEntry) => Ok(false),

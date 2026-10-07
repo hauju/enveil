@@ -1,7 +1,7 @@
 //! Authenticated HTTPS relay. The local adapter holds placeholders only; the
 //! server validates this envelope and injects values just before upstream TLS.
 
-use std::{io, time::Duration};
+use std::{future::Future, io, pin::Pin, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
@@ -13,6 +13,16 @@ use serde::{Deserialize, Serialize};
 use crate::server::strip_hop_by_hop;
 
 pub const METADATA_HEADER: &str = "x-enveil-request";
+
+/// Set by the server on a 401 it gives itself, so the relay can tell its token
+/// was refused apart from an upstream 401 relayed back. Stripped from upstream
+/// responses, so an upstream cannot make the relay renew.
+pub const REFUSED_HEADER: &str = "x-enveil-refused";
+
+/// Request bodies up to this size are buffered, so a request the server
+/// refused can be sent again with a renewed token. Larger or unsized bodies
+/// stream and are not retried.
+const RETRY_BODY_LIMIT: u64 = 1024 * 1024;
 pub type Body = UnsyncBoxBody<Bytes, io::Error>;
 
 #[derive(Serialize, Deserialize)]
@@ -109,15 +119,33 @@ pub fn placeholder(key: &str, nonce: &str) -> String {
     format!("__enveil_{key}_{nonce}__")
 }
 
+/// Where the relay gets its bearer token, asked anew for every request. Passed
+/// the token the server just refused, it should renew rather than hand that
+/// one back. A closure, so this crate needs nothing of enveil's client.
+pub type TokenSource = Arc<
+    dyn Fn(Option<String>) -> Pin<Box<dyn Future<Output = io::Result<String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// A source that always answers with `token`.
+pub fn fixed_token(token: impl Into<String>) -> TokenSource {
+    let token = token.into();
+    Arc::new(move |_| {
+        let token = token.clone();
+        Box::pin(async move { Ok(token) })
+    })
+}
+
 pub struct Remote {
     client: reqwest::Client,
     endpoint: reqwest::Url,
-    token: String,
+    token: TokenSource,
     pub nonce: String,
 }
 
 impl Remote {
-    pub fn new(endpoint: &str, token: String) -> io::Result<Self> {
+    pub fn new(endpoint: &str, token: TokenSource) -> io::Result<Self> {
         let endpoint = reqwest::Url::parse(endpoint).map_err(io::Error::other)?;
         let loopback = endpoint
             .host_str()
@@ -155,16 +183,51 @@ impl Remote {
                 .collect(),
             nonce: self.nonce.clone(),
         };
-        let response = self
-            .client
+        let meta = meta.encode()?;
+        let (body, replay) = if body
+            .size_hint()
+            .upper()
+            .is_some_and(|n| n <= RETRY_BODY_LIMIT)
+        {
+            let bytes = body.collect().await.map_err(io::Error::other)?.to_bytes();
+            (reqwest::Body::from(bytes.clone()), Some(bytes))
+        } else {
+            (reqwest::Body::wrap_stream(body.into_data_stream()), None)
+        };
+
+        let token = (self.token)(None).await?;
+        let response = self.post(&token, &meta, body).await?;
+        // Ask once more and retry once, like the CLI does on a refused token.
+        if response.status() != reqwest::StatusCode::UNAUTHORIZED
+            || !response.headers().contains_key(REFUSED_HEADER)
+        {
+            return Ok(response_body(response));
+        }
+        let Some(replay) = replay else {
+            return Ok(response_body(response));
+        };
+        let Ok(renewed) = (self.token)(Some(token)).await else {
+            return Ok(response_body(response));
+        };
+        Ok(response_body(
+            self.post(&renewed, &meta, replay.into()).await?,
+        ))
+    }
+
+    async fn post(
+        &self,
+        token: &str,
+        meta: &str,
+        body: reqwest::Body,
+    ) -> io::Result<reqwest::Response> {
+        self.client
             .post(self.endpoint.clone())
-            .bearer_auth(&self.token)
-            .header(METADATA_HEADER, meta.encode()?)
-            .body(reqwest::Body::wrap_stream(body.into_data_stream()))
+            .bearer_auth(token)
+            .header(METADATA_HEADER, meta)
+            .body(body)
             .send()
             .await
-            .map_err(|_| io::Error::other("Server proxy unavailable"))?;
-        Ok(response_body(response))
+            .map_err(|_| io::Error::other("Server proxy unavailable"))
     }
 }
 
@@ -207,6 +270,7 @@ fn response_body(response: reqwest::Response) -> Response<Body> {
     strip_hop_by_hop(&mut headers);
     // The outer POST must not inherit HEAD/304 representation lengths.
     headers.remove(hyper::header::CONTENT_LENGTH);
+    headers.remove(REFUSED_HEADER);
     let status = response.status();
     let body = StreamBody::new(
         response
@@ -299,10 +363,10 @@ mod tests {
 
     #[test]
     fn requires_encrypted_transport_except_local_development() {
-        assert!(Remote::new("https://enveil.test/proxy", "token".into()).is_ok());
-        assert!(Remote::new("http://127.0.0.1/proxy", "token".into()).is_ok());
-        assert!(Remote::new("http://enveil.test/proxy", "token".into()).is_err());
-        assert!(Remote::new("https://user:pass@enveil.test/proxy", "token".into()).is_err());
+        assert!(Remote::new("https://enveil.test/proxy", fixed_token("token")).is_ok());
+        assert!(Remote::new("http://127.0.0.1/proxy", fixed_token("token")).is_ok());
+        assert!(Remote::new("http://enveil.test/proxy", fixed_token("token")).is_err());
+        assert!(Remote::new("https://user:pass@enveil.test/proxy", fixed_token("token")).is_err());
     }
 
     #[tokio::test]
@@ -330,7 +394,7 @@ mod tests {
                 .serve_connection(TokioIo::new(stream), service)
                 .await;
         });
-        let remote = Remote::new(&endpoint, "private-token".into()).unwrap();
+        let remote = Remote::new(&endpoint, fixed_token("private-token")).unwrap();
         let request = Request::builder()
             .uri("/")
             .body(Empty::<Bytes>::new())
@@ -338,6 +402,84 @@ mod tests {
         let response = remote.send("api.example.test", request).await.unwrap();
         assert_eq!(response.status(), 307);
         assert_eq!(response.headers()["location"], "/steal-token");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn the_relay_asks_for_a_token_per_request_and_once_more_when_refused() {
+        use http_body_util::{Empty, Full};
+        use hyper::{server::conn::http1, service::service_fn};
+        use hyper_util::rt::TokioIo;
+        use std::convert::Infallible;
+        use std::sync::Mutex;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/proxy", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::<(String, Bytes)>::new()));
+        let server_seen = seen.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let seen = server_seen.clone();
+                let service = service_fn(move |req: Request<hyper::body::Incoming>| {
+                    let seen = seen.clone();
+                    async move {
+                        let auth = req.headers()["authorization"].to_str().unwrap().to_string();
+                        let body = req.into_body().collect().await.unwrap().to_bytes();
+                        seen.lock().unwrap().push((auth.clone(), body));
+                        let response = match auth.as_str() {
+                            // The server refusing the token.
+                            "Bearer token-0" => {
+                                Response::builder().status(401).header(REFUSED_HEADER, "1")
+                            }
+                            // An upstream 401, relayed: renewing would not help.
+                            "Bearer token-2" => Response::builder().status(401),
+                            _ => Response::builder().status(200),
+                        };
+                        Ok::<_, Infallible>(response.body(Empty::<Bytes>::new()).unwrap())
+                    }
+                });
+                tokio::spawn(http1::Builder::new().serve_connection(TokioIo::new(stream), service));
+            }
+        });
+
+        let asked = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let source_asked = asked.clone();
+        let source: TokenSource = Arc::new(move |refused| {
+            let mut asked = source_asked.lock().unwrap();
+            let token = format!("token-{}", asked.len());
+            asked.push(refused);
+            Box::pin(async move { Ok(token) })
+        });
+        let remote = Remote::new(&endpoint, source).unwrap();
+        let request = || {
+            Request::builder()
+                .method("POST")
+                .uri("/")
+                .body(Full::new(Bytes::from_static(b"payload")))
+                .unwrap()
+        };
+
+        let response = remote.send("api.example.test", request()).await.unwrap();
+        assert_eq!(response.status(), 200);
+        let response = remote.send("api.example.test", request()).await.unwrap();
+        assert_eq!(response.status(), 401);
+
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![None, Some("token-0".to_string()), None],
+            "one re-ask for the refusal, none for the upstream 401"
+        );
+        let seen = seen.lock().unwrap();
+        let auths: Vec<&str> = seen.iter().map(|(auth, _)| auth.as_str()).collect();
+        assert_eq!(
+            auths,
+            ["Bearer token-0", "Bearer token-1", "Bearer token-2"]
+        );
+        assert!(
+            seen.iter().all(|(_, body)| body == "payload"),
+            "the retry resends the body"
+        );
         server.abort();
     }
 

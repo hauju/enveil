@@ -254,6 +254,50 @@ pub async fn revoked_refresh_family(
     Ok(family)
 }
 
+/// The family of an unexpired refresh token issued to `client_id`, whether or
+/// not it was already rotated away.
+pub async fn refresh_family(
+    db: &Database,
+    token_hash: &str,
+    client_id: &str,
+) -> Result<Option<Uuid>, AppError> {
+    let family = sqlx::query_scalar!(
+        "SELECT family_id FROM oauth_refresh_tokens \
+         WHERE token_hash = $1 AND client_id = $2 AND expires_at > NOW()",
+        token_hash,
+        client_id,
+    )
+    .fetch_optional(&db.pool)
+    .await?;
+    Ok(family)
+}
+
+/// The family an access token was issued in. Tokens minted before refresh
+/// tokens existed have none.
+pub async fn refresh_family_of_key(
+    db: &Database,
+    api_key_id: Uuid,
+) -> Result<Option<Uuid>, AppError> {
+    let family = sqlx::query_scalar!(
+        "SELECT family_id FROM oauth_refresh_tokens WHERE api_key_id = $1 LIMIT 1",
+        api_key_id,
+    )
+    .fetch_optional(&db.pool)
+    .await?;
+    Ok(family)
+}
+
+/// Revoke a single access token, for one that has no refresh token family.
+pub async fn revoke_access_token(db: &Database, api_key_id: Uuid) -> Result<(), AppError> {
+    sqlx::query!(
+        "UPDATE api_keys SET revoked_at = NOW() WHERE id = $1 AND revoked_at IS NULL",
+        api_key_id,
+    )
+    .execute(&db.pool)
+    .await?;
+    Ok(())
+}
+
 /// Revoke every refresh token in a family and the access tokens issued with
 /// them. A replayed token means the chain leaked, so nothing minted from it
 /// should keep working.

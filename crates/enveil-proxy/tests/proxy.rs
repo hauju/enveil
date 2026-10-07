@@ -285,7 +285,11 @@ async fn remote_adapter_sends_placeholders_and_streams_without_waiting_for_compl
             .await
             .unwrap();
     });
-    let remote = Remote::new(&endpoint, "proxy-only-token".into()).unwrap();
+    let remote = Remote::new(
+        &endpoint,
+        enveil_proxy::relay::fixed_token("proxy-only-token"),
+    )
+    .unwrap();
     let placeholder = enveil_proxy::relay::placeholder("API_TOKEN", &remote.nonce);
     let dir = std::env::temp_dir().join(format!("enveil-remote-test-{}", rand::random::<u64>()));
     let ca = Arc::new(Ca::load_or_create(&dir).unwrap());
@@ -362,7 +366,11 @@ async fn remote_adapter_relays_only_allowed_hosts() {
             });
         }
     });
-    let remote = Remote::new(&endpoint, "proxy-only-token".into()).unwrap();
+    let remote = Remote::new(
+        &endpoint,
+        enveil_proxy::relay::fixed_token("proxy-only-token"),
+    )
+    .unwrap();
     let dir = std::env::temp_dir().join(format!("enveil-remote-test-{}", rand::random::<u64>()));
     let ca = Arc::new(Ca::load_or_create(&dir).unwrap());
     let (addr, proxy) = Proxy::bind_remote_with(

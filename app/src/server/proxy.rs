@@ -5,11 +5,11 @@ use axum::{
     Json,
     body::Body,
     extract::{Path, State},
-    http::{HeaderMap, Request, StatusCode},
+    http::{HeaderMap, HeaderValue, Request, StatusCode},
     response::{IntoResponse, Response},
 };
 use enveil_core::identity::Capability;
-use enveil_proxy::relay::{METADATA_HEADER, Metadata};
+use enveil_proxy::relay::{METADATA_HEADER, Metadata, REFUSED_HEADER};
 
 use super::{
     access,
@@ -61,7 +61,13 @@ pub async fn forward(
 ) -> Response {
     let caller = match caller(&state, &headers).await {
         Ok(caller) => caller,
-        Err(response) => return response,
+        Err(mut response) => {
+            // Ours, not an upstream's: the relay renews its token only on this.
+            response
+                .headers_mut()
+                .insert(REFUSED_HEADER, HeaderValue::from_static("1"));
+            return response;
+        }
     };
     let (project, environment) = match access::environment_for(
         &state.db,
@@ -285,7 +291,10 @@ mod tests {
                 .status(),
             401
         );
-        assert_eq!(request(&meta).send().await.unwrap().status(), 401);
+        let refused = request(&meta).send().await.unwrap();
+        assert_eq!(refused.status(), 401);
+        // The relay renews its token on this marker only.
+        assert!(refused.headers().contains_key(REFUSED_HEADER));
         server.abort();
     }
 

@@ -1,7 +1,7 @@
 //! HTTP client for the enveil token API.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -9,11 +9,13 @@ use serde::Deserialize;
 
 use crate::login::{self, Credential};
 
+/// Clones share the credential, so a renewal by one is seen by all.
+#[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
     base: String,
     /// Replaced when a keychain login renews itself mid-command.
-    credential: Mutex<Credential>,
+    credential: Arc<Mutex<Credential>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -70,7 +72,7 @@ impl Client {
                 .timeout(std::time::Duration::from_secs(60))
                 .build()?,
             base: base.trim_end_matches('/').to_string(),
-            credential: Mutex::new(credential),
+            credential: Arc::new(Mutex::new(credential)),
         })
     }
 
@@ -88,17 +90,26 @@ impl Client {
         Ok(())
     }
 
-    /// Send with the current access token. A keychain login renews first when
-    /// it is about to expire, so a long-lived process never sees the 401, and
-    /// once more if the server refuses the token anyway, then retries.
-    async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
-        if login::needs_refresh(&self.credential(), chrono::Utc::now()) {
-            // Not fatal while the old token still works; a 401 below retries.
+    /// The access token to send. A keychain login renews first when it is
+    /// about to expire, so a long-lived process never sees the 401, and when
+    /// the server refused `refused` and no other request has replaced it since.
+    async fn fresh_access(&self, refused: Option<&str>) -> Result<String> {
+        if refused.is_some_and(|token| token == self.credential().access) {
+            self.renew().await?;
+        } else if login::needs_refresh(&self.credential(), chrono::Utc::now()) {
+            // Not fatal while the old token still works; a 401 renews again.
             let _ = self.renew().await;
         }
+        Ok(self.credential().access)
+    }
+
+    /// Send with a fresh access token, and if the server refuses it anyway,
+    /// renew and retry once.
+    async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
         let retry = request.try_clone();
+        let access = self.fresh_access(None).await?;
         let response = request
-            .bearer_auth(&self.credential().access)
+            .bearer_auth(&access)
             .send()
             .await
             .context("contacting the server")?;
@@ -110,9 +121,9 @@ impl Client {
         let Some(retry) = retry else {
             return Ok(response);
         };
-        self.renew().await?;
+        let access = self.fresh_access(Some(&access)).await?;
         retry
-            .bearer_auth(&self.credential().access)
+            .bearer_auth(&access)
             .send()
             .await
             .context("contacting the server")
@@ -222,16 +233,28 @@ impl Client {
             .await?)
     }
 
+    /// The relay asks this client for a token per request, so a child that
+    /// outlives the access token keeps working on a renewed one.
     pub fn remote_proxy(
         &self,
         project: &str,
         environment: &str,
     ) -> Result<enveil_proxy::relay::Remote> {
+        let client = self.clone();
+        let source: enveil_proxy::relay::TokenSource = Arc::new(move |refused| {
+            let client = client.clone();
+            Box::pin(async move {
+                client
+                    .fresh_access(refused.as_deref())
+                    .await
+                    .map_err(std::io::Error::other)
+            })
+        });
         Ok(enveil_proxy::relay::Remote::new(
             &self.url(&format!(
                 "/api/v1/projects/{project}/environments/{environment}/proxy"
             )),
-            self.credential().access,
+            source,
         )?)
     }
 

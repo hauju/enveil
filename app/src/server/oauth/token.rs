@@ -1,6 +1,7 @@
 //! Token endpoint: exchange an authorization code (+ PKCE verifier) or a
 //! refresh token for an opaque `oat_` access token minted through the API-key
-//! store, plus a fresh refresh token.
+//! store, plus a fresh refresh token. Also the revocation endpoint (RFC 7009),
+//! which ends the session those tokens belong to.
 
 use axum::Form;
 use axum::http::{StatusCode, header};
@@ -10,6 +11,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::store;
+use crate::models::AppError;
 use crate::server::api_key::{self, ClientBinding};
 use crate::server::org_context::OrgContext;
 use crate::server::state::AppState;
@@ -150,6 +152,69 @@ async fn refresh(state: &AppState, form: &TokenForm) -> Response {
     };
 
     issue(state, &ctx, &entry.client_id, &entry.scope, entry.family_id).await
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RevokeForm {
+    pub token: Option<String>,
+    pub token_type_hint: Option<String>,
+    pub client_id: Option<String>,
+}
+
+/// `POST /oauth/revoke`: end the refresh token family a refresh or access
+/// token belongs to, or just the access token when it has no family.
+///
+/// Answers 200 with an empty body whether or not anything was revoked, as RFC
+/// 7009 asks: an unknown or already revoked token is the outcome the caller
+/// wanted, and a different answer would tell a guesser which tokens exist.
+pub async fn revoke(state: AppState, Form(form): Form<RevokeForm>) -> Response {
+    // The hint only orders the lookups, and both are cheap, so it is checked
+    // but not followed.
+    if !matches!(
+        form.token_type_hint.as_deref(),
+        None | Some("refresh_token" | "access_token")
+    ) {
+        return token_error(StatusCode::BAD_REQUEST, "unsupported_token_type");
+    }
+    let Some(presented) = form.token.as_deref() else {
+        return token_error(StatusCode::BAD_REQUEST, "invalid_request");
+    };
+    // Same client authentication as a refresh: a public client names itself.
+    let Some(client_id) = form.client_id.as_deref() else {
+        return token_error(StatusCode::UNAUTHORIZED, "invalid_client");
+    };
+    match store::find_client(&state.db, client_id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return token_error(StatusCode::UNAUTHORIZED, "invalid_client"),
+        Err(_) => return token_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
+    }
+
+    match revoke_token(&state, presented, client_id).await {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(e) => {
+            tracing::error!("failed to revoke an OAuth token: {e}");
+            token_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error")
+        }
+    }
+}
+
+/// Look `presented` up as a refresh token, then as an access token, and revoke
+/// it only if it was issued to `client_id`.
+async fn revoke_token(state: &AppState, presented: &str, client_id: &str) -> Result<(), AppError> {
+    let token_hash = crypto::hash_api_key(presented);
+    if let Some(family_id) = store::refresh_family(&state.db, &token_hash, client_id).await? {
+        return store::revoke_refresh_family(&state.db, family_id).await;
+    }
+    let Some(key) = api_key::verify(&state.db, presented).await? else {
+        return Ok(());
+    };
+    if key.client_id.as_deref() != Some(client_id) {
+        return Ok(());
+    }
+    match store::refresh_family_of_key(&state.db, key.id).await? {
+        Some(family_id) => store::revoke_refresh_family(&state.db, family_id).await,
+        None => store::revoke_access_token(&state.db, key.id).await,
+    }
 }
 
 /// Mint an access token and a refresh token in `family_id`, and answer with
@@ -307,6 +372,22 @@ mod tests {
             .to_string()
     }
 
+    async fn revoke_with(state: &AppState, form: serde_json::Value) -> (StatusCode, String) {
+        let res = revoke(state.clone(), Form(serde_json::from_value(form).unwrap())).await;
+        let status = res.status();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    async fn access_verifies(state: &AppState, body: &serde_json::Value) -> bool {
+        api_key::verify(&state.db, body["access_token"].as_str().unwrap())
+            .await
+            .unwrap()
+            .is_some()
+    }
+
     #[sqlx::test]
     async fn the_code_exchange_returns_a_hashed_refresh_token(pool: PgPool) {
         let state = approved(pool).await;
@@ -416,5 +497,105 @@ mod tests {
         let (status, body) = refresh_with(&state, CLIENT, &refresh_of(&first)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"], "invalid_grant");
+    }
+
+    #[sqlx::test]
+    async fn revoking_the_refresh_token_ends_the_session(pool: PgPool) {
+        let state = approved(pool).await;
+        let first = exchange(&state).await;
+
+        let (status, body) = revoke_with(
+            &state,
+            json!({
+                "token": refresh_of(&first),
+                "token_type_hint": "refresh_token",
+                "client_id": CLIENT,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "");
+
+        let (status, body) = refresh_with(&state, CLIENT, &refresh_of(&first)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "invalid_grant");
+        assert!(!access_verifies(&state, &first).await);
+    }
+
+    #[sqlx::test]
+    async fn revoking_the_access_token_ends_its_family(pool: PgPool) {
+        let state = approved(pool).await;
+        let first = exchange(&state).await;
+
+        let (status, _) = revoke_with(
+            &state,
+            json!({ "token": first["access_token"], "client_id": CLIENT }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        assert!(!access_verifies(&state, &first).await);
+        let (status, body) = refresh_with(&state, CLIENT, &refresh_of(&first)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "invalid_grant");
+    }
+
+    #[sqlx::test]
+    async fn revoking_an_unknown_token_succeeds(pool: PgPool) {
+        let state = approved(pool).await;
+
+        let (status, body) = revoke_with(
+            &state,
+            json!({ "token": "never-issued", "client_id": CLIENT }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "");
+    }
+
+    #[sqlx::test]
+    async fn another_client_cannot_revoke_the_session(pool: PgPool) {
+        let state = approved(pool).await;
+        let first = exchange(&state).await;
+
+        // Indistinguishable from an unknown token, and nothing changes.
+        for token in [&refresh_of(&first), first["access_token"].as_str().unwrap()] {
+            let (status, _) = revoke_with(
+                &state,
+                json!({ "token": token, "client_id": "mcp_test_other" }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        let (status, body) = revoke_with(
+            &state,
+            json!({ "token": refresh_of(&first), "client_id": "mcp_never_registered" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(body.contains("invalid_client"), "{body}");
+
+        assert!(access_verifies(&state, &first).await);
+        let (status, _) = refresh_with(&state, CLIENT, &refresh_of(&first)).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[sqlx::test]
+    async fn an_unknown_token_type_hint_is_rejected(pool: PgPool) {
+        let state = approved(pool).await;
+        let first = exchange(&state).await;
+
+        let (status, body) = revoke_with(
+            &state,
+            json!({
+                "token": refresh_of(&first),
+                "token_type_hint": "id_token",
+                "client_id": CLIENT,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("unsupported_token_type"), "{body}");
+        assert!(access_verifies(&state, &first).await);
     }
 }
