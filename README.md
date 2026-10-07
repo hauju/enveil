@@ -90,6 +90,9 @@ A project's `.enveil.toml` still wins inside that project.
 Every command takes `-p/--project` and `--server` to override the file, and
 with `-p` none is needed: `enveil run -p accounts -- bunx some-mcp` works from
 any directory, which suits an MCP server launched from an unrelated repo.
+A file there fills in what the command line left out only when it names the
+same project; a file for another project is ignored, so the environment
+defaults to `dev` and the server comes from `--server` or `ENVEIL_SERVER`.
 
 `ENVEIL_TOKEN` takes precedence over the keychain, so an agent or script given
 a machine identity (`evl_…`, from the dashboard) acts as that identity rather

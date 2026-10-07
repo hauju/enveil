@@ -59,6 +59,17 @@ pub struct Resolved {
     pub server: String,
     pub project: String,
     pub environment: String,
+    /// The file's `org`, when the file applies.
+    pub org: Option<String>,
+}
+
+/// The file found here, unless `-p` names another project: that file belongs
+/// to a different repository, and none of it applies to this command.
+pub fn applicable<'a>(
+    project: Option<&str>,
+    config: Option<&'a ProjectConfig>,
+) -> Option<&'a ProjectConfig> {
+    config.filter(|c| project.is_none_or(|project| project == c.project))
 }
 
 /// The server: `--server`, then `.enveil.toml`, then `ENVEIL_SERVER`. A
@@ -77,8 +88,10 @@ pub fn server(
 /// Resolve a project command's target: the command line, then `.enveil.toml`.
 ///
 /// The file is optional, so a command launched from an unrelated directory,
-/// such as an MCP server, can name its project with `-p`. A file that is
-/// present still fills in whatever the command line left out.
+/// such as an MCP server, can name its project with `-p`. A file for the same
+/// project still fills in whatever the command line left out; a file for
+/// another project is ignored, so its environment, server and org do not leak
+/// into this one.
 pub fn resolve(
     server_flag: Option<String>,
     project: Option<String>,
@@ -86,6 +99,7 @@ pub fn resolve(
     config: Option<&ProjectConfig>,
     env_server: Option<String>,
 ) -> Result<Resolved> {
+    let config = applicable(project.as_deref(), config);
     let Some(project) = project.or_else(|| config.map(|c| c.project.clone())) else {
         bail!(
             "No {FILE_NAME} found here or in any parent directory. Pass `-p <project>` or run \
@@ -98,6 +112,7 @@ pub fn resolve(
         environment: environment
             .or_else(|| config.map(|c| c.environment.clone()))
             .unwrap_or_else(|| "dev".to_string()),
+        org: config.and_then(|c| c.org.clone()),
     })
 }
 
@@ -110,7 +125,9 @@ pub fn resolve(
 /// which is the point: a workflow then needs no stored credential at all, and
 /// the thing this tool manages stops having to be managed by hand in someone
 /// else's secret store. Only the keychain login can renew itself.
-pub async fn token(server: &str) -> Result<Credential> {
+///
+/// `file_org` is the `org` of the `.enveil.toml` that applies, if any.
+pub async fn token(server: &str, file_org: Option<&str>) -> Result<Credential> {
     if let Ok(token) = std::env::var("ENVEIL_TOKEN")
         && !token.trim().is_empty()
     {
@@ -121,7 +138,7 @@ pub async fn token(server: &str) -> Result<Credential> {
         return Ok(credential);
     }
 
-    if let Some(federated) = github_actions_token(server).await? {
+    if let Some(federated) = github_actions_token(server, file_org).await? {
         return Ok(Credential::bare(federated));
     }
 
@@ -139,14 +156,12 @@ fn audience(server: &str) -> String {
         .unwrap_or_else(|| server.trim_end_matches('/').to_string())
 }
 
-/// Organization to exchange into: `ENVEIL_ORG`, then `org` in `.enveil.toml`.
-fn org() -> Option<String> {
+/// Organization to exchange into: `ENVEIL_ORG`, then `org` in the
+/// `.enveil.toml` that applies, which a `-p` naming another project rules out.
+fn org(file_org: Option<&str>) -> Option<String> {
     std::env::var("ENVEIL_ORG")
         .ok()
-        .or_else(|| {
-            let cwd = std::env::current_dir().ok()?;
-            ProjectConfig::find(&cwd).ok()??.0.org
-        })
+        .or_else(|| file_org.map(str::to_string))
         .map(|org| org.trim().to_string())
         .filter(|org| !org.is_empty())
 }
@@ -156,7 +171,7 @@ fn org() -> Option<String> {
 /// Returns `Ok(None)` outside Actions, or when the workflow did not grant
 /// `id-token: write` — neither is an error, it just means there is no
 /// federated credential to be had and the caller should say so plainly.
-async fn github_actions_token(server: &str) -> Result<Option<String>> {
+async fn github_actions_token(server: &str, file_org: Option<&str>) -> Result<Option<String>> {
     let (Ok(url), Ok(request_token)) = (
         std::env::var("ACTIONS_ID_TOKEN_REQUEST_URL"),
         std::env::var("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
@@ -173,7 +188,7 @@ async fn github_actions_token(server: &str) -> Result<Option<String>> {
         token: String,
     }
 
-    let Some(org) = org() else {
+    let Some(org) = org(file_org) else {
         bail!(
             "Set ENVEIL_ORG, or `org` in {FILE_NAME}, to the organization whose trust policy \
              this workflow should use."
@@ -252,7 +267,7 @@ mod tests {
             server: "https://file.example".into(),
             project: "from-file".into(),
             environment: "staging".into(),
-            org: None,
+            org: Some("file-org".into()),
         }
     }
 
@@ -264,7 +279,7 @@ mod tests {
     fn the_command_line_beats_the_file() {
         let resolved = resolve(
             flag("https://flag.example"),
-            flag("from-flag"),
+            flag("from-file"),
             flag("prod"),
             Some(&file()),
             flag("https://env.example"),
@@ -274,25 +289,53 @@ mod tests {
             resolved,
             Resolved {
                 server: "https://flag.example".into(),
-                project: "from-flag".into(),
+                project: "from-file".into(),
                 environment: "prod".into(),
+                org: Some("file-org".into()),
             }
         );
     }
 
     #[test]
     fn the_file_fills_in_what_the_command_line_left_out() {
+        for project in [None, flag("from-file")] {
+            let resolved = resolve(
+                None,
+                project,
+                None,
+                Some(&file()),
+                flag("https://env.example"),
+            )
+            .unwrap();
+            assert_eq!(resolved.server, "https://file.example");
+            assert_eq!(resolved.project, "from-file");
+            assert_eq!(resolved.environment, "staging");
+            assert_eq!(resolved.org.as_deref(), Some("file-org"));
+        }
+    }
+
+    #[test]
+    fn a_file_for_another_project_is_ignored() {
         let resolved = resolve(
             None,
-            flag("from-flag"),
+            flag("accounts"),
             None,
             Some(&file()),
             flag("https://env.example"),
         )
         .unwrap();
-        assert_eq!(resolved.server, "https://file.example");
-        assert_eq!(resolved.project, "from-flag");
-        assert_eq!(resolved.environment, "staging");
+        assert_eq!(
+            resolved,
+            Resolved {
+                server: "https://env.example".into(),
+                project: "accounts".into(),
+                environment: "dev".into(),
+                org: None,
+            }
+        );
+
+        let error = resolve(None, flag("accounts"), None, Some(&file()), None).unwrap_err();
+        assert!(error.to_string().contains("--server"), "{error}");
     }
 
     #[test]

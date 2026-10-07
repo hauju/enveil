@@ -117,6 +117,64 @@ impl Token {
     }
 }
 
+/// Serializes renewals and logouts within this process. The lock file does the
+/// same across processes, but two handles in one process conflict with each
+/// other too, and a task waiting on the file would hold a runtime thread.
+static LOGIN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Both locks, released on drop: the file first, then this process's.
+struct LoginLock {
+    _file: std::fs::File,
+    _guard: tokio::sync::MutexGuard<'static, ()>,
+}
+
+/// Take the login lock. The in-process one comes first, so only one task per
+/// process waits on the file, and it waits on a blocking thread.
+async fn lock() -> Result<LoginLock> {
+    let guard = LOGIN_LOCK.lock().await;
+    use etcetera::BaseStrategy;
+    let dir = etcetera::choose_base_strategy()
+        .context("finding the config directory")?
+        .config_dir()
+        .join("enveil");
+    let file = tokio::task::spawn_blocking(move || -> Result<std::fs::File> {
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(dir.join("login.lock"))
+            .context("opening the login lock")?;
+        file.lock().context("waiting for the login lock")?;
+        Ok(file)
+    })
+    .await
+    .context("waiting for the login lock")??;
+    Ok(LoginLock {
+        _file: file,
+        _guard: guard,
+    })
+}
+
+/// Whether `renew` may act for `held` with the keychain entry `stored`. Only a
+/// keychain login renews, and only into the same login: a machine identity or
+/// OIDC token the server refused must not turn into the person's session.
+fn renews_from(held: &Credential, stored: &Credential) -> bool {
+    held.refresh.is_some() && held.client_id.is_some() && held.client_id == stored.client_id
+}
+
+/// Whether a failed `/oauth/token` or `/oauth/revoke` call means the server
+/// no longer accepts the login, rather than a rate limit or an outage.
+fn oauth_refused(status: reqwest::StatusCode, body: &str) -> bool {
+    #[derive(Deserialize)]
+    struct OAuthError {
+        error: String,
+    }
+    matches!(status.as_u16(), 400 | 401)
+        && serde_json::from_str::<OAuthError>(body)
+            .is_ok_and(|e| matches!(e.error.as_str(), "invalid_grant" | "invalid_client"))
+}
+
 /// Trade the stored refresh token for a new pair and keep it in the keychain.
 ///
 /// Serialized across processes by a lock file: an MCP client starts all its
@@ -127,16 +185,12 @@ pub async fn renew(http: &reqwest::Client, server: &str, held: &Credential) -> R
     let server = server.trim_end_matches('/');
     let expired = || anyhow!("Session expired. Run `enveil login`.");
 
-    use etcetera::BaseStrategy;
-    let dir = etcetera::choose_base_strategy()
-        .context("finding the config directory")?
-        .config_dir()
-        .join("enveil");
-    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let lock = std::fs::File::create(dir.join("login.lock")).context("opening the login lock")?;
-    lock.lock().context("waiting for the login lock")?;
+    let _lock = lock().await?;
 
     let current = stored_token(server)?.ok_or_else(expired)?;
+    if !renews_from(held, &current) {
+        return Err(expired());
+    }
     if current.access != held.access && !needs_refresh(&current, Utc::now()) {
         return Ok(current);
     }
@@ -156,8 +210,14 @@ pub async fn renew(http: &reqwest::Client, server: &str, held: &Credential) -> R
         .send()
         .await
         .context("contacting the server")?;
-    if !response.status().is_success() {
-        return Err(expired());
+    let status = response.status();
+    if !status.is_success() {
+        // Only the server refusing the login ends it. A rate limit or an
+        // outage leaves the stored pair as it is for the next attempt.
+        if oauth_refused(status, &response.text().await.unwrap_or_default()) {
+            return Err(expired());
+        }
+        bail!("Could not renew the session right now ({status}). Try again shortly.");
     }
     let renewed = response
         .json::<Token>()
@@ -173,15 +233,19 @@ pub async fn renew(http: &reqwest::Client, server: &str, held: &Credential) -> R
 /// A keychain login is revoked on the server first, which ends its refresh
 /// token family. When the server cannot be reached the token is forgotten
 /// anyway and the session expires on its own.
+///
+/// Holds the login lock, so a renewal in another process cannot store a new
+/// pair after the entry is gone.
 pub async fn logout(server: &str) -> Result<bool> {
     let server = server.trim_end_matches('/');
+    let _lock = lock().await?;
     if let Ok(Some(Credential {
         refresh: Some(refresh),
         client_id: Some(client_id),
         ..
     })) = stored_token(server)
     {
-        let revoked = reqwest::Client::new()
+        let response = reqwest::Client::new()
             .post(format!("{server}/oauth/revoke"))
             .form(&[
                 ("token", refresh.as_str()),
@@ -190,12 +254,19 @@ pub async fn logout(server: &str) -> Result<bool> {
             ])
             .timeout(std::time::Duration::from_secs(10))
             .send()
-            .await
-            .is_ok_and(|response| response.status().is_success());
-        if !revoked {
-            eprintln!(
+            .await;
+        let answer = match response {
+            Ok(response) => Some((response.status(), response.text().await.unwrap_or_default())),
+            Err(_) => None,
+        };
+        match answer {
+            Some((status, _)) if status.is_success() => {}
+            Some((status, body)) if oauth_refused(status, &body) => {
+                eprintln!("enveil: the session had already ended on {server}.");
+            }
+            _ => eprintln!(
                 "enveil: could not reach {server} to revoke the session; it will expire on its own."
-            );
+            ),
         }
     }
     match entry(server)?.delete_credential() {
@@ -423,5 +494,44 @@ mod tests {
         let mut no_refresh = renewable(now);
         no_refresh.refresh = None;
         assert!(!needs_refresh(&no_refresh, now));
+    }
+
+    #[test]
+    fn only_a_keychain_login_renews_and_only_into_itself() {
+        let stored = renewable(Utc::now());
+
+        // A machine identity the server refused must not become the person.
+        assert!(!renews_from(
+            &Credential::bare("evl_agent".to_string()),
+            &stored
+        ));
+
+        // A login from another client is not this one.
+        let mut other = renewable(Utc::now());
+        other.client_id = Some("other-client".to_string());
+        assert!(!renews_from(&other, &stored));
+
+        let mut held = renewable(Utc::now());
+        held.access = "oat_older".to_string();
+        assert!(renews_from(&held, &stored));
+    }
+
+    #[test]
+    fn only_an_oauth_refusal_ends_the_session() {
+        use reqwest::StatusCode;
+        let grant = r#"{"error":"invalid_grant"}"#;
+        assert!(oauth_refused(StatusCode::BAD_REQUEST, grant));
+        assert!(oauth_refused(
+            StatusCode::UNAUTHORIZED,
+            r#"{"error":"invalid_client"}"#
+        ));
+
+        assert!(!oauth_refused(StatusCode::TOO_MANY_REQUESTS, grant));
+        assert!(!oauth_refused(StatusCode::INTERNAL_SERVER_ERROR, grant));
+        assert!(!oauth_refused(
+            StatusCode::BAD_REQUEST,
+            r#"{"error":"invalid_request"}"#
+        ));
+        assert!(!oauth_refused(StatusCode::BAD_REQUEST, "Bad Request"));
     }
 }

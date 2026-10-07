@@ -44,11 +44,10 @@ struct Cli {
 enum Command {
     /// Write .enveil.toml for a project in this directory.
     ///
-    /// Takes the project from `--project` and the server from `--server`,
-    /// then ENVEIL_SERVER, then http://localhost:8080.
+    /// Takes the project from `--project`, the environment from
+    /// `--environment` (default dev) and the server from `--server`, then
+    /// ENVEIL_SERVER, then http://localhost:8080.
     Init {
-        #[arg(long, default_value = "dev")]
-        environment: String,
         /// Create the project on the server if it does not exist yet.
         #[arg(long)]
         create: bool,
@@ -169,17 +168,19 @@ enum Command {
     Completions { shell: clap_complete::Shell },
 }
 
+/// The enclosing `.enveil.toml`, if it applies by [`config::applicable`].
+fn applicable_file(project: Option<&str>) -> Option<ProjectConfig> {
+    let found = ProjectConfig::find(&std::env::current_dir().ok()?)
+        .ok()
+        .flatten()?
+        .0;
+    config::applicable(project, Some(&found)).cloned()
+}
+
 /// The server for a command that does not need a project, by
 /// [`config::server`].
-fn resolve_server(flag: Option<String>) -> Result<String> {
-    let found = ProjectConfig::find(&std::env::current_dir()?)
-        .ok()
-        .flatten();
-    config::server(
-        flag,
-        found.as_ref().map(|(config, _)| config),
-        std::env::var("ENVEIL_SERVER").ok(),
-    )
+fn resolve_server(flag: Option<String>, file: Option<&ProjectConfig>) -> Result<String> {
+    config::server(flag, file, std::env::var("ENVEIL_SERVER").ok())
 }
 
 #[tokio::main]
@@ -187,16 +188,20 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     if let Command::Completions { shell } = cli.command {
-        clap_complete::generate(shell, &mut Cli::command(), "enveil", &mut std::io::stdout());
-        return Ok(());
+        // Generated into memory first: the generator panics on a failed write,
+        // and `enveil completions fish | head` closes the pipe early.
+        use std::io::Write;
+        let mut script = Vec::new();
+        clap_complete::generate(shell, &mut Cli::command(), "enveil", &mut script);
+        let mut out = std::io::BufWriter::new(std::io::stdout());
+        return match out.write_all(&script).and_then(|()| out.flush()) {
+            Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e.into()),
+            _ => Ok(()),
+        };
     }
 
     // `init` is the one command that runs without an existing config.
-    if let Command::Init {
-        environment,
-        create,
-    } = &cli.command
-    {
+    if let Command::Init { create } = &cli.command {
         let path = std::env::current_dir()?.join(config::FILE_NAME);
         if path.exists() {
             bail!("{} already exists", path.display());
@@ -210,7 +215,9 @@ async fn main() -> Result<()> {
             .or_else(|| std::env::var("ENVEIL_SERVER").ok())
             .unwrap_or_else(|| "http://localhost:8080".to_string());
         if *create {
-            let client = Client::new(server, config::token(server).await?)?;
+            let file = applicable_file(Some(&project));
+            let file_org = file.as_ref().and_then(|c| c.org.as_deref());
+            let client = Client::new(server, config::token(server, file_org).await?)?;
             if client.projects().await?.iter().all(|p| p.slug != project) {
                 project = client.create_project(&project).await?.slug;
                 println!("Created project {project}.");
@@ -219,7 +226,7 @@ async fn main() -> Result<()> {
         ProjectConfig {
             server: server.clone(),
             project,
-            environment: environment.clone(),
+            environment: cli.environment.clone().unwrap_or_else(|| "dev".to_string()),
             org: None,
         }
         .write(&path)?;
@@ -239,7 +246,8 @@ async fn main() -> Result<()> {
     }
 
     if let Command::Login | Command::Logout = &cli.command {
-        let server = resolve_server(cli.server.clone())?;
+        let file = applicable_file(cli.project.as_deref());
+        let server = resolve_server(cli.server.clone(), file.as_ref())?;
         if matches!(cli.command, Command::Login) {
             login::login(&server).await?;
         } else if login::logout(&server).await? {
@@ -252,8 +260,10 @@ async fn main() -> Result<()> {
 
     // `projects` needs a server but no project, so it runs anywhere.
     if let Command::Projects = cli.command {
-        let server = resolve_server(cli.server.clone())?;
-        let client = Client::new(&server, config::token(&server).await?)?;
+        let file = applicable_file(cli.project.as_deref());
+        let server = resolve_server(cli.server.clone(), file.as_ref())?;
+        let file_org = file.as_ref().and_then(|c| c.org.as_deref());
+        let client = Client::new(&server, config::token(&server, file_org).await?)?;
         for project in client.projects().await? {
             println!("{}\t{}", project.slug, project.name);
         }
@@ -269,12 +279,16 @@ async fn main() -> Result<()> {
         found.as_ref().map(|(config, _)| config),
         std::env::var("ENVEIL_SERVER").ok(),
     )?;
-    // Without a file, the current directory stands in for the file's.
+    // Without a file that applies, the current directory stands in for the file's.
     let path = found
         .as_ref()
+        .filter(|(config, _)| config.project == resolved.project)
         .map_or_else(|| cwd.join(config::FILE_NAME), |(_, path)| path.clone());
     let environment = resolved.environment;
-    let client = Client::new(&resolved.server, config::token(&resolved.server).await?)?;
+    let client = Client::new(
+        &resolved.server,
+        config::token(&resolved.server, resolved.org.as_deref()).await?,
+    )?;
     let project = resolved.project.as_str();
 
     match cli.command {

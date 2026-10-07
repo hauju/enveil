@@ -16,6 +16,20 @@ pub struct Client {
     base: String,
     /// Replaced when a keychain login renews itself mid-command.
     credential: Arc<Mutex<Credential>>,
+    /// When an early renewal last failed, so the next requests do not retry it.
+    early_renewal_failed: Arc<Mutex<Option<std::time::Instant>>>,
+}
+
+/// After an early renewal fails, wait this long before trying again. Every
+/// request would otherwise retry it, and `/oauth` shares one rate limit per
+/// address. A refused token still renews at once.
+const RENEW_RETRY_SECONDS: u64 = 300;
+
+/// Whether a refusal of `refused` calls for a renewal: only of a keychain
+/// login, and only while it still holds that token. A machine identity or OIDC
+/// token stays refused rather than turning into the person's login.
+fn renews_after_refusal(held: &Credential, refused: Option<&str>) -> bool {
+    held.refresh.is_some() && refused.is_some_and(|token| token == held.access)
 }
 
 #[derive(Debug, Deserialize)]
@@ -73,6 +87,7 @@ impl Client {
                 .build()?,
             base: base.trim_end_matches('/').to_string(),
             credential: Arc::new(Mutex::new(credential)),
+            early_renewal_failed: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -93,14 +108,31 @@ impl Client {
     /// The access token to send. A keychain login renews first when it is
     /// about to expire, so a long-lived process never sees the 401, and when
     /// the server refused `refused` and no other request has replaced it since.
+    ///
+    /// Any other credential comes back as it is, refused or not, and the caller
+    /// then fails with the server's 401.
     async fn fresh_access(&self, refused: Option<&str>) -> Result<String> {
-        if refused.is_some_and(|token| token == self.credential().access) {
+        if renews_after_refusal(&self.credential(), refused) {
             self.renew().await?;
-        } else if login::needs_refresh(&self.credential(), chrono::Utc::now()) {
+        } else if login::needs_refresh(&self.credential(), chrono::Utc::now())
+            && self.early_renewal_due()
+        {
             // Not fatal while the old token still works; a 401 renews again.
-            let _ = self.renew().await;
+            if self.renew().await.is_err() {
+                *self.early_renewal_failed.lock().expect("renewal lock") =
+                    Some(std::time::Instant::now());
+            }
         }
         Ok(self.credential().access)
+    }
+
+    /// Whether an early renewal may be tried: not again within
+    /// [`RENEW_RETRY_SECONDS`] of one that failed.
+    fn early_renewal_due(&self) -> bool {
+        self.early_renewal_failed
+            .lock()
+            .expect("renewal lock")
+            .is_none_or(|failed| failed.elapsed().as_secs() >= RENEW_RETRY_SECONDS)
     }
 
     /// Send with a fresh access token, and if the server refuses it anyway,
@@ -344,10 +376,15 @@ impl Client {
         struct Restored {
             version: i32,
         }
-        let response = self.send(self.http            .post(self.url(&format!(
-                "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/rollback"
-            )))
-            .json(&serde_json::json!({ "version": version }))).await?;
+        let response = self
+            .send(
+                self.http
+                    .post(self.url(&format!(
+                        "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/rollback"
+                    )))
+                    .json(&serde_json::json!({ "version": version })),
+            )
+            .await?;
         let restored: Restored = Self::check(response, &format!("rolling back {key}"))
             .await?
             .json()
@@ -363,5 +400,30 @@ impl Client {
             .await?;
         Self::check(response, &format!("deleting {key}")).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_machine_identity_is_not_renewed() {
+        let agent = Credential::bare("evl_agent".to_string());
+        assert!(!renews_after_refusal(&agent, Some("evl_agent")));
+    }
+
+    #[test]
+    fn a_refused_login_renews_while_it_still_holds_that_token() {
+        let login = Credential {
+            access: "oat_new".to_string(),
+            refresh: Some("refresh".to_string()),
+            client_id: Some("client".to_string()),
+            expires_at: None,
+        };
+        assert!(renews_after_refusal(&login, Some("oat_new")));
+        // Another request already renewed it.
+        assert!(!renews_after_refusal(&login, Some("oat_old")));
+        assert!(!renews_after_refusal(&login, None));
     }
 }

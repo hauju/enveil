@@ -46,7 +46,10 @@ enclosing `.enveil.toml`, then `$ENVEIL_SERVER`.
 
 Without a `.enveil.toml`, name the project with `-p <project>` and the server
 with `--server <url>` (or `$ENVEIL_SERVER`); the environment defaults to
-`dev`. Either flag also overrides the file when there is one.
+`dev`. Either flag also overrides the file when there is one. A file fills in
+what the flags left out only for its own project: with `-p` naming another
+project it is ignored entirely, so pass `--server` (or set `$ENVEIL_SERVER`)
+and `-e` if the environment is not `dev`.
 
 Credential order: `ENVEIL_TOKEN` (a machine identity, `evl_…`) → keychain →
 GitHub Actions OIDC. `login` opens a browser, so if you have no credential,
@@ -173,7 +176,8 @@ anything else. Prefer `run` whenever the tool accepts environment variables.
 | --- | --- |
 | `No .enveil.toml found` | Run `enveil init` in the repo root, or pass `-p <project>` |
 | `No credential` | User must `enveil login`, or set `ENVEIL_TOKEN` |
-| `Session expired` | The login went 90 days unused or was revoked. User must `enveil login` |
+| `Session expired` | The server refused the login: it went 90 days unused or was revoked. User must `enveil login` |
+| `Could not renew the session right now` | Rate limit or server trouble while renewing; the login is kept. Try again later, don't loop |
 | Project or secret "not found" | Also what you get for a project the credential has no scope for. Check `enveil projects` before assuming it's missing |
 | 429 / read budget exceeded | Reading too fast. Stop and tell the user; don't retry in a loop |
 | 403 | The credential lacks write access for that environment |
