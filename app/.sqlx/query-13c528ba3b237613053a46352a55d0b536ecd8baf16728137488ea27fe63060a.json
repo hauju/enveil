@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO oauth_refresh_tokens (token_hash, family_id, client_id, user_id, org_id, scope, api_key_id, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW() + make_interval(secs => $8::float8)) RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "13c528ba3b237613053a46352a55d0b536ecd8baf16728137488ea27fe63060a"
+}

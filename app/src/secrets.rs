@@ -288,7 +288,16 @@ pub async fn set_secret_expiry(
         .transpose()
         .map_err(|e| ServerFnError::from(AppError::Validation(format!("invalid expiry: {e}"))))?
         .map(|t| t.with_timezone(&chrono::Utc));
-    crate::server::secret::set_expiry(&state.db, &ctx, project_id, &key, expires_at).await?;
+    crate::server::secret::set_expiry(
+        &state.db,
+        &ctx,
+        actor(&ctx),
+        project_id,
+        &key,
+        expires_at,
+        None,
+    )
+    .await?;
     Ok(())
 }
 

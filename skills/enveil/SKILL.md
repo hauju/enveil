@@ -81,6 +81,10 @@ enveil set STRIPE_SECRET_KEY                            # hidden prompt, for the
 enveil set STRIPE_SECRET_KEY --expires 90d              # or RFC 3339, 12w, 1y; --no-expiry clears
 ```
 
+An expiry belongs to the key in every environment, so `--expires` and
+`--no-expiry` need write access to the whole project. A token scoped to one
+environment is refused, and the value is not written either.
+
 If you don't have the value, ask the user to run
 `! enveil set KEY` so they type it at the hidden prompt. Don't ask them to
 paste it into the chat.

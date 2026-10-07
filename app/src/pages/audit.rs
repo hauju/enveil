@@ -153,6 +153,7 @@ pub(crate) fn humanize(action: &str) -> String {
         "secret_deleted" => "deleted secret",
         "secret_proxied" => "used through proxy",
         "secret_proxy_hosts_changed" => "changed proxy hosts",
+        "secret_expiry_changed" => "changed expiry",
         "environment_exported" => "exported environment",
         "project_created" => "created project",
         "project_deleted" => "deleted project",

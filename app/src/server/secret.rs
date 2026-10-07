@@ -458,14 +458,17 @@ pub async fn set_proxy_hosts(
 ///
 /// Project-wide, like the proxy hosts. A changed expiry starts the reminders
 /// over, so a renewed key is warned about again before its new date; writing
-/// the same date leaves them where they were. Not audited: it widens nothing
-/// and discloses nothing, it only decides when people are reminded.
+/// the same date leaves them where they were. Audited like the proxy hosts:
+/// it discloses nothing, but it decides when people are reminded in every
+/// environment at once.
 pub async fn set_expiry(
     db: &Database,
     ctx: &OrgContext,
+    actor: Principal,
     project_id: Uuid,
     key: &str,
     expires_at: Option<Ts>,
+    source_ip: Option<&str>,
 ) -> Result<(), AppError> {
     ctx.require_role(Role::Member)?;
     project::get(db, ctx, project_id).await?;
@@ -486,6 +489,22 @@ pub async fn set_expiry(
     if updated == 0 {
         return Err(AppError::NotFound);
     }
+
+    audit::record(
+        db,
+        Record {
+            org_id: ctx.org_id(),
+            actor,
+            action: AuditAction::SecretExpiryChanged,
+            project_id: Some(project_id),
+            environment_id: None,
+            secret_key: Some(key),
+            secret_version: None,
+            source_ip,
+        },
+    )
+    .await;
+
     Ok(())
 }
 
@@ -1212,6 +1231,57 @@ mod tests {
             .await,
             Err(AppError::NotFound)
         ));
+    }
+
+    /// What the dashboard's expiry server function calls: a project id from
+    /// another tenant changes nothing and records nothing.
+    #[sqlx::test]
+    async fn another_organization_cannot_set_an_expiry(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (ctx, project, dev) = fixture(&db, &master).await;
+        let actor = Principal::User(ctx.user_id());
+        set(&db, &ctx, actor, project, dev, "KEY", "v", &master, None)
+            .await
+            .unwrap();
+
+        let outsider = seed_user(&db, "outsider").await;
+        let other_org = org::create_personal(&db, outsider, "outsider@example.test")
+            .await
+            .unwrap();
+        let other_ctx = OrgContext::resolve(&db, outsider, other_org.id)
+            .await
+            .unwrap();
+        let soon = Some(chrono::Utc::now() + chrono::Duration::days(1));
+        assert!(matches!(
+            set_expiry(
+                &db,
+                &other_ctx,
+                Principal::User(outsider),
+                project,
+                "KEY",
+                soon,
+                None
+            )
+            .await,
+            Err(AppError::NotFound)
+        ));
+        let changed: (Option<Ts>, i64) = sqlx::query_as(
+            "SELECT (SELECT expires_at FROM secrets), \
+             (SELECT COUNT(*) FROM audit_events WHERE action = 'secret_expiry_changed')",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(changed, (None, 0));
+
+        // The owner can, and it is on the record.
+        set_expiry(&db, &ctx, actor, project, "KEY", soon, None)
+            .await
+            .unwrap();
+        let recorded = audit::list(&db, &ctx, 10).await.unwrap();
+        assert_eq!(recorded[0].action, AuditAction::SecretExpiryChanged);
+        assert_eq!(recorded[0].secret_key.as_deref(), Some("KEY"));
     }
 
     #[sqlx::test]

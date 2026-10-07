@@ -565,6 +565,15 @@ async fn set_secret(
         Ok(pair) => pair,
         Err(error) => return fail(error),
     };
+    // The expiry is the key's in every environment, like its proxy hosts, so
+    // changing it needs Write on the whole project. Checked before the value
+    // is written, so a refusal changes nothing.
+    if body.expires_at.is_some()
+        && let Err(error) =
+            access::project_for(&state.db, &caller, &project_slug, Capability::Write).await
+    {
+        return fail(error);
+    }
 
     let ip = source_ip(&headers, state.config.trust_proxy_headers);
     let version = match secret::set(
@@ -584,8 +593,16 @@ async fn set_secret(
         Err(error) => return fail(error),
     };
     if let Some(expires_at) = body.expires_at
-        && let Err(error) =
-            secret::set_expiry(&state.db, caller.org(), project.id, &key, expires_at).await
+        && let Err(error) = secret::set_expiry(
+            &state.db,
+            caller.org(),
+            caller.principal(),
+            project.id,
+            &key,
+            expires_at,
+            ip.as_deref(),
+        )
+        .await
     {
         return fail(error);
     }

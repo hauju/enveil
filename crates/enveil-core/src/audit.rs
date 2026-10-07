@@ -24,6 +24,9 @@ pub enum AuditAction {
     /// The hosts a secret may be sent to through the proxy changed. Recorded
     /// because adding a host widens where a credential can go.
     SecretProxyHostsChanged,
+    /// When a secret's credential lapses was set or cleared. Recorded because
+    /// it decides who is reminded, and when, for every environment at once.
+    SecretExpiryChanged,
     /// A whole environment was read at once — a CLI pull or an agent fetching
     /// a `.env`. Recorded separately so one bulk export is not indistinguishable
     /// from a hundred individual reads.
@@ -48,6 +51,7 @@ impl AuditAction {
             Self::SecretUpdated => "secret_updated",
             Self::SecretDeleted => "secret_deleted",
             Self::SecretProxyHostsChanged => "secret_proxy_hosts_changed",
+            Self::SecretExpiryChanged => "secret_expiry_changed",
             Self::EnvironmentExported => "environment_exported",
             Self::ProjectCreated => "project_created",
             Self::ProjectDeleted => "project_deleted",
@@ -67,6 +71,7 @@ impl AuditAction {
             "secret_updated" => Self::SecretUpdated,
             "secret_deleted" => Self::SecretDeleted,
             "secret_proxy_hosts_changed" => Self::SecretProxyHostsChanged,
+            "secret_expiry_changed" => Self::SecretExpiryChanged,
             "environment_exported" => Self::EnvironmentExported,
             "project_created" => Self::ProjectCreated,
             "project_deleted" => Self::ProjectDeleted,
@@ -122,6 +127,7 @@ mod tests {
             AuditAction::SecretUpdated,
             AuditAction::SecretDeleted,
             AuditAction::SecretProxyHostsChanged,
+            AuditAction::SecretExpiryChanged,
             AuditAction::EnvironmentExported,
             AuditAction::ProjectCreated,
             AuditAction::ProjectDeleted,

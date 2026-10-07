@@ -119,12 +119,20 @@ pub async fn forward(
     let (parts, _) = request.into_parts();
     let request = Request::from_parts(parts, reqwest::Body::wrap_stream(body.into_data_stream()));
     match enveil_proxy::relay::forward(&metadata.host, request).await {
-        Ok(response) => response.map(Body::new),
+        Ok(response) => upstream_response(response),
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
             (StatusCode::FORBIDDEN, "Upstream address is not allowed").into_response()
         }
         Err(_) => (StatusCode::BAD_GATEWAY, "Upstream request failed").into_response(),
     }
+}
+
+/// An upstream's response, relayed back. The refused marker is the server's
+/// own, so one an upstream sends is dropped: it must not make the relay renew
+/// the login. The relay strips it too; this keeps the guarantee on this side.
+fn upstream_response(mut response: axum::http::Response<enveil_proxy::relay::Body>) -> Response {
+    response.headers_mut().remove(REFUSED_HEADER);
+    response.map(Body::new)
 }
 
 #[cfg(test)]
@@ -296,6 +304,20 @@ mod tests {
         // The relay renews its token on this marker only.
         assert!(refused.headers().contains_key(REFUSED_HEADER));
         server.abort();
+    }
+
+    #[test]
+    fn an_upstream_cannot_send_the_refused_marker() {
+        let upstream = axum::http::Response::builder()
+            .status(401)
+            .header(REFUSED_HEADER, "1")
+            .header("www-authenticate", "Bearer")
+            .body(enveil_proxy::relay::Body::default())
+            .unwrap();
+        let relayed = upstream_response(upstream);
+        assert_eq!(relayed.status(), 401);
+        assert!(!relayed.headers().contains_key(REFUSED_HEADER));
+        assert!(relayed.headers().contains_key("www-authenticate"));
     }
 
     #[sqlx::test]

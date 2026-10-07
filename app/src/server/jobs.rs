@@ -126,22 +126,25 @@ async fn execute(state: &AppState, job: &Claimed) -> Result<(), &'static str> {
                 .execute(&state.db.pool)
                 .await
                 .map_err(|_| "Maintenance failed")?;
+            // Rotation leaves a revoked row per refresh. Once expired it can no
+            // longer be replayed into a family revocation, so it can go.
+            sqlx::query("DELETE FROM oauth_refresh_tokens WHERE expires_at < NOW()")
+                .execute(&state.db.pool)
+                .await
+                .map_err(|_| "Maintenance failed")?;
             sqlx::query("DELETE FROM background_jobs WHERE status='completed' AND finished_at < NOW()-INTERVAL '7 days'")
                 .execute(&state.db.pool).await.map_err(|_| "Maintenance failed")?;
         }
         Task::SecretExpirySweep => {
-            let notices = notify::expiry_due(&state.db)
-                .await
-                .map_err(|_| "Expiry lookup failed")?;
+            let client = notify::smtp_client(state)?;
             // Marked per project as each email goes out, so a failure part way
-            // through retries only the projects still unsent.
-            for notice in notices {
-                let (subject, body) = notify::expiry_email(&notice, &state.config.base_url);
-                notify::send_to_admins(state, notice.org_id, &subject, &body).await?;
-                notify::mark_expiry_sent(&state.db, &notice)
-                    .await
-                    .map_err(|_| "Expiry update failed")?;
-            }
+            // through retries only the projects still unsent, and a project
+            // nobody could be emailed does not hold up the ones after it.
+            notify::send_expiry_notices(&state.db, &state.config.base_url, |to, subject, body| {
+                notify::smtp_send(&client, to, subject, body)
+            })
+            .await
+            .map_err(|_| "Expiry sweep failed")?;
         }
         Task::IdentityThrottledAlert { identity_id } => {
             let alert = notify::throttle_alert(&state.db, identity_id)

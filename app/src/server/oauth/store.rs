@@ -15,6 +15,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sqlx::{PgConnection, PgExecutor};
 use uuid::Uuid;
 
 use crate::models::AppError;
@@ -160,14 +161,19 @@ pub async fn take_code(db: &Database, code: &str) -> Result<Option<OAuthCodeEnti
     Ok(row)
 }
 
-/// A live refresh token, as claimed by [`rotate_refresh_token`].
+/// A refresh token as presented, live or not, as found by
+/// [`find_refresh_token`].
 #[derive(Debug, Clone)]
 pub struct RefreshTokenEntity {
+    pub id: Uuid,
     pub family_id: Uuid,
     pub client_id: String,
     pub user_id: Uuid,
     pub org_id: Uuid,
     pub scope: String,
+    /// Rotated away or revoked. Presenting it again is a replay unless the
+    /// grace rule in `token.rs` applies.
+    pub revoked: bool,
 }
 
 /// A refresh token about to be issued. Named fields for the same reason as
@@ -188,18 +194,20 @@ pub struct NewRefreshToken<'a> {
     pub ttl_seconds: f64,
 }
 
-/// Store a refresh token.
-pub async fn insert_refresh_token(db: &Database, new: NewRefreshToken<'_>) -> Result<(), AppError> {
-    // Rotation leaves a revoked row per use. Once expired it can no longer be
-    // replayed into a family revocation, so sweep it like an abandoned code.
-    sqlx::query!("DELETE FROM oauth_refresh_tokens WHERE expires_at < NOW()")
-        .execute(&db.pool)
-        .await?;
-
-    sqlx::query!(
+/// Store a refresh token in the caller's transaction, which also minted its
+/// access token, and return its id.
+///
+/// Rotation leaves a revoked row per use; the daily maintenance job sweeps
+/// them once expired, when they can no longer be replayed.
+pub async fn insert_refresh_token(
+    conn: &mut PgConnection,
+    new: NewRefreshToken<'_>,
+) -> Result<Uuid, AppError> {
+    let id = sqlx::query_scalar!(
         "INSERT INTO oauth_refresh_tokens \
          (token_hash, family_id, client_id, user_id, org_id, scope, api_key_id, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW() + make_interval(secs => $8::float8))",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW() + make_interval(secs => $8::float8)) \
+         RETURNING id",
         new.token_hash,
         new.family_id,
         new.client_id,
@@ -209,49 +217,105 @@ pub async fn insert_refresh_token(db: &Database, new: NewRefreshToken<'_>) -> Re
         new.api_key_id,
         new.ttl_seconds,
     )
-    .execute(&db.pool)
+    .fetch_one(conn)
     .await?;
-    Ok(())
+    Ok(id)
 }
 
-/// Atomically claim a live refresh token for `client_id` by revoking it, so
-/// concurrent refreshes with one token yield exactly one winner.
-///
-/// `None` covers unknown, expired, revoked and other-client tokens alike; ask
-/// [`revoked_refresh_family`] to tell a replay apart.
-pub async fn rotate_refresh_token(
-    db: &Database,
+/// The unexpired refresh token with this hash, whichever client it belongs to
+/// and whether or not it was already revoked. Read once to find the family to
+/// lock, and again under [`lock_refresh_family`] to decide.
+pub async fn find_refresh_token<'e>(
+    conn: impl PgExecutor<'e>,
     token_hash: &str,
-    client_id: &str,
 ) -> Result<Option<RefreshTokenEntity>, AppError> {
     let row = sqlx::query_as!(
         RefreshTokenEntity,
-        "UPDATE oauth_refresh_tokens SET revoked_at = NOW() \
-         WHERE token_hash = $1 AND client_id = $2 \
-           AND revoked_at IS NULL AND expires_at > NOW() \
-         RETURNING family_id, client_id, user_id, org_id, scope",
+        r#"SELECT id, family_id, client_id, user_id, org_id, scope,
+                  revoked_at IS NOT NULL as "revoked!"
+           FROM oauth_refresh_tokens
+           WHERE token_hash = $1 AND expires_at > NOW()"#,
         token_hash,
-        client_id,
     )
-    .fetch_optional(&db.pool)
+    .fetch_optional(conn)
     .await?;
     Ok(row)
 }
 
-/// The family of an unexpired refresh token that was already revoked: the
-/// signature of a replay.
-pub async fn revoked_refresh_family(
-    db: &Database,
-    token_hash: &str,
-) -> Result<Option<Uuid>, AppError> {
-    let family = sqlx::query_scalar!(
-        "SELECT family_id FROM oauth_refresh_tokens \
-         WHERE token_hash = $1 AND revoked_at IS NOT NULL AND expires_at > NOW()",
-        token_hash,
+/// Hold the family's lock until the caller's transaction ends.
+///
+/// Every path that rotates or revokes in a family takes it first: without it a
+/// replay that loses the race to a rotation revokes the family as it stands,
+/// and the winner's new tokens land afterwards, unrevoked. An advisory lock
+/// rather than row locks, so it also covers rows inserted while it is held.
+pub async fn lock_refresh_family(conn: &mut PgConnection, family_id: Uuid) -> Result<(), AppError> {
+    // The function returns `void`, which the query macros cannot type.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text, 0))")
+        .bind(family_id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Revoke a refresh token and the access token issued with it: the presented
+/// token at rotation, so a refresh leaves one working access token and not
+/// two, and a stale successor under the grace rule.
+pub async fn retire_refresh_token(conn: &mut PgConnection, id: Uuid) -> Result<(), AppError> {
+    sqlx::query!(
+        "UPDATE api_keys SET revoked_at = NOW() \
+         WHERE revoked_at IS NULL \
+           AND id = (SELECT api_key_id FROM oauth_refresh_tokens WHERE id = $1)",
+        id,
     )
-    .fetch_optional(&db.pool)
+    .execute(&mut *conn)
     .await?;
-    Ok(family)
+    sqlx::query!(
+        "UPDATE oauth_refresh_tokens SET revoked_at = NOW() WHERE id = $1 AND revoked_at IS NULL",
+        id,
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Record that `id` was rotated into `successor_id`.
+pub async fn set_successor(
+    conn: &mut PgConnection,
+    id: Uuid,
+    successor_id: Uuid,
+) -> Result<(), AppError> {
+    sqlx::query!(
+        "UPDATE oauth_refresh_tokens SET successor_id = $2 WHERE id = $1",
+        id,
+        successor_id,
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The successor of `id`, if `id` was rotated within the last `grace_seconds`
+/// and the successor was never used: its refresh token is still live and its
+/// access token was never presented.
+pub async fn unused_successor(
+    conn: &mut PgConnection,
+    id: Uuid,
+    grace_seconds: f64,
+) -> Result<Option<Uuid>, AppError> {
+    let successor = sqlx::query_scalar!(
+        "SELECT s.id FROM oauth_refresh_tokens p \
+         JOIN oauth_refresh_tokens s ON s.id = p.successor_id \
+         JOIN api_keys k ON k.id = s.api_key_id \
+         WHERE p.id = $1 \
+           AND p.revoked_at > NOW() - make_interval(secs => $2::float8) \
+           AND s.revoked_at IS NULL AND s.expires_at > NOW() \
+           AND k.revoked_at IS NULL AND k.last_used_at IS NULL",
+        id,
+        grace_seconds,
+    )
+    .fetch_optional(conn)
+    .await?;
+    Ok(successor)
 }
 
 /// The family of an unexpired refresh token issued to `client_id`, whether or
@@ -274,15 +338,15 @@ pub async fn refresh_family(
 
 /// The family an access token was issued in. Tokens minted before refresh
 /// tokens existed have none.
-pub async fn refresh_family_of_key(
-    db: &Database,
+pub async fn refresh_family_of_key<'e>(
+    conn: impl PgExecutor<'e>,
     api_key_id: Uuid,
 ) -> Result<Option<Uuid>, AppError> {
     let family = sqlx::query_scalar!(
         "SELECT family_id FROM oauth_refresh_tokens WHERE api_key_id = $1 LIMIT 1",
         api_key_id,
     )
-    .fetch_optional(&db.pool)
+    .fetch_optional(conn)
     .await?;
     Ok(family)
 }
@@ -303,22 +367,34 @@ pub async fn revoke_access_token(db: &Database, api_key_id: Uuid) -> Result<(), 
 /// should keep working.
 pub async fn revoke_refresh_family(db: &Database, family_id: Uuid) -> Result<(), AppError> {
     let mut tx = db.pool.begin().await?;
+    revoke_refresh_family_in(&mut tx, family_id).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// [`revoke_refresh_family`] in the caller's transaction. Takes the family
+/// lock first, so a rotation in flight either lands before this and is
+/// revoked with the rest, or runs after it and finds the family revoked.
+pub async fn revoke_refresh_family_in(
+    conn: &mut PgConnection,
+    family_id: Uuid,
+) -> Result<(), AppError> {
+    lock_refresh_family(conn, family_id).await?;
     sqlx::query!(
         "UPDATE api_keys SET revoked_at = NOW() \
          WHERE revoked_at IS NULL \
            AND id IN (SELECT api_key_id FROM oauth_refresh_tokens WHERE family_id = $1)",
         family_id,
     )
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
     sqlx::query!(
         "UPDATE oauth_refresh_tokens SET revoked_at = NOW() \
          WHERE family_id = $1 AND revoked_at IS NULL",
         family_id,
     )
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
-    tx.commit().await?;
     Ok(())
 }
 

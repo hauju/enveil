@@ -15,12 +15,14 @@
 //! — the session store forces sqlx's `time` feature on, so without the
 //! annotation the macros would map `TIMESTAMPTZ` to `time::OffsetDateTime`.
 
+use sqlx::PgExecutor;
 use uuid::Uuid;
 
 use crate::models::AppError;
 use crate::models::api_key::ApiKeyEntity;
 use crate::models::org::Role;
 use crate::server::db::Database;
+use crate::server::oauth;
 use crate::server::org_context::OrgContext;
 
 /// Timestamp type for `TIMESTAMPTZ` columns — see the module docs.
@@ -42,23 +44,26 @@ pub async fn create(
     ctx: &OrgContext,
     name: &str,
 ) -> Result<(String, ApiKeyEntity), AppError> {
-    issue(db, ctx, name, None).await
+    issue(&db.pool, ctx, name, None).await
 }
 
 /// Mint a key on behalf of an OAuth client, bound to that client and its
 /// granted scope, expiring after `ttl_seconds`. Still scoped to `ctx`: a
 /// client's token reaches exactly the tenant consent was given in.
-pub async fn create_for_client(
-    db: &Database,
+///
+/// Takes any executor so the token endpoint can mint the key in the same
+/// transaction as the refresh token issued with it.
+pub async fn create_for_client<'e>(
+    conn: impl PgExecutor<'e>,
     ctx: &OrgContext,
     name: &str,
     binding: ClientBinding<'_>,
 ) -> Result<(String, ApiKeyEntity), AppError> {
-    issue(db, ctx, name, Some(binding)).await
+    issue(conn, ctx, name, Some(binding)).await
 }
 
-async fn issue(
-    db: &Database,
+async fn issue<'e>(
+    conn: impl PgExecutor<'e>,
     ctx: &OrgContext,
     name: &str,
     binding: Option<ClientBinding<'_>>,
@@ -98,7 +103,7 @@ async fn issue(
         scope,
         ttl_seconds,
     )
-    .fetch_one(&db.pool)
+    .fetch_one(conn)
     .await?;
 
     let entity = ApiKeyEntity {
@@ -150,9 +155,19 @@ pub async fn list(db: &Database, ctx: &OrgContext) -> Result<Vec<ApiKeyEntity>, 
 /// Admins may revoke any of the org's keys; a member may revoke only keys they
 /// minted. The `org_id` predicate is what stops a key id from another tenant
 /// being revoked — or probed for existence — from here.
+///
+/// A key an OAuth client holds ends with its whole refresh token family, the
+/// older access tokens included, in the same transaction.
 pub async fn revoke(db: &Database, ctx: &OrgContext, key_id: Uuid) -> Result<bool, AppError> {
     let admin = ctx.require_role(Role::Admin).is_ok();
 
+    let mut tx = db.pool.begin().await?;
+    // The family lock comes before the key's row lock, in the order a
+    // rotation takes them, so the two cannot deadlock.
+    let family = oauth::store::refresh_family_of_key(&mut *tx, key_id).await?;
+    if let Some(family_id) = family {
+        oauth::store::lock_refresh_family(&mut tx, family_id).await?;
+    }
     let res = sqlx::query!(
         "UPDATE api_keys SET revoked_at = NOW() \
          WHERE id = $1 AND org_id = $2 AND revoked_at IS NULL \
@@ -162,7 +177,7 @@ pub async fn revoke(db: &Database, ctx: &OrgContext, key_id: Uuid) -> Result<boo
         admin,
         ctx.user_id(),
     )
-    .execute(&db.pool)
+    .execute(&mut *tx)
     .await?;
     if res.rows_affected() == 0 {
         return Ok(false);
@@ -170,20 +185,36 @@ pub async fn revoke(db: &Database, ctx: &OrgContext, key_id: Uuid) -> Result<boo
 
     // An OAuth client would otherwise use its refresh token to mint a
     // replacement for the key just revoked, so the key's family ends with it.
-    sqlx::query!(
-        "UPDATE oauth_refresh_tokens SET revoked_at = NOW() \
-         WHERE revoked_at IS NULL \
-           AND family_id IN (SELECT family_id FROM oauth_refresh_tokens WHERE api_key_id = $1)",
-        key_id,
-    )
-    .execute(&db.pool)
-    .await?;
+    if let Some(family_id) = family {
+        oauth::store::revoke_refresh_family_in(&mut tx, family_id).await?;
+    }
+    tx.commit().await?;
     Ok(true)
 }
 
 /// Resolve a presented token to its (active) key entity, or `None` if it doesn't
 /// match. Updates `last_used_at` on success (best-effort).
 pub async fn verify(db: &Database, token: &str) -> Result<Option<ApiKeyEntity>, AppError> {
+    let found = find(db, token).await?;
+    if let Some(entity) = &found {
+        // Best-effort usage stamp; never fail the request on this.
+        if let Err(e) = sqlx::query!(
+            "UPDATE api_keys SET last_used_at = NOW() WHERE id = $1",
+            entity.id
+        )
+        .execute(&db.pool)
+        .await
+        {
+            tracing::warn!("failed to update api key last_used_at: {e}");
+        }
+    }
+    Ok(found)
+}
+
+/// [`verify`] without the usage stamp, for looking a key up without using it,
+/// as revocation does. `last_used_at` is what tells a refresh's lost response
+/// apart from a replay, so only a real use may set it.
+pub async fn find(db: &Database, token: &str) -> Result<Option<ApiKeyEntity>, AppError> {
     let Some(prefix) = crypto::api_key_prefix(token) else {
         return Ok(None);
     };
@@ -206,23 +237,9 @@ pub async fn verify(db: &Database, token: &str) -> Result<Option<ApiKeyEntity>, 
     .fetch_all(&db.pool)
     .await?;
 
-    for entity in rows {
-        if crypto::verify_secret(&entity.hash, token) {
-            // Best-effort usage stamp; never fail the request on this.
-            if let Err(e) = sqlx::query!(
-                "UPDATE api_keys SET last_used_at = NOW() WHERE id = $1",
-                entity.id
-            )
-            .execute(&db.pool)
-            .await
-            {
-                tracing::warn!("failed to update api key last_used_at: {e}");
-            }
-            return Ok(Some(entity));
-        }
-    }
-
-    Ok(None)
+    Ok(rows
+        .into_iter()
+        .find(|entity| crypto::verify_secret(&entity.hash, token)))
 }
 
 #[cfg(test)]
@@ -248,7 +265,7 @@ mod tests {
         let (_, ctx) = solo(&db, "client-keys").await;
 
         let (live, entity) = create_for_client(
-            &db,
+            &db.pool,
             &ctx,
             "Claude (MCP)",
             ClientBinding {
@@ -272,7 +289,7 @@ mod tests {
         // Already past its lifetime: refused like a revoked key, and gone from
         // the org's list.
         let (expired, _) = create_for_client(
-            &db,
+            &db.pool,
             &ctx,
             "Claude (MCP)",
             ClientBinding {

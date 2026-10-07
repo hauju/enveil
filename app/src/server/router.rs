@@ -223,9 +223,10 @@ mod tests {
                 scope,
                 ttl_seconds: 60.0,
             };
-            let (token, _) = crate::server::api_key::create_for_client(&db, &ctx, "test", binding)
-                .await
-                .unwrap();
+            let (token, _) =
+                crate::server::api_key::create_for_client(&db.pool, &ctx, "test", binding)
+                    .await
+                    .unwrap();
             let res = client()
                 .get(format!("{base}/api/v1/projects"))
                 .bearer_auth(token)
@@ -1285,6 +1286,60 @@ mod tests {
         assert_eq!(recorded, 1);
     }
 
+    /// The expiry is the key's in every environment, so Write on one
+    /// environment cannot change it, and a refused request writes nothing.
+    #[sqlx::test]
+    async fn an_expiry_needs_write_on_the_whole_project(pool: PgPool) {
+        let db = Database::from_pool(pool.clone());
+        let (token, project) =
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Write).await;
+        let base = serve(pool).await;
+        let put = |body: serde_json::Value| {
+            client()
+                .put(format!(
+                    "{base}/api/v1/projects/{project}/environments/dev/secrets/DATABASE_URL"
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .json(&body)
+                .send()
+        };
+        let versions = || async {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM secret_versions")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap()
+        };
+        let before = versions().await;
+
+        let refused =
+            put(serde_json::json!({ "value": "v2", "expires_at": "2030-01-31T00:00:00Z" }))
+                .await
+                .unwrap();
+        assert_eq!(refused.status(), 401, "a dev-only grant is not enough");
+        assert_eq!(versions().await, before, "and nothing was written");
+
+        // Without an expiry, the same grant may still write its environment.
+        let value_only = put(serde_json::json!({ "value": "v2" })).await.unwrap();
+        assert_eq!(value_only.status(), 200);
+
+        sqlx::query("UPDATE machine_identity_scopes SET environment_id = NULL")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let saved = put(serde_json::json!({ "value": "v3", "expires_at": "2030-01-31T00:00:00Z" }))
+            .await
+            .unwrap();
+        assert_eq!(saved.status(), 200);
+        let recorded: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM audit_events WHERE action = 'secret_expiry_changed' \
+             AND actor_kind = 'machine' AND secret_key = 'DATABASE_URL'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(recorded, 1);
+    }
+
     /// An expiry rides along with a write: given, it is stored and listed;
     /// omitted, it is left alone; `null`, it is cleared and the reminders reset.
     #[sqlx::test]
@@ -1292,6 +1347,11 @@ mod tests {
         let db = Database::from_pool(pool.clone());
         let (token, project) =
             seed_machine_identity(&pool, enveil_core::identity::Capability::Write).await;
+        // Project-wide, which an expiry needs.
+        sqlx::query("UPDATE machine_identity_scopes SET environment_id = NULL")
+            .execute(&db.pool)
+            .await
+            .unwrap();
         sqlx::query(
             "INSERT INTO machine_identity_scopes (identity_id, project_id, environment_id, capability) \
              SELECT identity_id, project_id, environment_id, 'read' FROM machine_identity_scopes",

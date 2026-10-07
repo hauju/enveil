@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id FROM oauth_refresh_tokens p JOIN oauth_refresh_tokens s ON s.id = p.successor_id JOIN api_keys k ON k.id = s.api_key_id WHERE p.id = $1 AND p.revoked_at > NOW() - make_interval(secs => $2::float8) AND s.revoked_at IS NULL AND s.expires_at > NOW() AND k.revoked_at IS NULL AND k.last_used_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d08b61293b6def2fe0e73c7f74dd24d281d4bcac65574958a93b791538671bb3"
+}
