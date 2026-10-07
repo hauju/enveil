@@ -6,6 +6,7 @@
 //! it back". Both avoid fetching values until someone asks for one.
 
 use dioxus::prelude::*;
+use dioxus_free_icons::{Icon, icons::ld_icons::LdEye};
 
 use crate::orgs::SelectedOrg;
 
@@ -248,8 +249,8 @@ fn VersionRow(
                         code { class: "font-mono text-xs break-all", "{value}" }
                     },
                     None => rsx! {
-                        button { class: "btn btn-ghost btn-xs", onclick: reveal,
-                            {crate::i18n::tr("Reveal")}
+                        button { class: "btn btn-ghost btn-xs btn-square", title: crate::i18n::tr("Reveal"), aria_label: crate::i18n::tr("Reveal"), onclick: reveal,
+                            Icon { icon: LdEye, width: 14, height: 14 }
                         }
                     },
                 }

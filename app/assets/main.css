@@ -278,7 +278,7 @@ body {
 
 /* Matrices stay compact on desktop; small screens show labeled records. */
 .secret-table { table-layout: fixed; }
-.secret-table td { vertical-align: top; }
+.secret-table td { vertical-align: middle; }
 @media (max-width: 767px) {
     :is(.secret-table, .record-table),
     :is(.secret-table, .record-table) :is(caption, tbody, tr, td) { display: block; width: 100%; }

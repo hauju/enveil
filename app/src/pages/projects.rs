@@ -6,6 +6,7 @@
 //! browser — and does not fill the audit trail with reads nobody asked for.
 
 use dioxus::prelude::*;
+use dioxus_free_icons::{Icon, icons::ld_icons::{LdEye, LdEyeOff, LdHistory, LdPencil, LdPlus, LdSettings}};
 
 use crate::orgs::SelectedOrg;
 
@@ -184,6 +185,7 @@ fn SecretGrid(project: ProjectInfo) -> Element {
     let mut adding = use_signal(|| false);
     let mut editing = use_signal(|| None::<SecretTarget>);
     let mut settings = use_signal(|| None::<SecretInfo>);
+    let mut filter = use_signal(String::new);
     let environments = use_resource({
         let id = project.id.clone();
         move || {
@@ -247,15 +249,28 @@ fn SecretGrid(project: ProjectInfo) -> Element {
             (Some(Err(e)), _) | (_, Some(Err(e))) => rsx! { div { role: "alert", class: "alert alert-error", "Could not load secrets: {e}" } },
             (Some(Ok(_)), Some(Ok(list))) if list.is_empty() => rsx! {},
             (Some(Ok(_)), Some(Ok(list))) => rsx! {
+                div { class: "flex flex-wrap items-center justify-between gap-3 mb-3",
+                    p { class: "text-sm text-base-content/70", "Secrets · {list.len()}" }
+                    input {
+                        r#type: "search", class: "input input-sm w-full sm:w-64", placeholder: "Filter secrets",
+                        aria_label: "Filter secrets", value: "{filter}", oninput: move |e| filter.set(e.value()),
+                    }
+                }
                 div { class: "overflow-x-auto",
-                    table { class: "table secret-table",
-                        caption { class: "text-left text-sm text-base-content/70 pb-3", "Secrets · {list.len()}" }
+                    table { class: "table table-sm secret-table",
                         thead { tr {
                             th { "Secret" }
-                            for environment in &envs { th { "{environment.name}" } }
+                            for environment in &envs {
+                                th {
+                                    "{environment.name} "
+                                    span { class: "font-normal text-base-content/60",
+                                        "{list.iter().filter(|s| s.set_in.contains(&environment.id)).count()}/{list.len()}"
+                                    }
+                                }
+                            }
                         } }
                         tbody {
-                            for secret in list {
+                            for secret in list.iter().filter(|s| s.key.to_lowercase().contains(&filter().trim().to_lowercase())) {
                                 SecretRow {
                                     key: "{secret.key}-{refresh()}", secret: secret.clone(), environments: envs.clone(),
                                     project_id: project.id.clone(), project_slug: project.slug.clone(),
@@ -419,12 +434,18 @@ fn SecretRow(
     rsx! {
         tr {
             td { class: "secret-name",
-                code { class: "font-mono text-sm break-all font-medium", "{secret.key}" }
-                if let Some(note) = &secret.note { p { class: "text-xs text-base-content/70", "{note}" } }
-                div { class: "flex flex-wrap gap-1 mt-1",
-                    Link { to: Route::SecretDetail { slug: project_slug.clone(), secret: secret.key.clone() }, class: "btn btn-ghost btn-sm", "History" }
-                    button { class: "btn btn-ghost btn-sm", onclick: { let secret = secret.clone(); move |_| on_settings.call(secret.clone()) }, "Settings" }
+                div { class: "flex items-center gap-1 min-w-0",
+                    code { class: "font-mono text-sm break-all font-medium mr-auto", "{secret.key}" }
+                    Link { to: Route::SecretDetail { slug: project_slug.clone(), secret: secret.key.clone() },
+                        class: "btn btn-ghost btn-xs btn-square text-base-content/60", title: "History", aria_label: "History of {secret.key}",
+                        Icon { icon: LdHistory, width: 14, height: 14 }
+                    }
+                    button { class: "btn btn-ghost btn-xs btn-square text-base-content/60", title: "Settings", aria_label: "Settings for {secret.key}",
+                        onclick: { let secret = secret.clone(); move |_| on_settings.call(secret.clone()) },
+                        Icon { icon: LdSettings, width: 14, height: 14 }
+                    }
                 }
+                if let Some(note) = &secret.note { p { class: "text-xs text-base-content/70", "{note}" } }
             }
             for env in environments {
                 td { "data-label": "{env.name}",
@@ -432,15 +453,25 @@ fn SecretRow(
                         if secret.set_in.contains(&env.id) {
                             if revealed().is_some_and(|(id, _)| id == env.id) {
                                 code { class: "font-mono text-xs break-all", {revealed().map(|(_, value)| value).unwrap_or_default()} }
-                                button { class: "btn btn-ghost btn-sm", onclick: move |_| revealed.set(None), "Hide" }
+                                button { class: "btn btn-ghost btn-xs btn-square", title: "Hide", aria_label: format!("Hide {} in {}", secret.key, env.name), onclick: move |_| revealed.set(None),
+                                    Icon { icon: LdEyeOff, width: 14, height: 14 }
+                                }
                             } else {
+                                span { class: "font-mono text-sm text-base-content/60", "aria-hidden": "true", "••••••" }
                                 RevealButton { project_id: project_id.clone(), secret_key: secret.key.clone(), environment_id: env.id.clone(), revealed }
                             }
-                        } else { span { class: "text-sm text-base-content/60", "Not set" } }
-                        button { class: "btn btn-ghost btn-sm text-primary",
+                        } else { span { class: "text-sm text-base-content/40", "aria-hidden": "true", "—" } }
+                        button {
+                            class: if secret.set_in.contains(&env.id) { "btn btn-ghost btn-xs btn-square" } else { "btn btn-ghost btn-xs text-primary" },
+                            title: if secret.set_in.contains(&env.id) { "Edit" } else { "Set value" },
                             aria_label: format!("{} {} in {}", if secret.set_in.contains(&env.id) { "Edit" } else { "Set" }, secret.key, env.name),
                             onclick: { let target = SecretTarget { key: secret.key.clone(), environment_id: env.id.clone(), replacing: secret.set_in.contains(&env.id) }; move |_| on_edit.call(target.clone()) },
-                            if secret.set_in.contains(&env.id) { "Edit" } else { "Set value" }
+                            if secret.set_in.contains(&env.id) {
+                                Icon { icon: LdPencil, width: 14, height: 14 }
+                            } else {
+                                Icon { icon: LdPlus, width: 14, height: 14 }
+                                "Set"
+                            }
                         }
                     }
                 }
@@ -553,7 +584,9 @@ fn RevealButton(
     let org = use_context::<SelectedOrg>().0;
     rsx! {
         button {
-            class: "btn btn-ghost btn-sm",
+            class: "btn btn-ghost btn-xs btn-square",
+            title: crate::i18n::tr("Reveal"),
+            aria_label: format!("{} {secret_key}", crate::i18n::tr("Reveal")),
             onclick: move |_| {
                 let project_id = project_id.clone();
                 let secret_key = secret_key.clone();
@@ -566,7 +599,7 @@ fn RevealButton(
                     }
                 });
             },
-            {crate::i18n::tr("Reveal")}
+            Icon { icon: LdEye, width: 14, height: 14 }
         }
     }
 }
