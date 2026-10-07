@@ -8,3 +8,6 @@
 /artifacts/
 **/__pycache__/
 *.py[cod]
+
+# Agent worktrees
+.claude/worktrees/
