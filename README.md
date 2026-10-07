@@ -76,6 +76,10 @@ Set `ENVEIL_SERVER` once (`set -Ux ENVEIL_SERVER https://enveil.example` in
 fish) and `init`, `login`, `logout` and `projects` use it from any directory.
 A project's `.enveil.toml` still wins inside that project.
 
+Every command takes `-p/--project` and `--server` to override the file, and
+with `-p` none is needed: `enveil run -p accounts -- bunx some-mcp` works from
+any directory, which suits an MCP server launched from an unrelated repo.
+
 `ENVEIL_TOKEN` takes precedence over the keychain, so an agent or script given
 a machine identity (`evl_…`, from the dashboard) acts as that identity rather
 than as the person who logged in.

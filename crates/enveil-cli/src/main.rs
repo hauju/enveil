@@ -27,6 +27,14 @@ struct Cli {
     #[arg(short, long, global = true)]
     environment: Option<String>,
 
+    /// Project slug, overriding the one in .enveil.toml.
+    #[arg(short, long, global = true)]
+    project: Option<String>,
+
+    /// Server URL, overriding .enveil.toml and ENVEIL_SERVER.
+    #[arg(long, global = true)]
+    server: Option<String>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -34,29 +42,23 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Write .enveil.toml for a project in this directory.
+    ///
+    /// Takes the project from `--project` and the server from `--server`,
+    /// then ENVEIL_SERVER, then http://localhost:8080.
     Init {
-        #[arg(long)]
-        project: String,
         #[arg(long, default_value = "dev")]
         environment: String,
-        #[arg(long, env = "ENVEIL_SERVER", default_value = "http://localhost:8080")]
-        server: String,
         /// Create the project on the server if it does not exist yet.
         #[arg(long)]
         create: bool,
     },
     /// Sign in through the browser and keep the token in the OS keychain.
-    Login {
-        /// Server to sign in to; defaults to the one in .enveil.toml, then
-        /// to ENVEIL_SERVER.
-        #[arg(long)]
-        server: Option<String>,
-    },
+    ///
+    /// Signs in to `--server`, else the one in .enveil.toml, else
+    /// ENVEIL_SERVER.
+    Login,
     /// Remove the token `login` stored for a server.
-    Logout {
-        #[arg(long)]
-        server: Option<String>,
-    },
+    Logout,
     /// List the projects this credential can reach.
     Projects,
     /// List the environments of the configured project.
@@ -157,20 +159,17 @@ enum Command {
     },
 }
 
-/// The server for a command that does not need a project: `--server`, then
-/// the enclosing `.enveil.toml`, then `ENVEIL_SERVER`. A project's own file
-/// wins over the environment so a project pinned to another deployment stays
-/// pointed at it.
+/// The server for a command that does not need a project, by
+/// [`config::server`].
 fn resolve_server(flag: Option<String>) -> Result<String> {
-    if let Some(server) = flag {
-        return Ok(server);
-    }
-    if let Ok((config, _)) = ProjectConfig::find(&std::env::current_dir()?) {
-        return Ok(config.server);
-    }
-    std::env::var("ENVEIL_SERVER")
+    let found = ProjectConfig::find(&std::env::current_dir()?)
         .ok()
-        .context("pass --server, set ENVEIL_SERVER, or run this inside a project with .enveil.toml")
+        .flatten();
+    config::server(
+        flag,
+        found.as_ref().map(|(config, _)| config),
+        std::env::var("ENVEIL_SERVER").ok(),
+    )
 }
 
 #[tokio::main]
@@ -179,9 +178,7 @@ async fn main() -> Result<()> {
 
     // `init` is the one command that runs without an existing config.
     if let Command::Init {
-        project,
         environment,
-        server,
         create,
     } = &cli.command
     {
@@ -189,7 +186,14 @@ async fn main() -> Result<()> {
         if path.exists() {
             bail!("{} already exists", path.display());
         }
-        let mut project = project.clone();
+        let Some(mut project) = cli.project.clone() else {
+            bail!("Pass the project to create the file for: `enveil init --project <project>`.");
+        };
+        let server = &cli
+            .server
+            .clone()
+            .or_else(|| std::env::var("ENVEIL_SERVER").ok())
+            .unwrap_or_else(|| "http://localhost:8080".to_string());
         if *create {
             let client = Client::new(server, config::token(server).await?)?;
             if client.projects().await?.iter().all(|p| p.slug != project) {
@@ -219,9 +223,9 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    if let Command::Login { server } | Command::Logout { server } = &cli.command {
-        let server = resolve_server(server.clone())?;
-        if matches!(cli.command, Command::Login { .. }) {
+    if let Command::Login | Command::Logout = &cli.command {
+        let server = resolve_server(cli.server.clone())?;
+        if matches!(cli.command, Command::Login) {
             login::login(&server).await?;
         } else if login::logout(&server)? {
             println!("Signed out of {server}.");
@@ -233,7 +237,7 @@ async fn main() -> Result<()> {
 
     // `projects` needs a server but no project, so it runs anywhere.
     if let Command::Projects = cli.command {
-        let server = resolve_server(None)?;
+        let server = resolve_server(cli.server.clone())?;
         let client = Client::new(&server, config::token(&server).await?)?;
         for project in client.projects().await? {
             println!("{}\t{}", project.slug, project.name);
@@ -241,19 +245,27 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    let (config, path) = ProjectConfig::find(&std::env::current_dir()?)?;
-    let environment = cli
-        .environment
-        .clone()
-        .unwrap_or_else(|| config.environment.clone());
-    let client = Client::new(&config.server, config::token(&config.server).await?)?;
-    let project = config.project.as_str();
+    let cwd = std::env::current_dir()?;
+    let found = ProjectConfig::find(&cwd)?;
+    let resolved = config::resolve(
+        cli.server.clone(),
+        cli.project.clone(),
+        cli.environment.clone(),
+        found.as_ref().map(|(config, _)| config),
+        std::env::var("ENVEIL_SERVER").ok(),
+    )?;
+    // Without a file, the current directory stands in for the file's.
+    let path = found
+        .as_ref()
+        .map_or_else(|| cwd.join(config::FILE_NAME), |(_, path)| path.clone());
+    let environment = resolved.environment;
+    let client = Client::new(&resolved.server, config::token(&resolved.server).await?)?;
+    let project = resolved.project.as_str();
 
     match cli.command {
-        Command::Init { .. }
-        | Command::Login { .. }
-        | Command::Logout { .. }
-        | Command::Projects => unreachable!("handled above"),
+        Command::Init { .. } | Command::Login | Command::Logout | Command::Projects => {
+            unreachable!("handled above")
+        }
 
         Command::Environments => {
             for environment in client.environments(project).await? {
@@ -452,7 +464,10 @@ async fn main() -> Result<()> {
                 .collect();
             names.sort();
             for name in names {
-                match import_target(&name, &config.environment, &known) {
+                let default = found
+                    .as_ref()
+                    .map_or("dev", |(c, _)| c.environment.as_str());
+                match import_target(&name, default, &known) {
                     Some(target) => {
                         println!("== {name} -> {project}/{target}");
                         push_file(&client, project, &target, &dir.join(&name), dry_run).await?;

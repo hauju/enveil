@@ -44,13 +44,18 @@ pass it for a real deployment unless `ENVEIL_SERVER` is set. `login`,
 `logout` and `projects` work outside a project: they use `--server`, then the
 enclosing `.enveil.toml`, then `$ENVEIL_SERVER`.
 
+Without a `.enveil.toml`, name the project with `-p <project>` and the server
+with `--server <url>` (or `$ENVEIL_SERVER`); the environment defaults to
+`dev`. Either flag also overrides the file when there is one.
+
 Credential order: `ENVEIL_TOKEN` (a machine identity, `evl_…`) → keychain →
 GitHub Actions OIDC. `login` opens a browser, so if you have no credential,
 ask the user to run `! enveil login` rather than attempting it yourself.
 
 ## Everyday commands
 
-All take `-e <env>` to override the default environment.
+All take `-e <env>`, `-p <project>` and `--server <url>` to override the
+`.enveil.toml` values.
 
 ```sh
 enveil list                         # key names only
@@ -107,6 +112,20 @@ it prints (key, method, host, path) is safe to show.
 fails with a 404, the server is older than the CLI. Fall back to plain `run`
 and tell the user.
 
+## MCP servers
+
+Wrap the MCP server process, not `claude`, so the agent's shell never sees
+the keys. Prefer `--proxy` with `enveil hosts`, since an MCP server talks to
+one API host:
+
+```json
+"dataforseo": {
+  "command": "enveil",
+  "args": ["run", "-p", "accounts", "--proxy", "--", "bunx", "dataforseo-mcp"],
+  "env": {"ENVEIL_SERVER": "https://enveil.oxidt.com"}
+}
+```
+
 ## Moving a repo onto enveil
 
 ```sh
@@ -151,7 +170,7 @@ anything else. Prefer `run` whenever the tool accepts environment variables.
 
 | Message | Meaning |
 | --- | --- |
-| `No .enveil.toml found` | Run `enveil init` in the repo root |
+| `No .enveil.toml found` | Run `enveil init` in the repo root, or pass `-p <project>` |
 | `No credential` | User must `enveil login`, or set `ENVEIL_TOKEN` |
 | Project or secret "not found" | Also what you get for a project the credential has no scope for. Check `enveil projects` before assuming it's missing |
 | 429 / read budget exceeded | Reading too fast. Stop and tell the user; don't retry in a loop |

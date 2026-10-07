@@ -30,7 +30,7 @@ impl ProjectConfig {
     ///
     /// Walking up matters for monorepos and for running a command from a
     /// subdirectory, which is where people actually are.
-    pub fn find(start: &Path) -> Result<(ProjectConfig, PathBuf)> {
+    pub fn find(start: &Path) -> Result<Option<(ProjectConfig, PathBuf)>> {
         for dir in start.ancestors() {
             let candidate = dir.join(FILE_NAME);
             if candidate.is_file() {
@@ -38,10 +38,10 @@ impl ProjectConfig {
                     .with_context(|| format!("reading {}", candidate.display()))?;
                 let config: ProjectConfig = toml::from_str(&text)
                     .with_context(|| format!("parsing {}", candidate.display()))?;
-                return Ok((config, candidate));
+                return Ok(Some((config, candidate)));
             }
         }
-        bail!("No {FILE_NAME} found here or in any parent directory. Run `enveil init` first.")
+        Ok(None)
     }
 
     pub fn write(&self, path: &Path) -> Result<()> {
@@ -49,6 +49,54 @@ impl ProjectConfig {
         std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
         Ok(())
     }
+}
+
+/// What a project command runs against.
+#[derive(Debug, PartialEq)]
+pub struct Resolved {
+    pub server: String,
+    pub project: String,
+    pub environment: String,
+}
+
+/// The server: `--server`, then `.enveil.toml`, then `ENVEIL_SERVER`. A
+/// project's own file wins over the environment so a project pinned to another
+/// deployment stays pointed at it.
+pub fn server(
+    flag: Option<String>,
+    config: Option<&ProjectConfig>,
+    env: Option<String>,
+) -> Result<String> {
+    flag.or_else(|| config.map(|c| c.server.clone()))
+        .or(env)
+        .context("pass --server, set ENVEIL_SERVER, or run this inside a project with .enveil.toml")
+}
+
+/// Resolve a project command's target: the command line, then `.enveil.toml`.
+///
+/// The file is optional, so a command launched from an unrelated directory,
+/// such as an MCP server, can name its project with `-p`. A file that is
+/// present still fills in whatever the command line left out.
+pub fn resolve(
+    server_flag: Option<String>,
+    project: Option<String>,
+    environment: Option<String>,
+    config: Option<&ProjectConfig>,
+    env_server: Option<String>,
+) -> Result<Resolved> {
+    let Some(project) = project.or_else(|| config.map(|c| c.project.clone())) else {
+        bail!(
+            "No {FILE_NAME} found here or in any parent directory. Pass `-p <project>` or run \
+             `enveil init` first."
+        );
+    };
+    Ok(Resolved {
+        server: server(server_flag, config, env_server)?,
+        project,
+        environment: environment
+            .or_else(|| config.map(|c| c.environment.clone()))
+            .unwrap_or_else(|| "dev".to_string()),
+    })
 }
 
 /// Resolve the API token.
@@ -95,7 +143,7 @@ fn org() -> Option<String> {
         .ok()
         .or_else(|| {
             let cwd = std::env::current_dir().ok()?;
-            ProjectConfig::find(&cwd).ok()?.0.org
+            ProjectConfig::find(&cwd).ok()??.0.org
         })
         .map(|org| org.trim().to_string())
         .filter(|org| !org.is_empty())
@@ -195,5 +243,70 @@ mod tests {
             "https%3A%2F%2Fenveil.example%2F"
         );
         assert_eq!(urlencode("plain-value_1.0~"), "plain-value_1.0~");
+    }
+
+    fn file() -> ProjectConfig {
+        ProjectConfig {
+            server: "https://file.example".into(),
+            project: "from-file".into(),
+            environment: "staging".into(),
+            org: None,
+        }
+    }
+
+    fn flag(value: &str) -> Option<String> {
+        Some(value.to_string())
+    }
+
+    #[test]
+    fn the_command_line_beats_the_file() {
+        let resolved = resolve(
+            flag("https://flag.example"),
+            flag("from-flag"),
+            flag("prod"),
+            Some(&file()),
+            flag("https://env.example"),
+        )
+        .unwrap();
+        assert_eq!(
+            resolved,
+            Resolved {
+                server: "https://flag.example".into(),
+                project: "from-flag".into(),
+                environment: "prod".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn the_file_fills_in_what_the_command_line_left_out() {
+        let resolved = resolve(
+            None,
+            flag("from-flag"),
+            None,
+            Some(&file()),
+            flag("https://env.example"),
+        )
+        .unwrap();
+        assert_eq!(resolved.server, "https://file.example");
+        assert_eq!(resolved.project, "from-flag");
+        assert_eq!(resolved.environment, "staging");
+    }
+
+    #[test]
+    fn without_a_file_the_server_comes_from_the_environment() {
+        let resolved = resolve(None, flag("p"), None, None, flag("https://env.example")).unwrap();
+        assert_eq!(resolved.server, "https://env.example");
+        assert_eq!(resolved.environment, "dev");
+    }
+
+    #[test]
+    fn a_missing_project_or_server_says_how_to_supply_it() {
+        let error = resolve(None, None, None, None, flag("https://env.example")).unwrap_err();
+        assert!(error.to_string().contains("-p <project>"), "{error}");
+        let error = resolve(None, flag("p"), None, None, None).unwrap_err();
+        assert!(error.to_string().contains("--server"), "{error}");
+        assert!(error.to_string().contains("ENVEIL_SERVER"), "{error}");
+        assert!(error.to_string().contains(".enveil.toml"), "{error}");
     }
 }
