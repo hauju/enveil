@@ -6,7 +6,10 @@
 //! browser — and does not fill the audit trail with reads nobody asked for.
 
 use dioxus::prelude::*;
-use dioxus_free_icons::{Icon, icons::ld_icons::{LdEye, LdEyeOff, LdHistory, LdPencil, LdPlus, LdSettings}};
+use dioxus_free_icons::{
+    Icon,
+    icons::ld_icons::{LdEye, LdEyeOff, LdHistory, LdPencil, LdPlus, LdSettings},
+};
 
 use crate::orgs::SelectedOrg;
 

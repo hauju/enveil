@@ -1,14 +1,18 @@
 //! HTTP client for the enveil token API.
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+use crate::login::{self, Credential};
+
 pub struct Client {
     http: reqwest::Client,
     base: String,
-    token: String,
+    /// Replaced when a keychain login renews itself mid-command.
+    credential: Mutex<Credential>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -52,7 +56,7 @@ struct ApiError {
 }
 
 impl Client {
-    pub fn new(base: &str, token: String) -> Result<Self> {
+    pub fn new(base: &str, credential: Credential) -> Result<Self> {
         Ok(Self {
             http: reqwest::Client::builder()
                 .user_agent(concat!("enveil-cli/", env!("CARGO_PKG_VERSION")))
@@ -62,12 +66,52 @@ impl Client {
                 .timeout(std::time::Duration::from_secs(60))
                 .build()?,
             base: base.trim_end_matches('/').to_string(),
-            token,
+            credential: Mutex::new(credential),
         })
     }
 
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base)
+    }
+
+    fn credential(&self) -> Credential {
+        self.credential.lock().expect("credential lock").clone()
+    }
+
+    async fn renew(&self) -> Result<()> {
+        let renewed = login::renew(&self.http, &self.base, &self.credential()).await?;
+        *self.credential.lock().expect("credential lock") = renewed;
+        Ok(())
+    }
+
+    /// Send with the current access token. A keychain login renews first when
+    /// it is about to expire, so a long-lived process never sees the 401, and
+    /// once more if the server refuses the token anyway, then retries.
+    async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        if login::needs_refresh(&self.credential(), chrono::Utc::now()) {
+            // Not fatal while the old token still works; a 401 below retries.
+            let _ = self.renew().await;
+        }
+        let retry = request.try_clone();
+        let response = request
+            .bearer_auth(&self.credential().access)
+            .send()
+            .await
+            .context("contacting the server")?;
+        if response.status() != reqwest::StatusCode::UNAUTHORIZED
+            || self.credential().refresh.is_none()
+        {
+            return Ok(response);
+        }
+        let Some(retry) = retry else {
+            return Ok(response);
+        };
+        self.renew().await?;
+        retry
+            .bearer_auth(&self.credential().access)
+            .send()
+            .await
+            .context("contacting the server")
     }
 
     /// Turn a non-2xx response into the message the server sent.
@@ -92,12 +136,8 @@ impl Client {
 
     pub async fn projects(&self) -> Result<Vec<Project>> {
         let response = self
-            .http
-            .get(self.url("/api/v1/projects"))
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .context("contacting the server")?;
+            .send(self.http.get(self.url("/api/v1/projects")))
+            .await?;
         Ok(Self::check(response, "listing projects")
             .await?
             .json()
@@ -107,13 +147,12 @@ impl Client {
     /// Create a project; the server picks the slug, which it returns.
     pub async fn create_project(&self, name: &str) -> Result<Project> {
         let response = self
-            .http
-            .post(self.url("/api/v1/projects"))
-            .bearer_auth(&self.token)
-            .json(&serde_json::json!({ "name": name }))
-            .send()
-            .await
-            .context("contacting the server")?;
+            .send(
+                self.http
+                    .post(self.url("/api/v1/projects"))
+                    .json(&serde_json::json!({ "name": name })),
+            )
+            .await?;
         Ok(Self::check(response, &format!("creating project {name}"))
             .await?
             .json()
@@ -122,12 +161,11 @@ impl Client {
 
     pub async fn environments(&self, project: &str) -> Result<Vec<Environment>> {
         let response = self
-            .http
-            .get(self.url(&format!("/api/v1/projects/{project}/environments")))
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .context("contacting the server")?;
+            .send(
+                self.http
+                    .get(self.url(&format!("/api/v1/projects/{project}/environments"))),
+            )
+            .await?;
         Ok(Self::check(response, "listing environments")
             .await?
             .json()
@@ -136,14 +174,10 @@ impl Client {
 
     pub async fn secrets(&self, project: &str, environment: &str) -> Result<Vec<Secret>> {
         let response = self
-            .http
-            .get(self.url(&format!(
+            .send(self.http.get(self.url(&format!(
                 "/api/v1/projects/{project}/environments/{environment}/secrets"
-            )))
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .context("contacting the server")?;
+            ))))
+            .await?;
         Ok(Self::check(response, "listing secrets")
             .await?
             .json()
@@ -160,14 +194,10 @@ impl Client {
         environment: &str,
     ) -> Result<BTreeMap<String, String>> {
         let response = self
-            .http
-            .get(self.url(&format!(
+            .send(self.http.get(self.url(&format!(
                 "/api/v1/projects/{project}/environments/{environment}/export"
-            )))
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .context("contacting the server")?;
+            ))))
+            .await?;
         let text = Self::check(response, "exporting the environment")
             .await?
             .text()
@@ -178,12 +208,9 @@ impl Client {
     /// Metadata only: this endpoint never returns plaintext values.
     pub async fn proxy_secrets(&self, project: &str, environment: &str) -> Result<Vec<Secret>> {
         let response = self
-            .http
-            .get(self.url(&format!(
+            .send(self.http.get(self.url(&format!(
                 "/api/v1/projects/{project}/environments/{environment}/proxy"
-            )))
-            .bearer_auth(&self.token)
-            .send()
+            ))))
             .await?;
         Ok(Self::check(response, "reading proxy metadata")
             .await?
@@ -200,7 +227,7 @@ impl Client {
             &self.url(&format!(
                 "/api/v1/projects/{project}/environments/{environment}/proxy"
             )),
-            self.token.clone(),
+            self.credential().access,
         )?)
     }
 
@@ -208,29 +235,24 @@ impl Client {
     /// environment of the project.
     pub async fn set_proxy_hosts(&self, project: &str, key: &str, hosts: &[String]) -> Result<()> {
         let response = self
-            .http
-            .put(self.url(&format!(
-                "/api/v1/projects/{project}/secrets/{key}/proxy-hosts"
-            )))
-            .bearer_auth(&self.token)
-            .json(&serde_json::json!({ "hosts": hosts }))
-            .send()
-            .await
-            .context("contacting the server")?;
+            .send(
+                self.http
+                    .put(self.url(&format!(
+                        "/api/v1/projects/{project}/secrets/{key}/proxy-hosts"
+                    )))
+                    .json(&serde_json::json!({ "hosts": hosts })),
+            )
+            .await?;
         Self::check(response, &format!("setting the proxy hosts of {key}")).await?;
         Ok(())
     }
 
     pub async fn get(&self, project: &str, environment: &str, key: &str) -> Result<String> {
         let response = self
-            .http
-            .get(self.url(&format!(
+            .send(self.http.get(self.url(&format!(
                 "/api/v1/projects/{project}/environments/{environment}/secrets/{key}"
-            )))
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .context("contacting the server")?;
+            ))))
+            .await?;
         let value: SecretValue = Self::check(response, &format!("reading {key}"))
             .await?
             .json()
@@ -246,15 +268,14 @@ impl Client {
         value: &str,
     ) -> Result<()> {
         let response = self
-            .http
-            .put(self.url(&format!(
-                "/api/v1/projects/{project}/environments/{environment}/secrets/{key}"
-            )))
-            .bearer_auth(&self.token)
-            .json(&serde_json::json!({ "value": value }))
-            .send()
-            .await
-            .context("contacting the server")?;
+            .send(
+                self.http
+                    .put(self.url(&format!(
+                        "/api/v1/projects/{project}/environments/{environment}/secrets/{key}"
+                    )))
+                    .json(&serde_json::json!({ "value": value })),
+            )
+            .await?;
         Self::check(response, &format!("writing {key}")).await?;
         Ok(())
     }
@@ -266,14 +287,10 @@ impl Client {
         key: &str,
     ) -> Result<Vec<Version>> {
         let response = self
-            .http
-            .get(self.url(&format!(
+            .send(self.http.get(self.url(&format!(
                 "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/versions"
-            )))
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .context("contacting the server")?;
+            ))))
+            .await?;
         Ok(
             Self::check(response, &format!("reading the history of {key}"))
                 .await?
@@ -293,16 +310,10 @@ impl Client {
         struct Restored {
             version: i32,
         }
-        let response = self
-            .http
-            .post(self.url(&format!(
+        let response = self.send(self.http            .post(self.url(&format!(
                 "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/rollback"
             )))
-            .bearer_auth(&self.token)
-            .json(&serde_json::json!({ "version": version }))
-            .send()
-            .await
-            .context("contacting the server")?;
+            .json(&serde_json::json!({ "version": version }))).await?;
         let restored: Restored = Self::check(response, &format!("rolling back {key}"))
             .await?
             .json()
@@ -312,14 +323,10 @@ impl Client {
 
     pub async fn delete(&self, project: &str, environment: &str, key: &str) -> Result<()> {
         let response = self
-            .http
-            .delete(self.url(&format!(
+            .send(self.http.delete(self.url(&format!(
                 "/api/v1/projects/{project}/environments/{environment}/secrets/{key}"
-            )))
-            .bearer_auth(&self.token)
-            .send()
-            .await
-            .context("contacting the server")?;
+            ))))
+            .await?;
         Self::check(response, &format!("deleting {key}")).await?;
         Ok(())
     }

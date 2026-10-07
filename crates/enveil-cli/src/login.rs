@@ -7,11 +7,18 @@
 //! challenge, and catches the code on `127.0.0.1`. The token never touches a
 //! file or the shell environment, so a child process cannot inherit it by
 //! accident.
+//!
+//! Alongside the access token the keychain holds a refresh token, which the
+//! client trades for a new pair when the access token is about to expire or is
+//! refused. The session therefore lasts while the CLI is used, and only a login
+//! left unused for the refresh token's lifetime needs the browser again.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::{DateTime, Utc};
 use rand::RngCore;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -21,21 +28,150 @@ const KEYCHAIN_SERVICE: &str = "enveil";
 /// API and has no business connecting an MCP client.
 const SCOPE: &str = "api";
 
+/// Renew this long before the access token expires, so a process started just
+/// before expiry does not run into the 401.
+const RENEW_BEFORE: chrono::TimeDelta = chrono::TimeDelta::hours(24);
+
+/// What a request authenticates with. Only a keychain login carries `refresh`;
+/// `ENVEIL_TOKEN` and OIDC tokens are [`Credential::bare`] and never renew.
+///
+/// Stored in the keychain as JSON. No `Debug`, so a token cannot end up in an
+/// error message by formatting this.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Credential {
+    pub access: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<String>,
+    /// The OAuth client the refresh token was issued to; the server checks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+impl Credential {
+    /// A token that cannot be renewed.
+    pub fn bare(access: String) -> Self {
+        Self {
+            access,
+            refresh: None,
+            client_id: None,
+            expires_at: None,
+        }
+    }
+}
+
+/// Read a keychain entry. Logins from before refresh tokens stored the access
+/// token as a plain string; those still work until it expires.
+fn parse_entry(raw: &str) -> Credential {
+    serde_json::from_str(raw).unwrap_or_else(|_| Credential::bare(raw.to_string()))
+}
+
+/// Whether to renew before the next request: only a renewable login, and only
+/// once its access token is close to expiry.
+pub fn needs_refresh(credential: &Credential, now: DateTime<Utc>) -> bool {
+    credential.refresh.is_some()
+        && credential
+            .expires_at
+            .is_some_and(|expires_at| expires_at - now < RENEW_BEFORE)
+}
+
 fn entry(server: &str) -> Result<keyring::Entry> {
     keyring::Entry::new(KEYCHAIN_SERVICE, server.trim_end_matches('/'))
         .context("opening the keychain")
 }
 
-/// The token stored for this server, if any.
-pub fn stored_token(server: &str) -> Result<Option<String>> {
+/// The credential stored for this server, if any.
+pub fn stored_token(server: &str) -> Result<Option<Credential>> {
     match entry(server)?.get_password() {
-        Ok(token) => Ok(Some(token)),
+        Ok(raw) => Ok(Some(parse_entry(&raw))),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(e).context("reading the keychain"),
     }
 }
 
+fn store(server: &str, credential: &Credential) -> Result<()> {
+    entry(server)?
+        .set_password(&serde_json::to_string(credential)?)
+        .context("saving the token to the keychain")
+}
+
+/// The `/oauth/token` response.
+#[derive(Deserialize)]
+struct Token {
+    access_token: String,
+    refresh_token: Option<String>,
+    expires_in: Option<i64>,
+}
+
+impl Token {
+    fn into_credential(self, client_id: &str) -> Credential {
+        Credential {
+            access: self.access_token,
+            refresh: self.refresh_token,
+            client_id: Some(client_id.to_string()),
+            expires_at: self
+                .expires_in
+                .map(|seconds| Utc::now() + chrono::TimeDelta::seconds(seconds)),
+        }
+    }
+}
+
+/// Trade the stored refresh token for a new pair and keep it in the keychain.
+///
+/// Serialized across processes by a lock file: an MCP client starts all its
+/// `enveil run` wrappers at once, and two of them presenting the same refresh
+/// token looks like a replay to the server, which then ends the session. The
+/// one that waited finds the pair the first one stored and uses that.
+pub async fn renew(http: &reqwest::Client, server: &str, held: &Credential) -> Result<Credential> {
+    let server = server.trim_end_matches('/');
+    let expired = || anyhow!("Session expired. Run `enveil login`.");
+
+    use etcetera::BaseStrategy;
+    let dir = etcetera::choose_base_strategy()
+        .context("finding the config directory")?
+        .config_dir()
+        .join("enveil");
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let lock = std::fs::File::create(dir.join("login.lock")).context("opening the login lock")?;
+    lock.lock().context("waiting for the login lock")?;
+
+    let current = stored_token(server)?.ok_or_else(expired)?;
+    if current.access != held.access && !needs_refresh(&current, Utc::now()) {
+        return Ok(current);
+    }
+    let (Some(refresh), Some(client_id)) =
+        (current.refresh.as_deref(), current.client_id.as_deref())
+    else {
+        return Err(expired());
+    };
+
+    let response = http
+        .post(format!("{server}/oauth/token"))
+        .form(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh),
+            ("client_id", client_id),
+        ])
+        .send()
+        .await
+        .context("contacting the server")?;
+    if !response.status().is_success() {
+        return Err(expired());
+    }
+    let renewed = response
+        .json::<Token>()
+        .await
+        .map_err(|_| expired())?
+        .into_credential(client_id);
+    store(server, &renewed)?;
+    Ok(renewed)
+}
+
 /// Forget the token stored for this server. Returns whether there was one.
+///
+/// Local only: the server has no revocation endpoint, so the refresh token
+/// stays valid there until it expires unused.
 pub fn logout(server: &str) -> Result<bool> {
     match entry(server)?.delete_credential() {
         Ok(()) => Ok(true),
@@ -94,10 +230,6 @@ pub async fn login(server: &str) -> Result<()> {
 
     let code = wait_for_code(&listener, &state).await?;
 
-    #[derive(serde::Deserialize)]
-    struct Token {
-        access_token: String,
-    }
     let token: Token = http
         .post(format!("{server}/oauth/token"))
         .form(&[
@@ -115,10 +247,11 @@ pub async fn login(server: &str) -> Result<()> {
         .json()
         .await?;
 
-    entry(server)?
-        .set_password(&token.access_token)
-        .context("saving the token to the keychain")?;
-    println!("Signed in to {server}. The token is in your keychain; it expires in 30 days.");
+    store(server, &token.into_credential(&client.client_id))?;
+    println!(
+        "Signed in to {server}. The token is in your keychain; it renews itself while in use \
+         and expires after 90 days unused."
+    );
     Ok(())
 }
 
@@ -204,4 +337,66 @@ fn random_token() -> String {
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn renewable(expires_at: DateTime<Utc>) -> Credential {
+        Credential {
+            access: "oat_access".to_string(),
+            refresh: Some("refresh".to_string()),
+            client_id: Some("client".to_string()),
+            expires_at: Some(expires_at),
+        }
+    }
+
+    #[test]
+    fn a_plain_entry_from_an_older_login_loads_as_access_only() {
+        let credential = parse_entry("oat_legacy");
+        assert_eq!(credential.access, "oat_legacy");
+        assert!(credential.refresh.is_none() && credential.expires_at.is_none());
+    }
+
+    #[test]
+    fn a_json_entry_round_trips_with_its_expiry() {
+        let stored = renewable("2026-11-06T12:00:00Z".parse().unwrap());
+        let raw = serde_json::to_string(&stored).unwrap();
+        assert!(
+            raw.contains(r#""expires_at":"2026-11-06T12:00:00Z""#),
+            "{raw}"
+        );
+        assert!(parse_entry(&raw) == stored);
+
+        // The documented shape, without a client id, still parses.
+        let minimal = parse_entry(
+            r#"{"access":"oat_a","refresh":"r","expires_at":"2026-11-06T12:00:00+00:00"}"#,
+        );
+        assert_eq!(minimal.refresh.as_deref(), Some("r"));
+        assert!(minimal.expires_at.is_some());
+    }
+
+    #[test]
+    fn renews_only_a_refreshable_login_close_to_expiry() {
+        let now = Utc::now();
+        assert!(!needs_refresh(
+            &renewable(now + chrono::TimeDelta::days(29)),
+            now
+        ));
+        assert!(needs_refresh(
+            &renewable(now + chrono::TimeDelta::hours(23)),
+            now
+        ));
+        assert!(needs_refresh(
+            &renewable(now - chrono::TimeDelta::hours(1)),
+            now
+        ));
+
+        // Machine identities, OIDC tokens and pre-refresh logins never renew.
+        assert!(!needs_refresh(&Credential::bare("oat_x".to_string()), now));
+        let mut no_refresh = renewable(now);
+        no_refresh.refresh = None;
+        assert!(!needs_refresh(&no_refresh, now));
+    }
 }

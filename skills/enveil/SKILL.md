@@ -36,7 +36,7 @@ default environment. It is found in the current directory or any parent.
 ```sh
 enveil init --project my-app --environment dev --server https://enveil.oxidt.com
 enveil init --project my-app --create --server https://enveil.oxidt.com  # project doesn't exist yet
-enveil login        # browser sign-in, token in the OS keychain (30 days). The user must do this.
+enveil login        # browser sign-in, token in the OS keychain. Renews itself while the CLI is used; only 90 unused days need a new login. The user must do this.
 ```
 
 `--server` defaults to `$ENVEIL_SERVER`, else `http://localhost:8080`, so
@@ -172,6 +172,7 @@ anything else. Prefer `run` whenever the tool accepts environment variables.
 | --- | --- |
 | `No .enveil.toml found` | Run `enveil init` in the repo root, or pass `-p <project>` |
 | `No credential` | User must `enveil login`, or set `ENVEIL_TOKEN` |
+| `Session expired` | The login went 90 days unused or was revoked. User must `enveil login` |
 | Project or secret "not found" | Also what you get for a project the credential has no scope for. Check `enveil projects` before assuming it's missing |
 | 429 / read budget exceeded | Reading too fast. Stop and tell the user; don't retry in a loop |
 | 403 | The credential lacks write access for that environment |

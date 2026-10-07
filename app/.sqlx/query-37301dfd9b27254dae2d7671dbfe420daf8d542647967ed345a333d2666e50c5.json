@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT family_id FROM oauth_refresh_tokens WHERE token_hash = $1 AND revoked_at IS NOT NULL AND expires_at > NOW()",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "family_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "37301dfd9b27254dae2d7671dbfe420daf8d542647967ed345a333d2666e50c5"
+}

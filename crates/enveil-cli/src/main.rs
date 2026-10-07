@@ -635,10 +635,13 @@ async fn run_proxied(
     environment: &str,
     argv: &[String],
 ) -> Result<i32> {
+    let secrets = client.proxy_secrets(project, environment).await?;
+    // After a request, so a login close to expiry has renewed before its
+    // token is handed to the relay for the life of the child.
     let remote = client.remote_proxy(project, environment)?;
     let mut env = BTreeMap::new();
     let mut hosts = std::collections::HashSet::new();
-    for entry in client.proxy_secrets(project, environment).await? {
+    for entry in secrets {
         let placeholder = enveil_proxy::relay::placeholder(&entry.key, &remote.nonce);
         eprintln!(
             "enveil: {} is proxied on the server to {}",

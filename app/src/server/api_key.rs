@@ -164,7 +164,21 @@ pub async fn revoke(db: &Database, ctx: &OrgContext, key_id: Uuid) -> Result<boo
     )
     .execute(&db.pool)
     .await?;
-    Ok(res.rows_affected() > 0)
+    if res.rows_affected() == 0 {
+        return Ok(false);
+    }
+
+    // An OAuth client would otherwise use its refresh token to mint a
+    // replacement for the key just revoked, so the key's family ends with it.
+    sqlx::query!(
+        "UPDATE oauth_refresh_tokens SET revoked_at = NOW() \
+         WHERE revoked_at IS NULL \
+           AND family_id IN (SELECT family_id FROM oauth_refresh_tokens WHERE api_key_id = $1)",
+        key_id,
+    )
+    .execute(&db.pool)
+    .await?;
+    Ok(true)
 }
 
 /// Resolve a presented token to its (active) key entity, or `None` if it doesn't

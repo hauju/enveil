@@ -83,7 +83,7 @@ pub async fn register(state: AppState, Json(req): Json<RegisterRequest>) -> Resp
             "redirect_uris": entity.redirect_uris,
             "client_name": entity.client_name,
             "token_endpoint_auth_method": "none",
-            "grant_types": ["authorization_code"],
+            "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"],
         })),
     )

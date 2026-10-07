@@ -1,5 +1,5 @@
-//! Persistence for the OAuth authorization server: registered clients and
-//! single-use authorization codes.
+//! Persistence for the OAuth authorization server: registered clients,
+//! single-use authorization codes and rotating refresh tokens.
 //!
 //! Queries use the `query_as!` / `query!` macros, so column names and types are
 //! checked against the schema at compile time.
@@ -158,6 +158,124 @@ pub async fn take_code(db: &Database, code: &str) -> Result<Option<OAuthCodeEnti
     .fetch_optional(&db.pool)
     .await?;
     Ok(row)
+}
+
+/// A live refresh token, as claimed by [`rotate_refresh_token`].
+#[derive(Debug, Clone)]
+pub struct RefreshTokenEntity {
+    pub family_id: Uuid,
+    pub client_id: String,
+    pub user_id: Uuid,
+    pub org_id: Uuid,
+    pub scope: String,
+}
+
+/// A refresh token about to be issued. Named fields for the same reason as
+/// [`NewAuthorizationCode`].
+pub struct NewRefreshToken<'a> {
+    /// SHA-256 of the token (`crypto::hash_api_key`); the token itself is never
+    /// stored.
+    pub token_hash: &'a str,
+    /// Shared by every token rotated from the same consent.
+    pub family_id: Uuid,
+    pub client_id: &'a str,
+    pub user_id: Uuid,
+    pub org_id: Uuid,
+    pub scope: &'a str,
+    /// The access token issued alongside.
+    pub api_key_id: Uuid,
+    /// How long the token stays valid; applied against the database clock.
+    pub ttl_seconds: f64,
+}
+
+/// Store a refresh token.
+pub async fn insert_refresh_token(db: &Database, new: NewRefreshToken<'_>) -> Result<(), AppError> {
+    // Rotation leaves a revoked row per use. Once expired it can no longer be
+    // replayed into a family revocation, so sweep it like an abandoned code.
+    sqlx::query!("DELETE FROM oauth_refresh_tokens WHERE expires_at < NOW()")
+        .execute(&db.pool)
+        .await?;
+
+    sqlx::query!(
+        "INSERT INTO oauth_refresh_tokens \
+         (token_hash, family_id, client_id, user_id, org_id, scope, api_key_id, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW() + make_interval(secs => $8::float8))",
+        new.token_hash,
+        new.family_id,
+        new.client_id,
+        new.user_id,
+        new.org_id,
+        new.scope,
+        new.api_key_id,
+        new.ttl_seconds,
+    )
+    .execute(&db.pool)
+    .await?;
+    Ok(())
+}
+
+/// Atomically claim a live refresh token for `client_id` by revoking it, so
+/// concurrent refreshes with one token yield exactly one winner.
+///
+/// `None` covers unknown, expired, revoked and other-client tokens alike; ask
+/// [`revoked_refresh_family`] to tell a replay apart.
+pub async fn rotate_refresh_token(
+    db: &Database,
+    token_hash: &str,
+    client_id: &str,
+) -> Result<Option<RefreshTokenEntity>, AppError> {
+    let row = sqlx::query_as!(
+        RefreshTokenEntity,
+        "UPDATE oauth_refresh_tokens SET revoked_at = NOW() \
+         WHERE token_hash = $1 AND client_id = $2 \
+           AND revoked_at IS NULL AND expires_at > NOW() \
+         RETURNING family_id, client_id, user_id, org_id, scope",
+        token_hash,
+        client_id,
+    )
+    .fetch_optional(&db.pool)
+    .await?;
+    Ok(row)
+}
+
+/// The family of an unexpired refresh token that was already revoked: the
+/// signature of a replay.
+pub async fn revoked_refresh_family(
+    db: &Database,
+    token_hash: &str,
+) -> Result<Option<Uuid>, AppError> {
+    let family = sqlx::query_scalar!(
+        "SELECT family_id FROM oauth_refresh_tokens \
+         WHERE token_hash = $1 AND revoked_at IS NOT NULL AND expires_at > NOW()",
+        token_hash,
+    )
+    .fetch_optional(&db.pool)
+    .await?;
+    Ok(family)
+}
+
+/// Revoke every refresh token in a family and the access tokens issued with
+/// them. A replayed token means the chain leaked, so nothing minted from it
+/// should keep working.
+pub async fn revoke_refresh_family(db: &Database, family_id: Uuid) -> Result<(), AppError> {
+    let mut tx = db.pool.begin().await?;
+    sqlx::query!(
+        "UPDATE api_keys SET revoked_at = NOW() \
+         WHERE revoked_at IS NULL \
+           AND id IN (SELECT api_key_id FROM oauth_refresh_tokens WHERE family_id = $1)",
+        family_id,
+    )
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query!(
+        "UPDATE oauth_refresh_tokens SET revoked_at = NOW() \
+         WHERE family_id = $1 AND revoked_at IS NULL",
+        family_id,
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 #[cfg(test)]

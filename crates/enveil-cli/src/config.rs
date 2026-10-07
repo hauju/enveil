@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::login::Credential;
+
 pub const FILE_NAME: &str = ".enveil.toml";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,20 +109,20 @@ pub fn resolve(
 /// an OIDC token, one is fetched and exchanged for a short-lived identity —
 /// which is the point: a workflow then needs no stored credential at all, and
 /// the thing this tool manages stops having to be managed by hand in someone
-/// else's secret store.
-pub async fn token(server: &str) -> Result<String> {
+/// else's secret store. Only the keychain login can renew itself.
+pub async fn token(server: &str) -> Result<Credential> {
     if let Ok(token) = std::env::var("ENVEIL_TOKEN")
         && !token.trim().is_empty()
     {
-        return Ok(token.trim().to_string());
+        return Ok(Credential::bare(token.trim().to_string()));
     }
 
-    if let Some(token) = crate::login::stored_token(server)? {
-        return Ok(token);
+    if let Some(credential) = crate::login::stored_token(server)? {
+        return Ok(credential);
     }
 
     if let Some(federated) = github_actions_token(server).await? {
-        return Ok(federated);
+        return Ok(Credential::bare(federated));
     }
 
     bail!(
