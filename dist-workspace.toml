@@ -2,6 +2,7 @@
 members = ["cargo:."]
 
 # Config for 'dist'
+# Only enveil-cli is distributed; release on a `v<semver>` tag.
 [dist]
 # The preferred dist version to use in CI (Cargo.toml SemVer syntax)
 cargo-dist-version = "0.32.0"
@@ -23,5 +24,3 @@ dist = false
 pr-run-mode = "skip"
 # Build only enveil-cli, not the whole workspace (the server app is heavy)
 precise-builds = true
-# release.yml carries a hand-written tag-format comment on top
-allow-dirty = ["ci"]
