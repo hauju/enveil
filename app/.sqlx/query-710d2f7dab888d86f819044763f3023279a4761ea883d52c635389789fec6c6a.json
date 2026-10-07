@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.org_id, i.name,\n                  p.name as \"project_name?\", e.name as \"environment_name?\",\n                  refusal.secret_key as \"secret_key?\"\n           FROM machine_identities i\n           LEFT JOIN LATERAL (\n               SELECT a.project_id, a.environment_id, a.secret_key\n               FROM audit_events a\n               WHERE a.actor_kind = 'machine' AND a.actor_id = i.id AND a.action = $2\n               ORDER BY a.occurred_at DESC\n               LIMIT 1\n           ) refusal ON TRUE\n           LEFT JOIN projects p ON p.id = refusal.project_id\n           LEFT JOIN environments e ON e.id = refusal.environment_id\n           WHERE i.id = $1 AND i.revoked_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "project_name?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "environment_name?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "secret_key?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "710d2f7dab888d86f819044763f3023279a4761ea883d52c635389789fec6c6a"
+}

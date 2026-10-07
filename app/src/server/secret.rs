@@ -64,7 +64,15 @@ async fn meter(
             // Recorded, not just refused: an operator learns a runaway agent
             // happened from the trail, and a refusal that left no trace would
             // be the one nobody notices.
+            let actor = refusal.actor;
             audit::record(db, refusal).await;
+            // And told: a row in the trail is found by whoever goes looking,
+            // an email reaches the owners who did not know to look.
+            if let Principal::Machine(identity_id) = actor
+                && let Err(alert) = machine_identity::queue_throttle_alert(db, identity_id).await
+            {
+                tracing::error!(%alert, %identity_id, "could not queue the throttle alert");
+            }
             Err(error)
         }
     }
@@ -83,6 +91,8 @@ pub struct SecretSummary {
     /// Hosts `enveil run --proxy` may send this secret to. Empty means the
     /// secret is omitted from remote proxy mode.
     pub proxy_hosts: Vec<String>,
+    /// When the credential lapses, if it has a known lifetime.
+    pub expires_at: Option<Ts>,
 }
 
 /// A plaintext manifest entry, retained for older CLI clients.
@@ -444,6 +454,41 @@ pub async fn set_proxy_hosts(
     Ok(())
 }
 
+/// Set or clear when a secret's credential lapses.
+///
+/// Project-wide, like the proxy hosts. A changed expiry starts the reminders
+/// over, so a renewed key is warned about again before its new date; writing
+/// the same date leaves them where they were. Not audited: it widens nothing
+/// and discloses nothing, it only decides when people are reminded.
+pub async fn set_expiry(
+    db: &Database,
+    ctx: &OrgContext,
+    project_id: Uuid,
+    key: &str,
+    expires_at: Option<Ts>,
+) -> Result<(), AppError> {
+    ctx.require_role(Role::Member)?;
+    project::get(db, ctx, project_id).await?;
+
+    let updated = sqlx::query!(
+        r#"UPDATE secrets
+           SET expiry_notified_stage = CASE WHEN expires_at IS DISTINCT FROM $1
+                                            THEN 0 ELSE expiry_notified_stage END,
+               expires_at = $1, updated_at = NOW()
+           WHERE project_id = $2 AND key = $3"#,
+        expires_at as Option<Ts>,
+        project_id,
+        key
+    )
+    .execute(&db.pool)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(())
+}
+
 /// Secret metadata for a project. Decrypts nothing, so it is not an audited
 /// read: listing key names discloses no secret material.
 pub async fn list(
@@ -455,13 +500,13 @@ pub async fn list(
     project::get(db, ctx, project_id).await?;
 
     let rows = sqlx::query!(
-        r#"SELECT s.id, s.key, s.note, s.proxy_hosts,
+        r#"SELECT s.id, s.key, s.note, s.proxy_hosts, s.expires_at as "expires_at: Ts",
                   COALESCE(ARRAY_AGG(v.environment_id) FILTER (WHERE v.environment_id IS NOT NULL), '{}')
                     AS "set_in!: Vec<Uuid>"
            FROM secrets s
            LEFT JOIN secret_values v ON v.secret_id = s.id
            WHERE s.project_id = $1
-           GROUP BY s.id, s.key, s.note, s.proxy_hosts
+           GROUP BY s.id, s.key, s.note, s.proxy_hosts, s.expires_at
            ORDER BY s.key"#,
         project_id
     )
@@ -476,6 +521,7 @@ pub async fn list(
             note: row.note,
             set_in: row.set_in,
             proxy_hosts: row.proxy_hosts,
+            expires_at: row.expires_at,
         })
         .collect())
 }

@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Utc};
 use clap::{CommandFactory, Parser, Subcommand};
 
 use crate::client::Client;
@@ -77,6 +78,13 @@ enum Command {
         /// Also replace the hosts `run --proxy` may send it to (comma-separated).
         #[arg(long, value_delimiter = ',')]
         hosts: Option<Vec<String>>,
+        /// When the credential lapses: RFC 3339, or from now as 30d, 12w or 1y.
+        /// The owners are emailed a week before and once it has passed.
+        #[arg(long, value_parser = expiry_arg, conflicts_with = "no_expiry")]
+        expires: Option<DateTime<Utc>>,
+        /// Clear the expiry.
+        #[arg(long)]
+        no_expiry: bool,
     },
     /// Show or replace the hosts `run --proxy` may send a secret to.
     ///
@@ -295,6 +303,14 @@ async fn main() -> Result<()> {
                 if let Some(note) = secret.note {
                     line.push_str(&format!("\t{note}"));
                 }
+                if let Some(at) = secret.expires_at {
+                    let state = if at <= Utc::now() {
+                        "expired"
+                    } else {
+                        "expires"
+                    };
+                    line.push_str(&format!("\t{state} {}", at.format("%Y-%m-%d")));
+                }
                 println!("{line}");
             }
         }
@@ -305,13 +321,31 @@ async fn main() -> Result<()> {
             print!("{}", client.get(project, &environment, &key).await?);
         }
 
-        Command::Set { key, value, hosts } => {
+        Command::Set {
+            key,
+            value,
+            hosts,
+            expires,
+            no_expiry,
+        } => {
             let value = match value {
                 Some(value) => value,
                 None => read_value(&key)?,
             };
-            client.set(project, &environment, &key, &value).await?;
+            let expires_at = if no_expiry {
+                Some(None)
+            } else {
+                expires.map(Some)
+            };
+            client
+                .set(project, &environment, &key, &value, expires_at)
+                .await?;
             println!("Wrote {key} to {project}/{environment}.");
+            match expires_at {
+                Some(Some(at)) => println!("{key} expires {}.", at.format("%Y-%m-%d %H:%M UTC")),
+                Some(None) => println!("{key} no longer expires."),
+                None => {}
+            }
             if let Some(hosts) = hosts {
                 client.set_proxy_hosts(project, &key, &hosts).await?;
                 println!("{key} is proxied to {}.", hosts.join(", "));
@@ -543,7 +577,7 @@ async fn push_file(
     }
 
     for (key, value) in &changes {
-        client.set(project, environment, key, value).await?;
+        client.set(project, environment, key, value, None).await?;
     }
     println!(
         "\nWrote {} secret(s) to {project}/{environment}.",
@@ -776,6 +810,38 @@ fn render_example(keys: impl IntoIterator<Item = String>) -> String {
     keys.iter().map(|key| format!("{key}=\n")).collect()
 }
 
+/// `--expires`, against the clock now.
+fn expiry_arg(input: &str) -> Result<DateTime<Utc>, String> {
+    parse_expiry(input, Utc::now())
+}
+
+/// An RFC 3339 instant, or a span from `now` in days (`30d`), weeks (`12w`) or
+/// years (`1y`, counted as 365 days).
+fn parse_expiry(input: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, String> {
+    let input = input.trim();
+    let unit_days = match input.chars().last() {
+        Some('d') => 1,
+        Some('w') => 7,
+        Some('y') => 365,
+        _ => {
+            return DateTime::parse_from_rfc3339(input)
+                .map(|t| t.with_timezone(&Utc))
+                .map_err(|_| {
+                    format!(
+                        "expected an RFC 3339 time or a span like 30d, 12w or 1y, got {input:?}"
+                    )
+                });
+        }
+    };
+    let count: u32 = input[..input.len() - 1]
+        .parse()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| format!("expected a positive count before the unit, got {input:?}"))?;
+    now.checked_add_signed(chrono::Duration::days(i64::from(count) * unit_days))
+        .ok_or_else(|| format!("{input:?} is too far in the future"))
+}
+
 /// Read a secret value from a hidden prompt, or from stdin when it is piped.
 fn read_value(key: &str) -> Result<String> {
     use std::io::{IsTerminal, Read};
@@ -840,7 +906,33 @@ fn warn_if_unignored(written: &std::path::Path, config_path: &std::path::Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{import_target, is_template, render_example, write_private};
+    use super::{import_target, is_template, parse_expiry, render_example, write_private};
+
+    #[test]
+    fn an_expiry_is_a_span_from_now_or_an_rfc3339_time() {
+        let now = "2026-10-01T12:00:00Z".parse().unwrap();
+        let at = |input| parse_expiry(input, now).map(|t| t.to_rfc3339());
+        assert_eq!(at("30d").unwrap(), "2026-10-31T12:00:00+00:00");
+        assert_eq!(at("90d").unwrap(), "2026-12-30T12:00:00+00:00");
+        assert_eq!(at("12w").unwrap(), "2026-12-24T12:00:00+00:00");
+        assert_eq!(at("1y").unwrap(), "2027-10-01T12:00:00+00:00");
+        assert_eq!(
+            at("2027-01-31T09:00:00+01:00").unwrap(),
+            "2027-01-31T08:00:00+00:00"
+        );
+        for bad in [
+            "",
+            "d",
+            "0d",
+            "-3d",
+            "3m",
+            "1.5y",
+            "next week",
+            "2027-01-31",
+        ] {
+            assert!(at(bad).is_err(), "{bad:?} should be rejected");
+        }
+    }
 
     #[test]
     fn an_example_lists_each_key_once_sorted_with_no_value() {

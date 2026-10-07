@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::models::AppError;
 use crate::models::org::Role;
 use crate::server::db::Database;
+use crate::server::jobs;
 use crate::server::org_context::OrgContext;
 use crate::server::rate_limit::SharedRateLimiter;
 
@@ -271,6 +272,45 @@ pub async fn consume_read_budget(
 
     let limits = ReadLimits::resolve(row.max_reads_per_minute, row.max_reads_per_hour);
     consume(db, &identity_id.to_string(), limits, secrets).await
+}
+
+/// How long one throttle alert covers. An agent stuck in a loop is refused on
+/// every attempt; one email a day says so, one per attempt would bury it.
+pub const THROTTLE_ALERT_INTERVAL_HOURS: i32 = 24;
+
+/// Queue the email telling an identity's organization that it was throttled,
+/// unless one was queued within [`THROTTLE_ALERT_INTERVAL_HOURS`].
+///
+/// The check and the claim are one conditional UPDATE, so concurrent refusals
+/// race on the row and exactly one of them queues the job. The job is queued
+/// in the same transaction, so a claim never stands without its email.
+/// Returns whether this call queued it.
+pub async fn queue_throttle_alert(db: &Database, identity_id: Uuid) -> Result<bool, AppError> {
+    let mut tx = db.pool.begin().await?;
+    let claimed = sqlx::query!(
+        r#"UPDATE machine_identities SET throttle_alerted_at = NOW()
+           WHERE id = $1
+             AND (throttle_alerted_at IS NULL
+                  OR throttle_alerted_at <= NOW() - make_interval(hours => $2))"#,
+        identity_id,
+        THROTTLE_ALERT_INTERVAL_HOURS
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if claimed {
+        jobs::enqueue(
+            &mut tx,
+            None,
+            jobs::Task::IdentityThrottledAlert { identity_id },
+            Utc::now(),
+            None,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(claimed)
 }
 
 /// Charge `secrets` against the budget counted under `key`, refusing once
@@ -1034,5 +1074,98 @@ mod budget_tests {
         .await
         .unwrap();
         assert_eq!(exported.len(), 50);
+    }
+
+    async fn alerts_queued(db: &Database) -> i64 {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM background_jobs WHERE kind = 'identity_throttled_alert'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test]
+    async fn a_throttled_identity_alerts_its_owners_once_a_day(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let (ctx, project, dev, identity, master) = budgeted(&db, 1, Some(1)).await;
+        let actor = Principal::Machine(identity);
+        let read = || secret::get(&db, &ctx, actor, project, dev, "KEY_0", &master, None);
+
+        read().await.unwrap();
+        assert_eq!(alerts_queued(&db).await, 0, "a read within budget is quiet");
+
+        assert!(read().await.is_err());
+        assert_eq!(
+            alerts_queued(&db).await,
+            1,
+            "the first refusal queues one alert"
+        );
+
+        assert!(read().await.is_err());
+        assert_eq!(
+            alerts_queued(&db).await,
+            1,
+            "a second within 24 hours queues none"
+        );
+
+        sqlx::query(
+            "UPDATE machine_identities SET throttle_alerted_at = NOW() - INTERVAL '25 hours'",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        assert!(read().await.is_err());
+        assert_eq!(
+            alerts_queued(&db).await,
+            2,
+            "after the window a new one is queued"
+        );
+
+        // The alert names what was refused and where, resolved from the trail.
+        let alert = crate::server::notify::throttle_alert(&db, identity)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(alert.identity_name, "agent");
+        assert_eq!(alert.project_name.as_deref(), Some("Acme API"));
+        assert!(alert.environment_name.is_some());
+        assert_eq!(alert.secret_key.as_deref(), Some("KEY_0"));
+    }
+
+    #[sqlx::test]
+    async fn concurrent_refusals_queue_one_alert(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let (_ctx, _project, _dev, identity, _master) = budgeted(&db, 0, Some(1)).await;
+
+        let claims = (0..8).map(|_| {
+            let db = db.clone();
+            tokio::spawn(async move { queue_throttle_alert(&db, identity).await.unwrap() })
+        });
+        let mut won = 0;
+        for claim in claims {
+            won += usize::from(claim.await.unwrap());
+        }
+        assert_eq!(won, 1);
+        assert_eq!(alerts_queued(&db).await, 1);
+    }
+
+    #[sqlx::test]
+    async fn a_persons_throttled_token_queues_no_identity_alert(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let (ctx, project, dev, _identity, master) = budgeted(&db, 1, Some(1)).await;
+        let token_ctx = ctx.clone().metered("key:test".to_string());
+        let limits = ReadLimits::resolve(None, None);
+        consume(&db, "key:test", limits, limits.per_minute)
+            .await
+            .unwrap();
+
+        let actor = Principal::User(ctx.user_id());
+        assert!(
+            secret::get(&db, &token_ctx, actor, project, dev, "KEY_0", &master, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(alerts_queued(&db).await, 0);
     }
 }

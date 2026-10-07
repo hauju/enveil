@@ -38,6 +38,8 @@ pub struct SecretInfo {
     pub set_in: Vec<String>,
     /// Hosts `enveil run --proxy` may send this secret to.
     pub proxy_hosts: Vec<String>,
+    /// RFC 3339, when the credential lapses.
+    pub expires_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -217,6 +219,7 @@ pub async fn list_secrets(
             note: s.note,
             set_in: s.set_in.iter().map(uuid::Uuid::to_string).collect(),
             proxy_hosts: s.proxy_hosts,
+            expires_at: s.expires_at.map(|t| t.to_rfc3339()),
         })
         .collect())
 }
@@ -267,6 +270,25 @@ pub async fn set_proxy_hosts(
         None,
     )
     .await?;
+    Ok(())
+}
+
+/// Set (RFC 3339) or clear (`None`) when a secret's credential lapses.
+#[post("/api/secrets/expiry", session: auth::UserSession)]
+pub async fn set_secret_expiry(
+    org_id: Option<String>,
+    project_id: String,
+    key: String,
+    expires_at: Option<String>,
+) -> Result<(), ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    let expires_at = expires_at
+        .map(|t| chrono::DateTime::parse_from_rfc3339(&t))
+        .transpose()
+        .map_err(|e| ServerFnError::from(AppError::Validation(format!("invalid expiry: {e}"))))?
+        .map(|t| t.with_timezone(&chrono::Utc));
+    crate::server::secret::set_expiry(&state.db, &ctx, project_id, &key, expires_at).await?;
     Ok(())
 }
 

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
 use crate::login::{self, Credential};
@@ -34,6 +35,9 @@ pub struct Secret {
     /// Absent from servers that predate the proxy.
     #[serde(default)]
     pub proxy_hosts: Vec<String>,
+    /// Absent from servers that predate expiry.
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -260,20 +264,27 @@ impl Client {
         Ok(value.value)
     }
 
+    /// Write a value. `expires_at` of `None` leaves the secret's expiry alone,
+    /// `Some(None)` clears it.
     pub async fn set(
         &self,
         project: &str,
         environment: &str,
         key: &str,
         value: &str,
+        expires_at: Option<Option<DateTime<Utc>>>,
     ) -> Result<()> {
+        let mut body = serde_json::json!({ "value": value });
+        if let Some(expires_at) = expires_at {
+            body["expires_at"] = serde_json::json!(expires_at.map(|t| t.to_rfc3339()));
+        }
         let response = self
             .send(
                 self.http
                     .put(self.url(&format!(
                         "/api/v1/projects/{project}/environments/{environment}/secrets/{key}"
                     )))
-                    .json(&serde_json::json!({ "value": value })),
+                    .json(&body),
             )
             .await?;
         Self::check(response, &format!("writing {key}")).await?;

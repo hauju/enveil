@@ -22,7 +22,8 @@ a read budget — secrets disclosed per minute and per hour — charged per secr
 so an export costs what it discloses rather than one unit. Going over is
 refused and recorded. Be clear about what this buys: it bounds repeated mass
 reads and slow enumeration and makes a runaway agent visible; it does not
-prevent one authorised export of what is already in scope.
+prevent one authorised export of what is already in scope. When a budget trips,
+the organization's owners and admins are emailed, at most once a day per identity.
 
 **Undoing a bad rotation should not require seeing the secret.** Writes append:
 a new value archives the one it replaced rather than overwriting it. `rollback`
@@ -58,6 +59,7 @@ enveil login                         # browser sign-in; token goes to the OS key
 
 enveil list                          # key names; no values fetched
 enveil get DATABASE_URL              # one value, recorded in the trail
+enveil set STRIPE_KEY --expires 90d  # owners are emailed a week before it lapses
 enveil run -- cargo test             # secrets in the child's environment only
 enveil run --proxy -- bun run dev    # proxied secrets as placeholders (below)
 enveil history DATABASE_URL          # every value it has held, no values fetched

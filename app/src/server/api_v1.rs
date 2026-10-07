@@ -15,6 +15,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use chrono::{DateTime, Utc};
 use enveil_core::identity::Capability;
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +49,7 @@ struct SecretBody {
     key: String,
     note: Option<String>,
     proxy_hosts: Vec<String>,
+    expires_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -58,6 +60,19 @@ struct ProxyHostsBody {
 #[derive(Deserialize)]
 struct SetBody {
     value: String,
+    /// Absent leaves the secret's expiry alone; `null` clears it.
+    #[serde(default, deserialize_with = "present")]
+    expires_at: Option<Option<DateTime<Utc>>>,
+}
+
+/// Tells an absent field (`None`, via `default`) from an explicit `null`
+/// (`Some(None)`), which a plain `Option` folds together.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -351,6 +366,7 @@ async fn list_secrets(
                     key: s.key,
                     note: s.note,
                     proxy_hosts: s.proxy_hosts,
+                    expires_at: s.expires_at.map(|t| t.to_rfc3339()),
                 })
                 .collect::<Vec<_>>(),
         )
@@ -551,7 +567,7 @@ async fn set_secret(
     };
 
     let ip = source_ip(&headers, state.config.trust_proxy_headers);
-    match secret::set(
+    let version = match secret::set(
         &state.db,
         caller.org(),
         caller.principal(),
@@ -564,9 +580,16 @@ async fn set_secret(
     )
     .await
     {
-        Ok(version) => Json(VersionBody { version }).into_response(),
-        Err(error) => fail(error),
+        Ok(version) => version,
+        Err(error) => return fail(error),
+    };
+    if let Some(expires_at) = body.expires_at
+        && let Err(error) =
+            secret::set_expiry(&state.db, caller.org(), project.id, &key, expires_at).await
+    {
+        return fail(error);
     }
+    Json(VersionBody { version }).into_response()
 }
 
 async fn delete_secret(

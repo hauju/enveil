@@ -18,7 +18,7 @@ use crate::components::toast::{ToastLevel, show_toast};
 use crate::routes::Route;
 use crate::secrets::{
     EnvironmentInfo, ProjectInfo, SecretInfo, create_project, delete_secret, list_environments,
-    list_projects, list_secrets, reveal_secret, set_proxy_hosts, set_secret,
+    list_projects, list_secrets, reveal_secret, set_proxy_hosts, set_secret, set_secret_expiry,
 };
 
 #[component]
@@ -314,6 +314,8 @@ fn SecretEditor(
             })
     });
     let mut value = use_signal(String::new);
+    let initial_expiry = use_hook(|| current_expiry(&secrets, &name.peek()));
+    let mut expiry = use_signal(|| initial_expiry.clone().unwrap_or_default());
     let mut visible = use_signal(|| false);
     let mut saving = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -354,11 +356,27 @@ fn SecretEditor(
         }
         let project_id = project_id.clone();
         let new_value = value();
+        // Sent only when the field was changed, so saving a value, or adding
+        // one to a key that already expires, leaves the expiry alone.
+        let wanted = Some(expiry().trim().to_string()).filter(|d| !d.is_empty());
+        let changed_expiry = (wanted != initial_expiry).then_some(wanted);
         saving.set(true);
         error.set(None);
         spawn(async move {
-            match set_secret(org(), project_id, env, key.clone(), new_value).await {
-                Ok(_) => {
+            let mut saved = set_secret(org(), project_id.clone(), env, key.clone(), new_value)
+                .await
+                .map(|_| ());
+            if let (Ok(()), Some(date)) = (&saved, changed_expiry) {
+                saved = set_secret_expiry(
+                    org(),
+                    project_id,
+                    key.clone(),
+                    date.map(|d| format!("{d}T00:00:00Z")),
+                )
+                .await;
+            }
+            match saved {
+                Ok(()) => {
                     value.set(String::new());
                     visible.set(false);
                     on_saved.call(());
@@ -399,6 +417,12 @@ fn SecretEditor(
                         value: "{value}", oninput: move |e| value.set(e.value()),
                     }
                 }
+                label { class: "form-control",
+                    span { class: "label-text", "Expires (optional)" }
+                    input { r#type: "date", class: "input w-full sm:w-48", disabled: saving(),
+                        value: "{expiry}", oninput: move |e| expiry.set(e.value()),
+                    }
+                }
                 div { class: "flex flex-wrap items-center justify-between gap-3",
                     label { class: "flex items-center gap-2 text-sm cursor-pointer",
                         input { r#type: "checkbox", class: "checkbox checkbox-sm", checked: visible(), onchange: move |e| visible.set(e.checked()), }
@@ -416,6 +440,40 @@ fn SecretEditor(
             }
         }
     }
+}
+
+/// The stored expiry of `key` as a date input value (`YYYY-MM-DD`, UTC).
+fn current_expiry(secrets: &[SecretInfo], key: &str) -> Option<String> {
+    let expires_at = secrets
+        .iter()
+        .find(|s| s.key == key.trim())?
+        .expires_at
+        .as_deref()?;
+    let at = chrono::DateTime::parse_from_rfc3339(expires_at).ok()?;
+    Some(
+        at.with_timezone(&chrono::Utc)
+            .format("%Y-%m-%d")
+            .to_string(),
+    )
+}
+
+/// The expiry line under a key and its tone: muted, orange within a week, red
+/// once past.
+fn expiry_label(
+    expires_at: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<(String, &'static str)> {
+    let at = chrono::DateTime::parse_from_rfc3339(expires_at)
+        .ok()?
+        .with_timezone(&chrono::Utc);
+    let date = at.format("%Y-%m-%d");
+    Some(if at <= now {
+        (format!("Expired {date}"), "text-error")
+    } else if at - now <= chrono::Duration::days(7) {
+        (format!("Expires {date}"), "text-warning")
+    } else {
+        (format!("Expires {date}"), "text-base-content/60")
+    })
 }
 
 fn secret_is_set(secrets: &[SecretInfo], key: &str, environment_id: &str) -> bool {
@@ -449,6 +507,9 @@ fn SecretRow(
                     }
                 }
                 if let Some(note) = &secret.note { p { class: "text-xs text-base-content/70", "{note}" } }
+                if let Some((label, tone)) = secret.expires_at.as_deref().and_then(|t| expiry_label(t, chrono::Utc::now())) {
+                    p { class: "text-xs {tone}", "{label}" }
+                }
             }
             for env in environments {
                 td { "data-label": "{env.name}",
@@ -618,9 +679,29 @@ mod tests {
             note: None,
             set_in: vec!["dev".into()],
             proxy_hosts: vec![],
+            expires_at: None,
         }];
         assert!(secret_is_set(&secrets, "DATABASE_URL", "dev"));
         assert!(!secret_is_set(&secrets, "DATABASE_URL", "prod"));
         assert!(!secret_is_set(&secrets, "API_KEY", "dev"));
+    }
+
+    #[test]
+    fn an_expiry_turns_orange_within_a_week_and_red_once_past() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-10-01T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(
+            expiry_label("2026-12-01T00:00:00Z", now),
+            Some(("Expires 2026-12-01".into(), "text-base-content/60"))
+        );
+        assert_eq!(
+            expiry_label("2026-10-05T00:00:00+00:00", now),
+            Some(("Expires 2026-10-05".into(), "text-warning"))
+        );
+        assert_eq!(
+            expiry_label("2026-09-30T00:00:00Z", now),
+            Some(("Expired 2026-09-30".into(), "text-error"))
+        );
     }
 }

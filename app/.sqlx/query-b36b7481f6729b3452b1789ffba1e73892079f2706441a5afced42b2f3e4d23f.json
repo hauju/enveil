@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT s.id, s.key, s.note, s.proxy_hosts,\n                  COALESCE(ARRAY_AGG(v.environment_id) FILTER (WHERE v.environment_id IS NOT NULL), '{}')\n                    AS \"set_in!: Vec<Uuid>\"\n           FROM secrets s\n           LEFT JOIN secret_values v ON v.secret_id = s.id\n           WHERE s.project_id = $1\n           GROUP BY s.id, s.key, s.note, s.proxy_hosts\n           ORDER BY s.key",
+  "query": "SELECT s.id, s.key, s.note, s.proxy_hosts, s.expires_at as \"expires_at: Ts\",\n                  COALESCE(ARRAY_AGG(v.environment_id) FILTER (WHERE v.environment_id IS NOT NULL), '{}')\n                    AS \"set_in!: Vec<Uuid>\"\n           FROM secrets s\n           LEFT JOIN secret_values v ON v.secret_id = s.id\n           WHERE s.project_id = $1\n           GROUP BY s.id, s.key, s.note, s.proxy_hosts, s.expires_at\n           ORDER BY s.key",
   "describe": {
     "columns": [
       {
@@ -25,6 +25,11 @@
       },
       {
         "ordinal": 4,
+        "name": "expires_at: Ts",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 5,
         "name": "set_in!: Vec<Uuid>",
         "type_info": "UuidArray"
       }
@@ -39,8 +44,9 @@
       false,
       true,
       false,
+      true,
       null
     ]
   },
-  "hash": "3d6b51c91cb38e3f3fb57c893bacf6ce1d9f53d6462861c2e625af6722c8904d"
+  "hash": "b36b7481f6729b3452b1789ffba1e73892079f2706441a5afced42b2f3e4d23f"
 }

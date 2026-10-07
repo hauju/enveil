@@ -1285,6 +1285,70 @@ mod tests {
         assert_eq!(recorded, 1);
     }
 
+    /// An expiry rides along with a write: given, it is stored and listed;
+    /// omitted, it is left alone; `null`, it is cleared and the reminders reset.
+    #[sqlx::test]
+    async fn setting_a_secret_sets_omits_or_clears_its_expiry(pool: PgPool) {
+        let db = Database::from_pool(pool.clone());
+        let (token, project) =
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Write).await;
+        sqlx::query(
+            "INSERT INTO machine_identity_scopes (identity_id, project_id, environment_id, capability) \
+             SELECT identity_id, project_id, environment_id, 'read' FROM machine_identity_scopes",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let base = serve(pool).await;
+        let url = format!("{base}/api/v1/projects/{project}/environments/dev/secrets");
+        let put = |body: serde_json::Value| {
+            client()
+                .put(format!("{url}/DATABASE_URL"))
+                .header("authorization", format!("Bearer {token}"))
+                .json(&body)
+                .send()
+        };
+        let listed = || async {
+            let listed: serde_json::Value = client()
+                .get(&url)
+                .header("authorization", format!("Bearer {token}"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            listed[0]["expires_at"].clone()
+        };
+
+        let set = put(serde_json::json!({ "value": "v2", "expires_at": "2030-01-31T00:00:00Z" }))
+            .await
+            .unwrap();
+        assert_eq!(set.status(), 200);
+        assert_eq!(listed().await, "2030-01-31T00:00:00+00:00");
+
+        put(serde_json::json!({ "value": "v3" })).await.unwrap();
+        assert_eq!(
+            listed().await,
+            "2030-01-31T00:00:00+00:00",
+            "omitted is left alone"
+        );
+
+        sqlx::query("UPDATE secrets SET expiry_notified_stage = 2")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        put(serde_json::json!({ "value": "v4", "expires_at": null }))
+            .await
+            .unwrap();
+        assert_eq!(listed().await, serde_json::Value::Null, "null clears it");
+        let stage: i16 = sqlx::query_scalar("SELECT expiry_notified_stage FROM secrets")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(stage, 0, "clearing the expiry resets the reminders");
+    }
+
     /// Without a credential the API says so plainly, rather than behaving as if
     /// the resource did not exist — an unauthenticated CLI should be told to
     /// log in.

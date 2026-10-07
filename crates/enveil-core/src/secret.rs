@@ -22,6 +22,9 @@ pub struct Secret {
     /// Unique per project, in `.env` variable shape.
     pub key: String,
     pub note: Option<String>,
+    /// When the credential lapses, if it has a known lifetime. Per key, like
+    /// `note`: it is the credential that expires, not one environment's copy.
+    pub expires_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
 

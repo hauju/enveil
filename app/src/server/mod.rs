@@ -10,6 +10,7 @@ pub mod db;
 pub mod envelope;
 pub mod health;
 pub mod mcp;
+pub mod notify;
 pub mod oauth;
 pub mod oidc;
 pub mod org;

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE machine_identities SET throttle_alerted_at = NOW()\n           WHERE id = $1\n             AND (throttle_alerted_at IS NULL\n                  OR throttle_alerted_at <= NOW() - make_interval(hours => $2))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eaa7b4e8b540dfb12633c183d25eb7085a84f77dd11f4b43fc72bec50376ab8c"
+}

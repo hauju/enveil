@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE secrets s SET expiry_notified_stage = $1\n           FROM UNNEST($2::UUID[], $3::TIMESTAMPTZ[]) AS sent(id, expires_at)\n           WHERE s.id = sent.id AND s.expires_at = sent.expires_at\n             AND s.expiry_notified_stage < $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int2",
+        "UuidArray",
+        "TimestamptzArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0ef4d29fb5359e9616adeb96b1a7ec4399f61ee9c9e78ee52931c720afba7270"
+}

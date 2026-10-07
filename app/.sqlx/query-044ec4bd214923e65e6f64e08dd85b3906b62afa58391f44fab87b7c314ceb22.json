@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id, s.key, s.expires_at as \"expires_at!: Ts\",\n                  p.id as project_id, p.org_id, p.name as project_name, p.slug as project_slug,\n                  (CASE WHEN s.expires_at <= NOW() THEN $3::SMALLINT ELSE $2::SMALLINT END) as \"stage!\"\n           FROM secrets s\n           JOIN projects p ON p.id = s.project_id\n           WHERE (s.expires_at <= NOW() AND s.expiry_notified_stage < $3)\n              OR (s.expires_at > NOW()\n                  AND s.expires_at <= NOW() + make_interval(days => $1)\n                  AND s.expiry_notified_stage < $2)\n           ORDER BY p.id, s.expires_at <= NOW(), s.key",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "expires_at!: Ts",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 3,
+        "name": "project_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "project_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "project_slug",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "stage!",
+        "type_info": "Int2"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int2",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "044ec4bd214923e65e6f64e08dd85b3906b62afa58391f44fab87b7c314ceb22"
+}

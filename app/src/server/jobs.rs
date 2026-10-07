@@ -1,5 +1,6 @@
 //! Durable, at-least-once jobs. Add application handlers to `execute`.
 //! Claims use SKIP LOCKED; a lease token fences acknowledgements from old workers.
+use super::notify;
 use super::state::AppState;
 use crate::models::AppError;
 use chrono::{DateTime, Utc};
@@ -13,12 +14,20 @@ pub enum Task {
     /// Recipient is resolved from owner_id at execution time, never supplied by a browser.
     ExampleEmail,
     Maintenance,
+    /// Daily: email owners and admins about secrets expiring within a week or expired.
+    SecretExpirySweep,
+    /// An identity went over its read budget; queued at most once a day per identity.
+    IdentityThrottledAlert {
+        identity_id: Uuid,
+    },
 }
 impl Task {
     fn kind(&self) -> &'static str {
         match self {
             Self::ExampleEmail => "example_email",
             Self::Maintenance => "maintenance",
+            Self::SecretExpirySweep => "secret_expiry_sweep",
+            Self::IdentityThrottledAlert { .. } => "identity_throttled_alert",
         }
     }
 }
@@ -120,6 +129,30 @@ async fn execute(state: &AppState, job: &Claimed) -> Result<(), &'static str> {
             sqlx::query("DELETE FROM background_jobs WHERE status='completed' AND finished_at < NOW()-INTERVAL '7 days'")
                 .execute(&state.db.pool).await.map_err(|_| "Maintenance failed")?;
         }
+        Task::SecretExpirySweep => {
+            let notices = notify::expiry_due(&state.db)
+                .await
+                .map_err(|_| "Expiry lookup failed")?;
+            // Marked per project as each email goes out, so a failure part way
+            // through retries only the projects still unsent.
+            for notice in notices {
+                let (subject, body) = notify::expiry_email(&notice, &state.config.base_url);
+                notify::send_to_admins(state, notice.org_id, &subject, &body).await?;
+                notify::mark_expiry_sent(&state.db, &notice)
+                    .await
+                    .map_err(|_| "Expiry update failed")?;
+            }
+        }
+        Task::IdentityThrottledAlert { identity_id } => {
+            let alert = notify::throttle_alert(&state.db, identity_id)
+                .await
+                .map_err(|_| "Identity lookup failed")?;
+            let Some(alert) = alert else {
+                return Ok(());
+            };
+            let (subject, body) = notify::throttle_email(&alert, &state.config.base_url);
+            notify::send_to_admins(state, alert.org_id, &subject, &body).await?;
+        }
     }
     Ok(())
 }
@@ -127,6 +160,9 @@ async fn schedule(pool: &PgPool) -> Result<(), AppError> {
     // The database clock and unique key make this safe with multiple replicas.
     sqlx::query(r#"INSERT INTO background_jobs (id,kind,payload,dedupe_key)
         VALUES ($1,'maintenance','{"type":"maintenance"}', 'maintenance:' || to_char(NOW() AT TIME ZONE 'UTC','YYYY-MM-DD'))
+        ON CONFLICT (dedupe_key) DO NOTHING"#).bind(Uuid::new_v4()).execute(pool).await?;
+    sqlx::query(r#"INSERT INTO background_jobs (id,kind,payload,dedupe_key)
+        VALUES ($1,'secret_expiry_sweep','{"type":"secret_expiry_sweep"}', 'secret_expiry_sweep:' || to_char(NOW() AT TIME ZONE 'UTC','YYYY-MM-DD'))
         ON CONFLICT (dedupe_key) DO NOTHING"#).bind(Uuid::new_v4()).execute(pool).await?;
     Ok(())
 }
@@ -249,6 +285,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(count, 1);
+        // One maintenance run and one expiry sweep, not two of each.
+        assert_eq!(count, 2);
     }
 }

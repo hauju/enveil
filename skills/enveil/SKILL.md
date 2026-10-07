@@ -58,7 +58,7 @@ All take `-e <env>`, `-p <project>` and `--server <url>` to override the
 `.enveil.toml` values.
 
 ```sh
-enveil list                         # key names only
+enveil list                         # key names and expiry dates, no values
 enveil run -- cargo test            # secrets in the child's env; nothing on disk
 enveil run -e staging -- ./deploy.sh
 enveil history DATABASE_URL         # versions, no values
@@ -75,6 +75,7 @@ cannot use the token to fetch more.
 ```sh
 printf %s "$NEW_VALUE" | enveil set STRIPE_SECRET_KEY   # from stdin
 enveil set STRIPE_SECRET_KEY                            # hidden prompt, for the user
+enveil set STRIPE_SECRET_KEY --expires 90d              # or RFC 3339, 12w, 1y; --no-expiry clears
 ```
 
 If you don't have the value, ask the user to run

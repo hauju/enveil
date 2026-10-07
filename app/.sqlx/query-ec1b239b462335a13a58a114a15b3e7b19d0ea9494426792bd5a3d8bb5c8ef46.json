@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.email FROM organization_members m\n           JOIN users u ON u.id = m.user_id\n           WHERE m.org_id = $1 AND m.role IN ('owner', 'admin')\n           ORDER BY u.email",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "email",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ec1b239b462335a13a58a114a15b3e7b19d0ea9494426792bd5a3d8bb5c8ef46"
+}

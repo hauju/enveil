@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE secrets\n           SET expiry_notified_stage = CASE WHEN expires_at IS DISTINCT FROM $1\n                                            THEN 0 ELSE expiry_notified_stage END,\n               expires_at = $1, updated_at = NOW()\n           WHERE project_id = $2 AND key = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9d27ff047890554fd23dd6eb954804b499d6c8435a7919c2fcc032d521271f59"
+}
