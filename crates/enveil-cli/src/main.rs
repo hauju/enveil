@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 
 use crate::client::Client;
 use crate::config::ProjectConfig;
@@ -157,6 +157,8 @@ enum Command {
         #[arg(trailing_var_arg = true, required = true)]
         argv: Vec<String>,
     },
+    /// Print a shell completion script.
+    Completions { shell: clap_complete::Shell },
 }
 
 /// The server for a command that does not need a project, by
@@ -175,6 +177,11 @@ fn resolve_server(flag: Option<String>) -> Result<String> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+
+    if let Command::Completions { shell } = cli.command {
+        clap_complete::generate(shell, &mut Cli::command(), "enveil", &mut std::io::stdout());
+        return Ok(());
+    }
 
     // `init` is the one command that runs without an existing config.
     if let Command::Init {
@@ -263,9 +270,11 @@ async fn main() -> Result<()> {
     let project = resolved.project.as_str();
 
     match cli.command {
-        Command::Init { .. } | Command::Login | Command::Logout | Command::Projects => {
-            unreachable!("handled above")
-        }
+        Command::Init { .. }
+        | Command::Login
+        | Command::Logout
+        | Command::Projects
+        | Command::Completions { .. } => unreachable!("handled above"),
 
         Command::Environments => {
             for environment in client.environments(project).await? {
@@ -464,10 +473,7 @@ async fn main() -> Result<()> {
                 .collect();
             names.sort();
             for name in names {
-                let default = found
-                    .as_ref()
-                    .map_or("dev", |(c, _)| c.environment.as_str());
-                match import_target(&name, default, &known) {
+                match import_target(&name, &environment, &known) {
                     Some(target) => {
                         println!("== {name} -> {project}/{target}");
                         push_file(&client, project, &target, &dir.join(&name), dry_run).await?;
@@ -854,6 +860,19 @@ mod tests {
         assert!(!is_template(".env"));
         assert_eq!(target(".env.local"), None);
         assert_eq!(target(".envrc"), None);
+    }
+
+    #[test]
+    fn a_bare_env_file_goes_to_the_given_environment() {
+        let known = ["dev", "staging", "prod"].map(String::from);
+        assert_eq!(
+            import_target(".env", "staging", &known).as_deref(),
+            Some("staging")
+        );
+        assert_eq!(
+            import_target(".env.prod", "staging", &known).as_deref(),
+            Some("prod")
+        );
     }
 
     #[cfg(unix)]

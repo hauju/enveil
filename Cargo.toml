@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 authors = ["Hauke Jung"]
 license = "MIT"
-repository = "https://github.com/hauju/dx-kit"
+repository = "https://github.com/hauju/enveil"
 
 [workspace.dependencies]
 base64 = "0.22"
@@ -23,3 +23,8 @@ chrono = { version = "0.4", features = ["serde"] }
 # ("compile unit size was incorrect"), which silently skips optimisation and
 # ships an oversized client. Symbols stay, so server backtraces keep names.
 strip = "debuginfo"
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"

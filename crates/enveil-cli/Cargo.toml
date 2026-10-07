@@ -11,6 +11,9 @@ repository.workspace = true
 name = "enveil"
 path = "src/main.rs"
 
+[package.metadata.dist]
+dist = true
+
 [dependencies]
 enveil-core = { path = "../enveil-core" }
 # `enveil run --proxy`: the child gets placeholders, the proxy the values.
@@ -37,6 +40,8 @@ sha2 = "0.10"
 rpassword = "7"
 # Where the proxy's local CA lives: $XDG_CONFIG_HOME, or ~/.config.
 etcetera = "0.8"
+# `enveil completions <shell>`.
+clap_complete = "4.5"
 
 [target.'cfg(unix)'.dependencies]
 # Forwarding SIGINT/SIGTERM to the child `run --proxy` has to keep alive.

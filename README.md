@@ -43,6 +43,14 @@ not gitignored.
 
 ## Using it
 
+### Install
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/hauju/enveil/releases/latest/download/enveil-cli-installer.sh | sh
+cargo install --path crates/enveil-cli   # from a checkout instead
+enveil completions fish > ~/.config/fish/completions/enveil.fish
+```
+
 ```sh
 enveil init --project acme-api --environment dev --server https://enveil.example
 enveil login                         # browser sign-in; token goes to the OS keychain
