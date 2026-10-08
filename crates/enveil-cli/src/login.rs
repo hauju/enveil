@@ -18,7 +18,7 @@
 //! refused. The session therefore lasts while the CLI is used, and only a login
 //! left unused for the refresh token's lifetime needs the browser again.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
