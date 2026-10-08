@@ -166,6 +166,39 @@ enum Command {
     },
     /// Print a shell completion script.
     Completions { shell: clap_complete::Shell },
+    /// Print or install the agent skill for using enveil without seeing values.
+    Skill {
+        #[command(subcommand)]
+        action: SkillAction,
+    },
+}
+
+/// The agent skill, built in so an install matches this binary's version.
+const SKILL: &str = include_str!("../../../skills/enveil/SKILL.md");
+
+#[derive(Subcommand)]
+enum SkillAction {
+    /// Print SKILL.md.
+    Show,
+    /// Write SKILL.md where an agent looks for skills.
+    #[command(group = clap::ArgGroup::new("agent").required(true))]
+    Install {
+        /// Claude Code: .claude/skills/enveil here, or under ~ with --global.
+        #[arg(long, group = "agent")]
+        claude: bool,
+        /// Codex: .agents/skills/enveil here, or under ~ with --global.
+        #[arg(long, group = "agent")]
+        codex: bool,
+        /// Hermes Agent: ~/.hermes/skills/enveil, always under ~.
+        #[arg(long, group = "agent")]
+        hermes: bool,
+        /// Install under the home directory instead of this one.
+        #[arg(long)]
+        global: bool,
+        /// Overwrite the file if it already exists.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 /// The enclosing `.enveil.toml`, if it applies by [`config::applicable`].
@@ -198,6 +231,46 @@ async fn main() -> Result<()> {
             Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e.into()),
             _ => Ok(()),
         };
+    }
+
+    if let Command::Skill { action } = cli.command {
+        let SkillAction::Install {
+            claude,
+            codex,
+            global,
+            force,
+            ..
+        } = action
+        else {
+            use std::io::Write;
+            let mut out = std::io::stdout();
+            return match out.write_all(SKILL.as_bytes()).and_then(|()| out.flush()) {
+                Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e.into()),
+                _ => Ok(()),
+            };
+        };
+        let (agent, global) = match (claude, codex) {
+            (true, _) => (".claude", global),
+            (_, true) => (".agents", global),
+            _ => (".hermes", true),
+        };
+        let base = if global {
+            etcetera::home_dir().context("finding the home directory")?
+        } else {
+            std::env::current_dir()?
+        };
+        let dir = base.join(agent).join("skills").join("enveil");
+        let path = dir.join("SKILL.md");
+        if path.exists() && !force {
+            bail!(
+                "{} already exists. Pass --force to overwrite it.",
+                path.display()
+            );
+        }
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        std::fs::write(&path, SKILL).with_context(|| format!("writing {}", path.display()))?;
+        println!("Wrote {}", path.display());
+        return Ok(());
     }
 
     // `init` is the one command that runs without an existing config.
@@ -296,7 +369,8 @@ async fn main() -> Result<()> {
         | Command::Login
         | Command::Logout
         | Command::Projects
-        | Command::Completions { .. } => unreachable!("handled above"),
+        | Command::Completions { .. }
+        | Command::Skill { .. } => unreachable!("handled above"),
 
         Command::Environments => {
             for environment in client.environments(project).await? {
