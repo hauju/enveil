@@ -16,11 +16,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use enveil_core::identity::Capability;
+use enveil_core::identity::{Capability, ReadLimits};
 use serde::{Deserialize, Serialize};
 
 use crate::models::AppError;
-use crate::server::api_auth::{Caller, authenticate_caller};
+use crate::server::api_auth::{AuthVia, Caller, authenticate_caller};
 use crate::server::security::{IpRateLimiter, ip_rate_limit};
 use crate::server::state::AppState;
 use crate::server::{access, project, secret};
@@ -140,6 +140,49 @@ struct VersionBody {
     version: i32,
 }
 
+/// The token API's `whoami`, carrying what the MCP tool of that name says.
+#[derive(Serialize)]
+struct WhoamiBody {
+    /// `user` or `machine`.
+    kind: &'static str,
+    id: String,
+    /// A person's email; `None` for a machine identity.
+    email: Option<String>,
+    /// A machine identity's name; `None` for a person.
+    name: Option<String>,
+    /// `api_key`, `jwt` or `machine_identity`.
+    via: &'static str,
+    oauth_client: Option<String>,
+    /// A person's organization role; a machine identity has scopes instead.
+    role: Option<&'static str>,
+    org: OrgBody,
+    /// `None` for a person, whose reach is the organization role.
+    scopes: Option<Vec<ScopeBody>>,
+    expires_at: Option<String>,
+    /// `None` for a caller whose reads are not metered.
+    read_limits: Option<ReadLimitsBody>,
+}
+
+#[derive(Serialize)]
+struct OrgBody {
+    id: String,
+    name: String,
+}
+
+#[derive(Serialize)]
+struct ScopeBody {
+    project: String,
+    /// `None` grants every environment of the project.
+    environment: Option<String>,
+    capability: Capability,
+}
+
+#[derive(Serialize)]
+struct ReadLimitsBody {
+    per_minute: i32,
+    per_hour: i32,
+}
+
 pub fn router(state: AppState, trust_proxy: bool) -> Router {
     // Secret reads are the abuse-worthy path: a leaked token plus an unbounded
     // request rate is how an attacker enumerates an environment quickly.
@@ -161,6 +204,7 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
             "/api/v1/projects/{project}/environments/{environment}/proxy",
             get(super::proxy::manifest).post(super::proxy::forward),
         )
+        .route("/api/v1/whoami", get(whoami))
         .route("/api/v1/projects", get(list_projects).post(create_project))
         .route(
             "/api/v1/identities",
@@ -439,6 +483,92 @@ async fn revoke_identity(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => fail(error),
     }
+}
+
+/// Who the credential is and what it may do, so a caller can learn its limits
+/// without probing for them one refused request at a time.
+async fn whoami(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    match whoami_body(&state, &caller).await {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+async fn whoami_body(state: &AppState, caller: &Caller) -> Result<WhoamiBody, AppError> {
+    let org = crate::server::org::get(&state.db, caller.org()).await?;
+    let org = OrgBody {
+        id: org.id.to_string(),
+        name: org.name,
+    };
+    let limits = |limits: ReadLimits| ReadLimitsBody {
+        per_minute: limits.per_minute,
+        per_hour: limits.per_hour,
+    };
+    Ok(match caller {
+        Caller::User(auth) => WhoamiBody {
+            kind: "user",
+            id: auth.user.id.to_string(),
+            email: Some(auth.user.email.clone()),
+            name: None,
+            via: match auth.via {
+                AuthVia::ApiKey => "api_key",
+                AuthVia::Jwt => "jwt",
+            },
+            oauth_client: auth.client_id.clone(),
+            role: Some(auth.org.role().label()),
+            org,
+            scopes: None,
+            expires_at: None,
+            // A token is metered against the defaults (see `OrgContext::metered`).
+            read_limits: auth
+                .org
+                .read_meter()
+                .map(|_| limits(ReadLimits::resolve(None, None))),
+        },
+        Caller::Machine(auth) => {
+            // Scopes hold ids; a caller knows projects and environments by slug.
+            let projects = project::list(&state.db, caller.org()).await?;
+            let mut scopes = Vec::with_capacity(auth.identity.scopes.len());
+            for scope in &auth.identity.scopes {
+                let project_slug = projects
+                    .iter()
+                    .find(|p| p.id == scope.project_id)
+                    .map_or_else(|| scope.project_id.to_string(), |p| p.slug.clone());
+                let environment = match scope.environment_id {
+                    None => None,
+                    Some(id) => Some(
+                        project::environments(&state.db, caller.org(), scope.project_id)
+                            .await?
+                            .into_iter()
+                            .find(|e| e.id == id)
+                            .map_or_else(|| id.to_string(), |e| e.slug),
+                    ),
+                };
+                scopes.push(ScopeBody {
+                    project: project_slug,
+                    environment,
+                    capability: scope.capability,
+                });
+            }
+            WhoamiBody {
+                kind: "machine",
+                id: auth.identity.id.to_string(),
+                email: None,
+                name: Some(auth.identity.name.clone()),
+                via: "machine_identity",
+                oauth_client: None,
+                role: None,
+                org,
+                scopes: Some(scopes),
+                expires_at: auth.identity.expires_at.map(|t| t.to_rfc3339()),
+                read_limits: Some(limits(auth.identity.read_limits())),
+            }
+        }
+    })
 }
 
 async fn list_projects(State(state): State<AppState>, headers: HeaderMap) -> Response {

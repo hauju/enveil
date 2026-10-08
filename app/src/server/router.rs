@@ -1554,6 +1554,65 @@ mod tests {
         assert_eq!(response.status(), 401);
     }
 
+    /// An agent learns its own scopes, by slug, and its read budget.
+    #[sqlx::test]
+    async fn whoami_names_a_machine_identitys_scopes_and_budget(pool: PgPool) {
+        let (token, project) =
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Proxy).await;
+        let base = serve(pool).await;
+
+        let response = client()
+            .get(format!("{base}/api/v1/whoami"))
+            .header("authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["kind"], "machine");
+        assert_eq!(body["name"], "dev-only-agent");
+        assert_eq!(body["via"], "machine_identity");
+        assert!(body["email"].is_null());
+        assert_eq!(
+            body["scopes"],
+            serde_json::json!([
+                { "project": project, "environment": "dev", "capability": "proxy" }
+            ])
+        );
+        assert_eq!(
+            body["read_limits"],
+            serde_json::json!({
+                "per_minute": enveil_core::identity::DEFAULT_MAX_READS_PER_MINUTE,
+                "per_hour": enveil_core::identity::DEFAULT_MAX_READS_PER_HOUR,
+            })
+        );
+    }
+
+    /// A person's token has no scope list: its reach is the organization role.
+    #[sqlx::test]
+    async fn whoami_names_a_users_email_and_role(pool: PgPool) {
+        let token = seed_key(&pool).await;
+        let base = serve(pool).await;
+
+        let response = client()
+            .get(format!("{base}/api/v1/whoami"))
+            .header("authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["kind"], "user");
+        assert_eq!(body["email"], "mcp@example.test");
+        assert_eq!(body["via"], "api_key");
+        assert_eq!(body["role"], "Owner");
+        assert!(body["scopes"].is_null());
+        assert_eq!(
+            body["read_limits"]["per_minute"],
+            enveil_core::identity::DEFAULT_MAX_READS_PER_MINUTE
+        );
+    }
+
     /// A budget-exhausted identity is refused at the edge with 429, not with a
     /// 500 or a silent empty body — an agent's operator needs to be able to
     /// tell "throttled" from "broken".
