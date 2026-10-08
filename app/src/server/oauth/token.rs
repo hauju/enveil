@@ -1,6 +1,6 @@
-//! Token endpoint: exchange an authorization code (+ PKCE verifier) or a
-//! refresh token for an opaque `oat_` access token minted through the API-key
-//! store, plus a fresh refresh token. Also the revocation endpoint (RFC 7009),
+//! Token endpoint: exchange an authorization code (+ PKCE verifier), a device
+//! code (see `device.rs`) or a refresh token for an opaque `oat_` access token
+//! minted through the API-key store, plus a fresh refresh token. Also the revocation endpoint (RFC 7009),
 //! which ends the session those tokens belong to.
 
 use axum::Form;
@@ -55,10 +55,11 @@ pub struct TokenForm {
     pub client_id: Option<String>,
     pub code_verifier: Option<String>,
     pub refresh_token: Option<String>,
+    pub device_code: Option<String>,
 }
 
 /// OAuth error responses must be JSON with `Cache-Control: no-store`.
-fn token_error(code: StatusCode, error: &str) -> Response {
+pub(super) fn token_error(code: StatusCode, error: &str) -> Response {
     (
         code,
         [(header::CACHE_CONTROL, "no-store")],
@@ -73,6 +74,7 @@ pub async fn token(state: AppState, Form(form): Form<TokenForm>) -> Response {
     match form.grant_type.as_deref() {
         Some("authorization_code") => {}
         Some("refresh_token") => return refresh(&state, &form).await,
+        Some(super::device::GRANT_TYPE) => return super::device::poll(&state, &form).await,
         _ => return token_error(StatusCode::BAD_REQUEST, "unsupported_grant_type"),
     }
     let (Some(code), Some(verifier)) = (form.code.as_deref(), form.code_verifier.as_deref()) else {
@@ -301,7 +303,7 @@ async fn revoke_token(state: &AppState, presented: &str, client_id: &str) -> Res
 }
 
 /// An access token and refresh token just minted, not yet sent.
-struct Granted {
+pub(super) struct Granted {
     access_token: String,
     refresh_token: String,
     /// Row id of the refresh token, to link its predecessor to it.
@@ -339,7 +341,7 @@ fn key_label(client: &store::OAuthClientEntity) -> String {
 
 /// Mint an access token and a refresh token in `family_id`, in the caller's
 /// transaction.
-async fn mint(
+pub(super) async fn mint(
     conn: &mut PgConnection,
     ctx: &OrgContext,
     client: &store::OAuthClientEntity,

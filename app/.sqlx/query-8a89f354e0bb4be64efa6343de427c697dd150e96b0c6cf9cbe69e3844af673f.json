@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT d.client_id, c.client_name as \"client_name?\", d.scope\n           FROM oauth_device_codes d\n           LEFT JOIN oauth_clients c ON c.client_id = d.client_id\n           WHERE d.user_code = $1 AND d.status = 'pending' AND d.expires_at > NOW()",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "client_id",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "client_name?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "scope",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "8a89f354e0bb4be64efa6343de427c697dd150e96b0c6cf9cbe69e3844af673f"
+}

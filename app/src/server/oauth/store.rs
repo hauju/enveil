@@ -398,6 +398,149 @@ pub async fn revoke_refresh_family_in(
     Ok(())
 }
 
+/// A device authorization about to be issued (RFC 8628). Named fields for the
+/// same reason as [`NewAuthorizationCode`].
+pub struct NewDeviceCode<'a> {
+    /// SHA-256 of the device code; the code itself is never stored.
+    pub device_code_hash: &'a str,
+    /// Normalized: upper case, no separator.
+    pub user_code: &'a str,
+    pub client_id: &'a str,
+    pub scope: &'a str,
+    pub poll_interval: i32,
+    /// How long the codes stay valid; applied against the database clock.
+    pub ttl_seconds: f64,
+}
+
+/// Start a device authorization.
+pub async fn insert_device_code(db: &Database, new: NewDeviceCode<'_>) -> Result<(), AppError> {
+    // An authorization nobody finishes leaves its row behind; sweep them here,
+    // as `insert_code` does.
+    sqlx::query!("DELETE FROM oauth_device_codes WHERE expires_at < NOW()")
+        .execute(&db.pool)
+        .await?;
+
+    sqlx::query!(
+        "INSERT INTO oauth_device_codes \
+         (device_code_hash, user_code, client_id, scope, poll_interval, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, NOW() + make_interval(secs => $6::float8))",
+        new.device_code_hash,
+        new.user_code,
+        new.client_id,
+        new.scope,
+        new.poll_interval,
+        new.ttl_seconds,
+    )
+    .execute(&db.pool)
+    .await?;
+    Ok(())
+}
+
+/// A pending device authorization, as the verification page shows it.
+#[derive(Debug, Clone)]
+pub struct DeviceRequest {
+    pub client_id: String,
+    pub client_name: Option<String>,
+    pub scope: String,
+}
+
+/// The unexpired, undecided authorization with this user code.
+pub async fn pending_device_code(
+    db: &Database,
+    user_code: &str,
+) -> Result<Option<DeviceRequest>, AppError> {
+    let row = sqlx::query_as!(
+        DeviceRequest,
+        r#"SELECT d.client_id, c.client_name as "client_name?", d.scope
+           FROM oauth_device_codes d
+           LEFT JOIN oauth_clients c ON c.client_id = d.client_id
+           WHERE d.user_code = $1 AND d.status = 'pending' AND d.expires_at > NOW()"#,
+        user_code,
+    )
+    .fetch_optional(&db.pool)
+    .await?;
+    Ok(row)
+}
+
+/// Approve a pending authorization for `user_id` in `org_id`, or deny it with
+/// `None`. Returns whether there was one to decide.
+pub async fn decide_device_code(
+    db: &Database,
+    user_code: &str,
+    approval: Option<(Uuid, Uuid)>,
+) -> Result<bool, AppError> {
+    let (status, user_id, org_id) = match approval {
+        Some((user_id, org_id)) => ("approved", Some(user_id), Some(org_id)),
+        None => ("denied", None, None),
+    };
+    let result = sqlx::query!(
+        "UPDATE oauth_device_codes SET status = $2, user_id = $3, org_id = $4 \
+         WHERE user_code = $1 AND status = 'pending' AND expires_at > NOW()",
+        user_code,
+        status,
+        user_id,
+        org_id,
+    )
+    .execute(&db.pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// A device authorization as its device finds it when polling.
+#[derive(Debug, Clone)]
+pub struct DevicePoll {
+    pub id: Uuid,
+    pub client_id: String,
+    pub scope: String,
+    pub status: String,
+    pub user_id: Option<Uuid>,
+    pub org_id: Option<Uuid>,
+    pub expired: bool,
+    /// Polled again before its interval passed.
+    pub too_fast: bool,
+}
+
+/// Record a poll of the device code with this hash, in the caller's
+/// transaction, and return the authorization as it stood.
+///
+/// Leaves the row locked until the transaction ends, so two polls of one
+/// approved code cannot both issue tokens. A poll that came too early raises
+/// the interval by five seconds, as RFC 8628 asks of `slow_down`.
+pub async fn poll_device_code(
+    conn: &mut PgConnection,
+    device_code_hash: &str,
+) -> Result<Option<DevicePoll>, AppError> {
+    let row = sqlx::query_as!(
+        DevicePoll,
+        r#"UPDATE oauth_device_codes d
+           SET last_polled_at = NOW(),
+               poll_interval = d.poll_interval + CASE WHEN prev.too_fast THEN 5 ELSE 0 END
+           FROM (SELECT id,
+                        COALESCE(last_polled_at > NOW() - make_interval(secs => poll_interval::float8),
+                                 FALSE) AS too_fast
+                 FROM oauth_device_codes
+                 WHERE device_code_hash = $1
+                 FOR UPDATE) prev
+           WHERE d.id = prev.id
+           RETURNING d.id as "id!", d.client_id as "client_id!", d.scope as "scope!",
+                     d.status as "status!", d.user_id as "user_id?", d.org_id as "org_id?",
+                     d.expires_at <= NOW() as "expired!", prev.too_fast as "too_fast!""#,
+        device_code_hash,
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row)
+}
+
+/// Delete a device authorization whose tokens are being issued, in the
+/// transaction that issues them.
+pub async fn delete_device_code(conn: &mut PgConnection, id: Uuid) -> Result<(), AppError> {
+    sqlx::query!("DELETE FROM oauth_device_codes WHERE id = $1", id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

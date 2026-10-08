@@ -9,10 +9,12 @@
 //! - `GET  /.well-known/openid-configuration`           — RFC 8414 (alias)
 //! - `POST /oauth/register`                             — RFC 7591 (DCR)
 //! - `GET  /oauth/authorize` + `/resume`, `POST /oauth/authorize/decision`
+//! - `POST /oauth/device_authorization`                 — RFC 8628
 //! - `POST /oauth/token`
 //! - `POST /oauth/revoke` (RFC 7009)
 
 mod authorize;
+pub mod device;
 mod metadata;
 mod register;
 pub mod store;
@@ -82,6 +84,10 @@ pub fn oauth_router(pool: sqlx::PgPool, trust_proxy_headers: bool) -> Router {
         .route("/oauth/authorize", get(authorize::authorize))
         .route("/oauth/authorize/resume", get(authorize::resume))
         .route("/oauth/authorize/decision", post(authorize::decision))
+        .route(
+            "/oauth/device_authorization",
+            post(device::device_authorization),
+        )
         .route("/oauth/token", post(token::token))
         .route("/oauth/revoke", post(token::revoke))
         .layer(axum::middleware::from_fn(ip_rate_limit))

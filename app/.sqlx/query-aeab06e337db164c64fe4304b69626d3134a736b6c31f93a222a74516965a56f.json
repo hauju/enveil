@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO oauth_device_codes (device_code_hash, user_code, client_id, scope, poll_interval, expires_at) VALUES ($1, $2, $3, $4, $5, NOW() + make_interval(secs => $6::float8))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int4",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aeab06e337db164c64fe4304b69626d3134a736b6c31f93a222a74516965a56f"
+}

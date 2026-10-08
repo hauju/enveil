@@ -2,7 +2,8 @@
 //!
 //! Unauthenticated on purpose: the `client_id` we hand back is not a secret. The
 //! real boundary is [`super::redirect_uri_allowed`], which restricts callbacks to
-//! known MCP hosts and loopback.
+//! known MCP hosts and loopback. A client that only uses the device grant (RFC
+//! 8628) has no callback and may register without one.
 
 use axum::Json;
 use axum::http::StatusCode;
@@ -19,6 +20,8 @@ pub struct RegisterRequest {
     pub redirect_uris: Vec<String>,
     #[serde(default)]
     pub client_name: Option<String>,
+    #[serde(default)]
+    pub grant_types: Vec<String>,
 }
 
 fn error(code: StatusCode, error: &str, description: &str) -> Response {
@@ -30,7 +33,11 @@ fn error(code: StatusCode, error: &str, description: &str) -> Response {
 }
 
 pub async fn register(state: AppState, Json(req): Json<RegisterRequest>) -> Response {
-    if req.redirect_uris.is_empty() {
+    let wants_device = req
+        .grant_types
+        .iter()
+        .any(|g| g == super::device::GRANT_TYPE);
+    if req.redirect_uris.is_empty() && !wants_device {
         return error(
             StatusCode::BAD_REQUEST,
             "invalid_redirect_uri",
@@ -83,7 +90,7 @@ pub async fn register(state: AppState, Json(req): Json<RegisterRequest>) -> Resp
             "redirect_uris": entity.redirect_uris,
             "client_name": entity.client_name,
             "token_endpoint_auth_method": "none",
-            "grant_types": ["authorization_code", "refresh_token"],
+            "grant_types": ["authorization_code", "refresh_token", super::device::GRANT_TYPE],
             "response_types": ["code"],
         })),
     )

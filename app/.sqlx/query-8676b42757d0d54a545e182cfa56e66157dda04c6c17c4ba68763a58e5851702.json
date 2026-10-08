@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE oauth_device_codes SET status = $2, user_id = $3, org_id = $4 WHERE user_code = $1 AND status = 'pending' AND expires_at > NOW()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8676b42757d0d54a545e182cfa56e66157dda04c6c17c4ba68763a58e5851702"
+}

@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE oauth_device_codes d\n           SET last_polled_at = NOW(),\n               poll_interval = d.poll_interval + CASE WHEN prev.too_fast THEN 5 ELSE 0 END\n           FROM (SELECT id,\n                        COALESCE(last_polled_at > NOW() - make_interval(secs => poll_interval::float8),\n                                 FALSE) AS too_fast\n                 FROM oauth_device_codes\n                 WHERE device_code_hash = $1\n                 FOR UPDATE) prev\n           WHERE d.id = prev.id\n           RETURNING d.id as \"id!\", d.client_id as \"client_id!\", d.scope as \"scope!\",\n                     d.status as \"status!\", d.user_id as \"user_id?\", d.org_id as \"org_id?\",\n                     d.expires_at <= NOW() as \"expired!\", prev.too_fast as \"too_fast!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "client_id!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "scope!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "status!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "user_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "org_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "expired!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "too_fast!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "3df56c6c37fdfe2b43f775ff3cce2f8f11f72758c7581dd523f178db4e65f172"
+}
