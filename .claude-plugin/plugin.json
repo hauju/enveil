@@ -1,0 +1,11 @@
+{
+  "name": "enveil",
+  "description": "Use project secrets through enveil without the values reaching the transcript: the enveil skill, plus a hook that blocks commands which would print them.",
+  "author": {
+    "name": "Hauke Jung"
+  },
+  "homepage": "https://github.com/hauju/enveil",
+  "repository": "https://github.com/hauju/enveil",
+  "license": "MIT",
+  "keywords": ["secrets", "env", "dotenv"]
+}

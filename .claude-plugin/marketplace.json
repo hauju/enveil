@@ -1,0 +1,14 @@
+{
+  "name": "enveil",
+  "description": "The enveil plugin for Claude Code",
+  "owner": {
+    "name": "Hauke Jung"
+  },
+  "plugins": [
+    {
+      "name": "enveil",
+      "source": "./",
+      "description": "The enveil skill, plus a hook that blocks commands which would print secrets"
+    }
+  ]
+}
