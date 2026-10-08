@@ -54,7 +54,10 @@ and `-e` if the environment is not `dev`.
 
 Credential order: `ENVEIL_TOKEN` (a machine identity, `evl_…`) → keychain →
 GitHub Actions OIDC. `login` opens a browser, so if you have no credential,
-ask the user to run `! enveil login` rather than attempting it yourself.
+ask the user to run `! enveil login` rather than attempting it yourself. On a
+machine without a local browser (SSH, a VPS, a cloud sandbox),
+`! enveil login --device` is the headless form: it prints a code the user
+approves in any browser.
 
 ## Everyday commands
 

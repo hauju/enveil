@@ -56,6 +56,7 @@ enveil completions fish > ~/.config/fish/completions/enveil.fish
 enveil init --project acme-api --environment dev --server https://enveil.example
 enveil login                         # browser sign-in; token goes to the OS keychain,
                                      # renews itself while used, 90 unused days end it
+enveil login --device                # no local browser (SSH, VPS, cloud agent): approve a code
 
 enveil list                          # key names; no values fetched
 enveil get DATABASE_URL              # one value, recorded in the trail
