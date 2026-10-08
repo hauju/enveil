@@ -324,18 +324,20 @@ async fn create_project(
 
 /// Refuse a machine identity: one that could mint or revoke identities could
 /// grant itself more access, or cut off the people who could revoke it.
-fn person_only(caller: &Caller) -> Result<(), Response> {
+fn machine_refusal(caller: &Caller) -> Option<Response> {
     if matches!(caller, Caller::Machine(_)) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": "Machine identities cannot create or revoke identities. \
-                          A person has to run this with their own login."
-            })),
-        )
-            .into_response());
+        return Some(
+            (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "Machine identities cannot create or revoke identities. \
+                              A person has to run this with their own login."
+                })),
+            )
+                .into_response(),
+        );
     }
-    Ok(())
+    None
 }
 
 /// Mint a machine identity. The token is in this response and nowhere else.
@@ -348,7 +350,7 @@ async fn create_identity(
         Ok(caller) => caller,
         Err(response) => return response,
     };
-    if let Err(response) = person_only(&caller) {
+    if let Some(response) = machine_refusal(&caller) {
         return response;
     }
 
@@ -427,7 +429,7 @@ async fn revoke_identity(
         Ok(caller) => caller,
         Err(response) => return response,
     };
-    if let Err(response) = person_only(&caller) {
+    if let Some(response) = machine_refusal(&caller) {
         return response;
     }
     let ip = source_ip(&headers, state.config.trust_proxy_headers);
