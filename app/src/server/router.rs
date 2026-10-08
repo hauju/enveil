@@ -1563,7 +1563,6 @@ mod tests {
         // a tool no agent can reach.
         for expected in [
             "whoami",
-            "echo",
             "list_projects",
             "list_environments",
             "list_secrets",

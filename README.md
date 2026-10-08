@@ -99,9 +99,9 @@ a machine identity (`evl_…`, from the dashboard) acts as that identity rather
 than as the person who logged in.
 
 Agents reach the same store over MCP. Point an MCP client at `/mcp` with a
-machine identity token; the tools are `list_projects`, `list_environments`,
-`list_secrets`, `get_secret`, `set_secret`, `export_environment`,
-`secret_history` and `rollback_secret`. Tool
+machine identity token; the tools are `whoami`, `list_projects`,
+`list_environments`, `list_secrets`, `get_secret`, `set_secret`,
+`export_environment`, `secret_history` and `rollback_secret`. Tool
 descriptions say which calls disclose credentials and that they are attributed,
 so a model can prefer the ones that do not. A project the identity holds no
 scope for is reported as absent rather than forbidden, so an agent cannot map

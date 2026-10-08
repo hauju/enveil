@@ -189,7 +189,8 @@ anything else. Prefer `run` whenever the tool accepts environment variables.
 ## Agents over MCP
 
 The server exposes the same store at `/mcp` for a machine identity token. The
-tools are `list_projects`, `list_environments`, `list_secrets`, `get_secret`,
-`set_secret`, `export_environment`, `secret_history` and `rollback_secret`.
+tools are `whoami`, `list_projects`, `list_environments`, `list_secrets`,
+`get_secret`, `set_secret`, `export_environment`, `secret_history` and
+`rollback_secret`.
 The same rules apply: `list_secrets` and `secret_history` disclose nothing,
 while `get_secret` and `export_environment` disclose values and are recorded.

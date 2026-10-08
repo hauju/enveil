@@ -81,12 +81,6 @@ impl McpTools {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct EchoInput {
-    /// The message to echo back.
-    pub message: String,
-}
-
 /// Projects and environments are addressed by slug, never by UUID: an agent has
 /// the name a human used, not an id, and a slug is what appears in the CLI and
 /// the dashboard too.
@@ -147,7 +141,8 @@ pub struct SetSecretInput {
 impl McpTools {
     /// Return the authenticated user's account.
     #[tool(
-        description = "Return the authenticated user's account: email, id, and how the request authenticated."
+        description = "Return the authenticated user's account: email, id, and how the request authenticated.",
+        annotations(read_only_hint = true, open_world_hint = false)
     )]
     pub async fn whoami(
         &self,
@@ -216,23 +211,10 @@ impl McpTools {
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
-    /// Echo back the provided message.
-    #[tool(description = "Echo back the provided message.")]
-    pub async fn echo(
-        &self,
-        Extension(parts): Extension<Parts>,
-        params: Parameters<EchoInput>,
-    ) -> Result<CallToolResult, McpError> {
-        // Require auth so the whole endpoint is uniformly protected.
-        self.authenticate(&parts).await?;
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            params.0.message,
-        )]))
-    }
-
     /// List the projects the credential can reach.
     #[tool(
-        description = "List the projects in the authenticated organization, with the slug to pass to the other tools."
+        description = "List the projects in the authenticated organization, with the slug to pass to the other tools.",
+        annotations(read_only_hint = true, open_world_hint = false)
     )]
     pub async fn list_projects(
         &self,
@@ -265,7 +247,10 @@ impl McpTools {
     }
 
     /// List a project's environments.
-    #[tool(description = "List the environments of a project, by slug.")]
+    #[tool(
+        description = "List the environments of a project, by slug.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
     pub async fn list_environments(
         &self,
         Extension(parts): Extension<Parts>,
@@ -287,7 +272,8 @@ impl McpTools {
 
     /// List secret keys without disclosing any value.
     #[tool(
-        description = "List the secret keys in a project, which environments have a value, and any allowed proxy hosts. Returns key names only, never values. A secret with allowed hosts is used through `enveil run --proxy` and never disclosed to the child process."
+        description = "List the secret keys in a project, which environments have a value, and any allowed proxy hosts. Returns key names only, never values. A secret with allowed hosts is used through `enveil run --proxy` and never disclosed to the child process.",
+        annotations(read_only_hint = true, open_world_hint = false)
     )]
     pub async fn list_secrets(
         &self,
@@ -337,7 +323,8 @@ impl McpTools {
 
     /// Read one secret value. Recorded in the audit trail.
     #[tool(
-        description = "Read one secret value. This discloses a credential and is recorded in the audit trail with the caller's identity."
+        description = "Read one secret value. This discloses a credential and is recorded in the audit trail with the caller's identity.",
+        annotations(read_only_hint = false, open_world_hint = false)
     )]
     pub async fn get_secret(
         &self,
@@ -372,7 +359,13 @@ impl McpTools {
 
     /// Create or update one secret value.
     #[tool(
-        description = "Create or replace a secret value in one environment. The previous value is archived, not discarded. Optionally set proxy_hosts: a secret with allowed hosts is used through `enveil run --proxy` and never disclosed to the child process."
+        description = "Create or replace a secret value in one environment. The previous value is archived, not discarded. Optionally set proxy_hosts: a secret with allowed hosts is used through `enveil run --proxy` and never disclosed to the child process.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
     )]
     pub async fn set_secret(
         &self,
@@ -437,7 +430,8 @@ impl McpTools {
 
     /// A secret's history. Metadata only — no values.
     #[tool(
-        description = "List a secret's version history in one environment: version number, when it changed and who changed it. Returns no values, so it discloses nothing."
+        description = "List a secret's version history in one environment: version number, when it changed and who changed it. Returns no values, so it discloses nothing.",
+        annotations(read_only_hint = true, open_world_hint = false)
     )]
     pub async fn secret_history(
         &self,
@@ -483,7 +477,13 @@ impl McpTools {
 
     /// Restore a previous version without disclosing it.
     #[tool(
-        description = "Restore a previous version of a secret as the current value. Does not return the value — recovering from a bad rotation never requires being shown the credential. Use secret_history to find the version number."
+        description = "Restore a previous version of a secret as the current value. Does not return the value — recovering from a bad rotation never requires being shown the credential. Use secret_history to find the version number.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     pub async fn rollback_secret(
         &self,
@@ -521,7 +521,8 @@ impl McpTools {
 
     /// Export a whole environment as .env text. Recorded in the audit trail.
     #[tool(
-        description = "Export every secret in one environment as .env text. This discloses every credential in that environment and is recorded as a single export event."
+        description = "Export every secret in one environment as .env text. This discloses every credential in that environment and is recorded as a single export event.",
+        annotations(read_only_hint = false, open_world_hint = false)
     )]
     pub async fn export_environment(
         &self,
@@ -742,7 +743,7 @@ impl ServerHandler for McpTools {
                  A tool error includes a stable reason and retryable flag. For \
                  read_budget_exceeded or rate_limit_exceeded, wait for the budget \
                  window to reset; do not retry in a loop. Conflicts require changed input.\n\n\
-                 Tools: whoami, echo, list_projects, list_environments, list_secrets, \
+                 Tools: whoami, list_projects, list_environments, list_secrets, \
                  get_secret, set_secret, export_environment, secret_history, \
                  rollback_secret.",
             )
@@ -842,6 +843,30 @@ pub fn mcp_router(state: AppState, trust_proxy_headers: bool) -> Router {
 #[cfg(test)]
 mod tests {
     use super::allowed_hosts;
+
+    /// Clients decide what to auto-approve from these hints, so a disclosing
+    /// tool must not claim to be read-only.
+    #[test]
+    fn tools_carry_annotations_and_echo_is_gone() {
+        let tools = super::McpTools::tool_router().list_all();
+        let annotations = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t.name == name)
+                .and_then(|t| t.annotations.clone())
+                .unwrap_or_else(|| panic!("{name} has no annotations"))
+        };
+
+        let history = annotations("secret_history");
+        assert_eq!(history.read_only_hint, Some(true));
+        assert_eq!(history.open_world_hint, Some(false));
+
+        let get = annotations("get_secret");
+        assert_eq!(get.read_only_hint, Some(false));
+        assert_eq!(get.open_world_hint, Some(false));
+
+        assert!(tools.iter().all(|t| t.name != "echo"));
+    }
 
     #[test]
     fn business_refusals_are_actionable_and_not_server_faults() {
