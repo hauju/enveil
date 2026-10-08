@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use enveil_core::identity::Capability;
+use serde::{Deserialize, Serialize};
 
 use crate::login::{self, Credential};
 
@@ -32,19 +33,22 @@ fn renews_after_refusal(held: &Credential, refused: Option<&str>) -> bool {
     held.refresh.is_some() && refused.is_some_and(|token| token == held.access)
 }
 
-#[derive(Debug, Deserialize)]
+// `Serialize` is what `--json` prints, so the field names are part of the
+// CLI's interface. None of these types holds a value.
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Project {
     pub slug: String,
     pub name: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Environment {
     pub slug: String,
     pub name: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Secret {
     pub key: String,
     pub note: Option<String>,
@@ -61,7 +65,7 @@ struct SecretValue {
     value: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Version {
     pub version: i32,
     pub created_at: String,
@@ -78,9 +82,94 @@ pub struct NewIdentity {
     pub expires_at: Option<String>,
 }
 
+/// `GET /api/v1/whoami`: who the credential is and what it may do.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Whoami {
+    /// `user` or `machine`.
+    pub kind: String,
+    pub id: String,
+    pub email: Option<String>,
+    pub name: Option<String>,
+    pub via: String,
+    pub oauth_client: Option<String>,
+    pub role: Option<String>,
+    pub org: Org,
+    /// `None` for a person, whose reach is the organization role.
+    pub scopes: Option<Vec<Scope>>,
+    pub expires_at: Option<String>,
+    pub read_limits: Option<ReadLimits>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Org {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Scope {
+    pub project: String,
+    /// `None` grants every environment of the project.
+    pub environment: Option<String>,
+    pub capability: Capability,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ReadLimits {
+    pub per_minute: i32,
+    pub per_hour: i32,
+}
+
 #[derive(Debug, Deserialize)]
-struct ApiError {
+struct ErrorBody {
     error: String,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    retryable: Option<bool>,
+}
+
+/// A request the server answered with an error. Typed, rather than a bare
+/// message, so `main` can pick an exit code a script can branch on.
+#[derive(Debug)]
+pub struct ApiError {
+    pub context: String,
+    pub status: reqwest::StatusCode,
+    /// The server's message, or its raw body when that was not JSON.
+    pub message: String,
+    /// `read_budget_exceeded`, `not_found`, … where the server sent one.
+    pub reason: Option<String>,
+    pub retryable: Option<bool>,
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.message.trim().is_empty() {
+            write!(f, "{}: {}", self.context, self.status)
+        } else {
+            write!(f, "{}: {}", self.context, self.message)
+        }
+    }
+}
+
+impl std::error::Error for ApiError {}
+
+impl ApiError {
+    /// The process exit code for this failure; see the `--help` epilogue.
+    pub fn exit_code(&self) -> i32 {
+        let throttled = self.status == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || self.retryable == Some(true)
+            || matches!(
+                self.reason.as_deref(),
+                Some("read_budget_exceeded" | "rate_limit_exceeded")
+            );
+        match self.status.as_u16() {
+            _ if throttled => 4,
+            401 | 403 => 3,
+            404 => 5,
+            _ => 1,
+        }
+    }
 }
 
 impl Client {
@@ -180,13 +269,26 @@ impl Client {
         }
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        let message = serde_json::from_str::<ApiError>(&body)
-            .map(|e| e.error)
-            .unwrap_or(body);
-        if message.trim().is_empty() {
-            bail!("{context}: {status}");
+        let (message, reason, retryable) = match serde_json::from_str::<ErrorBody>(&body) {
+            Ok(e) => (e.error, e.reason, e.retryable),
+            Err(_) => (body, None, None),
+        };
+        Err(ApiError {
+            context: context.to_string(),
+            status,
+            message,
+            reason,
+            retryable,
         }
-        bail!("{context}: {message}");
+        .into())
+    }
+
+    pub async fn whoami(&self) -> Result<Whoami> {
+        let response = self.send(self.http.get(self.url("/api/v1/whoami"))).await?;
+        Ok(Self::check(response, "reading the credential")
+            .await?
+            .json()
+            .await?)
     }
 
     pub async fn projects(&self) -> Result<Vec<Project>> {
@@ -481,5 +583,111 @@ mod tests {
         // Another request already renewed it.
         assert!(!renews_after_refusal(&login, Some("oat_old")));
         assert!(!renews_after_refusal(&login, None));
+    }
+
+    fn api_error(status: u16, reason: Option<&str>) -> ApiError {
+        ApiError {
+            context: "listing secrets".to_string(),
+            status: reqwest::StatusCode::from_u16(status).unwrap(),
+            message: "refused".to_string(),
+            reason: reason.map(str::to_string),
+            retryable: None,
+        }
+    }
+
+    #[test]
+    fn server_errors_map_to_their_exit_codes() {
+        assert_eq!(api_error(401, Some("unauthorized")).exit_code(), 3);
+        assert_eq!(api_error(403, None).exit_code(), 3);
+        assert_eq!(api_error(429, Some("read_budget_exceeded")).exit_code(), 4);
+        assert_eq!(api_error(429, None).exit_code(), 4);
+        // The reason decides even if a proxy in between rewrote the status.
+        assert_eq!(api_error(503, Some("rate_limit_exceeded")).exit_code(), 4);
+        assert_eq!(api_error(404, Some("not_found")).exit_code(), 5);
+        assert_eq!(api_error(409, Some("conflict")).exit_code(), 1);
+        assert_eq!(api_error(500, None).exit_code(), 1);
+    }
+
+    #[test]
+    fn an_api_error_keeps_the_servers_message() {
+        assert_eq!(api_error(403, None).to_string(), "listing secrets: refused");
+        let mut empty = api_error(502, None);
+        empty.message = String::new();
+        assert_eq!(empty.to_string(), "listing secrets: 502 Bad Gateway");
+    }
+
+    #[test]
+    fn json_output_has_stable_field_names() {
+        let secret = Secret {
+            key: "STRIPE_KEY".to_string(),
+            note: None,
+            proxy_hosts: vec!["api.stripe.com".to_string()],
+            expires_at: Some("2027-01-01T00:00:00Z".parse().unwrap()),
+        };
+        assert_eq!(
+            serde_json::to_value(&secret).unwrap(),
+            serde_json::json!({
+                "key": "STRIPE_KEY",
+                "note": null,
+                "proxy_hosts": ["api.stripe.com"],
+                "expires_at": "2027-01-01T00:00:00Z"
+            })
+        );
+        let version = Version {
+            version: 3,
+            created_at: "2026-10-01T12:00:00+00:00".to_string(),
+            actor_kind: "user".to_string(),
+            actor_id: "u1".to_string(),
+            is_current: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&version).unwrap(),
+            serde_json::json!({
+                "version": 3,
+                "created_at": "2026-10-01T12:00:00+00:00",
+                "actor_kind": "user",
+                "actor_id": "u1",
+                "is_current": true
+            })
+        );
+        let project = Project {
+            slug: "acme".to_string(),
+            name: "Acme".to_string(),
+        };
+        assert_eq!(
+            serde_json::to_value(&project).unwrap(),
+            serde_json::json!({ "slug": "acme", "name": "Acme" })
+        );
+        let environment = Environment {
+            slug: "dev".to_string(),
+            name: "Development".to_string(),
+        };
+        assert_eq!(
+            serde_json::to_value(&environment).unwrap(),
+            serde_json::json!({ "slug": "dev", "name": "Development" })
+        );
+    }
+
+    #[test]
+    fn whoami_round_trips_the_servers_shape() {
+        let body = serde_json::json!({
+            "kind": "machine",
+            "id": "i1",
+            "email": null,
+            "name": "ci",
+            "via": "machine_identity",
+            "oauth_client": null,
+            "role": null,
+            "org": { "id": "o1", "name": "Acme" },
+            "scopes": [{ "project": "acme", "environment": null, "capability": "proxy" }],
+            "expires_at": null,
+            "read_limits": { "per_minute": 600, "per_hour": 5000 }
+        });
+        let whoami: Whoami = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(
+            whoami.scopes.as_ref().unwrap()[0].capability,
+            Capability::Proxy
+        );
+        assert_eq!(serde_json::to_value(&whoami).unwrap(), body);
     }
 }

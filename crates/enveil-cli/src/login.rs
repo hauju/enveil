@@ -13,7 +13,7 @@
 //! refused. The session therefore lasts while the CLI is used, and only a login
 //! left unused for the refresh token's lifetime needs the browser again.
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
@@ -31,6 +31,19 @@ const SCOPE: &str = "api";
 /// Renew this long before the access token expires, so a process started just
 /// before expiry does not run into the 401.
 const RENEW_BEFORE: chrono::TimeDelta = chrono::TimeDelta::hours(24);
+
+/// There is no usable credential, or the login is over: someone has to sign in
+/// again. Typed so `main` can give it its own exit code.
+#[derive(Debug)]
+pub struct LoginNeeded(pub String);
+
+impl std::fmt::Display for LoginNeeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for LoginNeeded {}
 
 /// What a request authenticates with. Only a keychain login carries `refresh`;
 /// `ENVEIL_TOKEN` and OIDC tokens are [`Credential::bare`] and never renew.
@@ -183,7 +196,7 @@ fn oauth_refused(status: reqwest::StatusCode, body: &str) -> bool {
 /// one that waited finds the pair the first one stored and uses that.
 pub async fn renew(http: &reqwest::Client, server: &str, held: &Credential) -> Result<Credential> {
     let server = server.trim_end_matches('/');
-    let expired = || anyhow!("Session expired. Run `enveil login`.");
+    let expired = || anyhow::Error::new(LoginNeeded("Session expired. Run `enveil login`.".into()));
 
     let _lock = lock().await?;
 

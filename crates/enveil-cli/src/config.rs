@@ -142,10 +142,12 @@ pub async fn token(server: &str, file_org: Option<&str>) -> Result<Credential> {
         return Ok(Credential::bare(federated));
     }
 
-    bail!(
+    Err(crate::login::LoginNeeded(
         "No credential. Run `enveil login`, set ENVEIL_TOKEN to a machine identity, or run \
          inside a workflow with `permissions: id-token: write` and register a trust policy for it."
+            .to_string(),
     )
+    .into())
 }
 
 /// Audience to request, and to present. Must match the trust policy.

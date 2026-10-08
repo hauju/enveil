@@ -21,8 +21,23 @@ use clap::{CommandFactory, Parser, Subcommand};
 use crate::client::Client;
 use crate::config::ProjectConfig;
 
+/// Printed under `--help`, so a script knows what it can branch on.
+const EXIT_CODES: &str = "\
+Exit codes:
+  0  success; `run` exits with the command's own status
+  1  any other failure
+  2  no credential, or the session expired: run `enveil login`
+  3  refused: the credential lacks the scope for this
+  4  read budget or rate limit exceeded: wait, do not retry in a loop
+  5  project, environment or secret not found";
+
 #[derive(Parser)]
-#[command(name = "enveil", version, about = "Secrets for a project environment")]
+#[command(
+    name = "enveil",
+    version,
+    about = "Secrets for a project environment",
+    after_help = EXIT_CODES
+)]
 struct Cli {
     /// Environment slug, overriding the one in .enveil.toml.
     #[arg(short, long, global = true)]
@@ -35,6 +50,11 @@ struct Cli {
     /// Server URL, overriding .enveil.toml and ENVEIL_SERVER.
     #[arg(long, global = true)]
     server: Option<String>,
+
+    /// Print one JSON document instead of text (list, history, projects,
+    /// environments, hosts, whoami). Values are never included.
+    #[arg(long, global = true)]
+    json: bool,
 
     #[command(subcommand)]
     command: Command,
@@ -61,6 +81,8 @@ enum Command {
     Logout,
     /// List the projects this credential can reach.
     Projects,
+    /// Show who this credential is, its scopes, expiry and read limits.
+    Whoami,
     /// List the environments of the configured project.
     Environments,
     /// List secret keys in the environment. Values are not fetched.
@@ -246,8 +268,43 @@ fn resolve_server(flag: Option<String>, file: Option<&ProjectConfig>) -> Result<
     config::server(flag, file, std::env::var("ENVEIL_SERVER").ok())
 }
 
+/// The exit code for a failure: see [`EXIT_CODES`].
+fn failure_code(error: &anyhow::Error) -> i32 {
+    for cause in error.chain() {
+        if cause.is::<login::LoginNeeded>() {
+            return 2;
+        }
+        if let Some(api) = cause.downcast_ref::<client::ApiError>() {
+            return api.exit_code();
+        }
+    }
+    1
+}
+
+/// Print `value` as the one JSON document on stdout.
+fn print_json(value: &impl serde::Serialize) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(value)?);
+    Ok(())
+}
+
+/// `hosts --json`.
+#[derive(serde::Serialize)]
+struct HostsJson<'a> {
+    key: &'a str,
+    proxy_hosts: &'a [String],
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() {
+    // The same report `fn main() -> Result<()>` prints, with a code that says
+    // what kind of failure it was.
+    if let Err(error) = dispatch().await {
+        eprintln!("Error: {error:?}");
+        std::process::exit(failure_code(&error));
+    }
+}
+
+async fn dispatch() -> Result<()> {
     let cli = Cli::parse();
 
     if let Command::Completions { shell } = cli.command {
@@ -361,13 +418,25 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    // `projects` needs a server but no project, so it runs anywhere.
-    if let Command::Projects = cli.command {
+    // `projects` and `whoami` need a server but no project, so they run anywhere.
+    if let Command::Projects | Command::Whoami = cli.command {
         let file = applicable_file(cli.project.as_deref());
         let server = resolve_server(cli.server.clone(), file.as_ref())?;
         let file_org = file.as_ref().and_then(|c| c.org.as_deref());
         let client = Client::new(&server, config::token(&server, file_org).await?)?;
-        for project in client.projects().await? {
+        if let Command::Whoami = cli.command {
+            let whoami = client.whoami().await?;
+            if cli.json {
+                return print_json(&whoami);
+            }
+            print!("{}", render_whoami(&whoami));
+            return Ok(());
+        }
+        let projects = client.projects().await?;
+        if cli.json {
+            return print_json(&projects);
+        }
+        for project in projects {
             println!("{}\t{}", project.slug, project.name);
         }
         return Ok(());
@@ -446,17 +515,25 @@ async fn main() -> Result<()> {
         | Command::Logout
         | Command::Projects
         | Command::Identity { .. }
+        | Command::Whoami
         | Command::Completions { .. }
         | Command::Skill { .. } => unreachable!("handled above"),
 
         Command::Environments => {
-            for environment in client.environments(project).await? {
+            let environments = client.environments(project).await?;
+            if cli.json {
+                return print_json(&environments);
+            }
+            for environment in environments {
                 println!("{}\t{}", environment.slug, environment.name);
             }
         }
 
         Command::List => {
             let secrets = client.secrets(project, &environment).await?;
+            if cli.json {
+                return print_json(&secrets);
+            }
             if secrets.is_empty() {
                 println!("No secrets in {project}/{environment}.");
             }
@@ -528,6 +605,12 @@ async fn main() -> Result<()> {
                 .find(|s| s.key == key)
                 .with_context(|| format!("{key} has no value in {project}/{environment}"))?
                 .proxy_hosts;
+            if cli.json {
+                return print_json(&HostsJson {
+                    key: &key,
+                    proxy_hosts: &current,
+                });
+            }
             if current.is_empty() {
                 println!("{key} is not proxied; `run` hands it to the command as it is.");
             } else {
@@ -542,6 +625,9 @@ async fn main() -> Result<()> {
 
         Command::History { key } => {
             let versions = client.versions(project, &environment, &key).await?;
+            if cli.json {
+                return print_json(&versions);
+            }
             for entry in versions {
                 println!(
                     "v{}\t{}\t{} {}{}",
@@ -975,6 +1061,48 @@ fn render_example(keys: impl IntoIterator<Item = String>) -> String {
     keys.iter().map(|key| format!("{key}=\n")).collect()
 }
 
+/// `whoami` as text: one fact per line, one line per scope.
+fn render_whoami(whoami: &client::Whoami) -> String {
+    let mut out = match (&whoami.email, &whoami.name) {
+        (Some(email), _) => format!("user {email} ({})\n", whoami.id),
+        (None, Some(name)) => format!("machine identity {name} ({})\n", whoami.id),
+        (None, None) => format!("{} {}\n", whoami.kind, whoami.id),
+    };
+    out.push_str(&format!("via: {}", whoami.via));
+    if let Some(client) = &whoami.oauth_client {
+        out.push_str(&format!(" for OAuth client {client}"));
+    }
+    out.push('\n');
+    out.push_str(&format!("org: {} ({})\n", whoami.org.name, whoami.org.id));
+    if let Some(role) = &whoami.role {
+        out.push_str(&format!("role: {role}\n"));
+    }
+    match &whoami.scopes {
+        Some(scopes) if scopes.is_empty() => out.push_str("scopes: none\n"),
+        Some(scopes) => {
+            for scope in scopes {
+                out.push_str(&format!(
+                    "scope: {} {}/{}\n",
+                    format!("{:?}", scope.capability).to_lowercase(),
+                    scope.project,
+                    scope.environment.as_deref().unwrap_or("*")
+                ));
+            }
+        }
+        None => {}
+    }
+    if let Some(at) = &whoami.expires_at {
+        out.push_str(&format!("expires: {at}\n"));
+    }
+    if let Some(limits) = &whoami.read_limits {
+        out.push_str(&format!(
+            "read limit: {}/minute, {}/hour\n",
+            limits.per_minute, limits.per_hour
+        ));
+    }
+    out
+}
+
 /// `--expires`, against the clock now.
 fn expiry_arg(input: &str) -> Result<DateTime<Utc>, String> {
     parse_expiry(input, Utc::now())
@@ -1081,8 +1209,11 @@ fn warn_if_unignored(written: &std::path::Path, config_path: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::{
-        budget_arg, import_target, is_template, parse_expiry, render_example, write_private,
+        HostsJson, budget_arg, failure_code, import_target, is_template, parse_expiry,
+        render_example, render_whoami, write_private,
     };
+    use crate::client::{ApiError, Whoami};
+    use crate::login::LoginNeeded;
 
     #[test]
     fn a_budget_is_two_positive_counts() {
@@ -1090,6 +1221,68 @@ mod tests {
         for bad in ["", "60", "60/", "0/600", "-1/600", "a/b", "60/600/1"] {
             assert!(budget_arg(bad).is_err(), "{bad:?} should be rejected");
         }
+    }
+
+    #[test]
+    fn failures_exit_with_the_code_for_their_kind() {
+        let login = anyhow::Error::new(LoginNeeded("Session expired.".into()));
+        assert_eq!(failure_code(&login.context("listing secrets")), 2);
+
+        let refused = anyhow::Error::new(ApiError {
+            context: "exporting the environment".to_string(),
+            status: reqwest::StatusCode::UNAUTHORIZED,
+            message: "Unauthorized".to_string(),
+            reason: Some("unauthorized".to_string()),
+            retryable: Some(false),
+        });
+        assert_eq!(failure_code(&refused), 3);
+        // The message is the one the server sent, as before.
+        assert_eq!(
+            format!("{refused:#}"),
+            "exporting the environment: Unauthorized"
+        );
+
+        assert_eq!(failure_code(&anyhow::anyhow!("writing .env")), 1);
+    }
+
+    #[test]
+    fn hosts_json_names_the_key_and_its_hosts() {
+        let hosts = ["api.stripe.com".to_string()];
+        let json = serde_json::to_value(HostsJson {
+            key: "STRIPE_KEY",
+            proxy_hosts: &hosts,
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "key": "STRIPE_KEY", "proxy_hosts": ["api.stripe.com"] })
+        );
+    }
+
+    #[test]
+    fn whoami_prints_one_fact_per_line() {
+        let whoami: Whoami = serde_json::from_value(serde_json::json!({
+            "kind": "machine", "id": "i1", "email": null, "name": "ci",
+            "via": "machine_identity", "oauth_client": null, "role": null,
+            "org": { "id": "o1", "name": "Acme" },
+            "scopes": [
+                { "project": "acme", "environment": "dev", "capability": "read" },
+                { "project": "acme", "environment": null, "capability": "proxy" }
+            ],
+            "expires_at": "2027-01-01T00:00:00+00:00",
+            "read_limits": { "per_minute": 600, "per_hour": 5000 }
+        }))
+        .unwrap();
+        assert_eq!(
+            render_whoami(&whoami),
+            "machine identity ci (i1)\n\
+             via: machine_identity\n\
+             org: Acme (o1)\n\
+             scope: read acme/dev\n\
+             scope: proxy acme/*\n\
+             expires: 2027-01-01T00:00:00+00:00\n\
+             read limit: 600/minute, 5000/hour\n"
+        );
     }
 
     #[test]
