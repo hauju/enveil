@@ -54,7 +54,7 @@ pub async fn register(state: AppState, Json(req): Json<RegisterRequest>) -> Resp
     }
 
     let client_id = match crypto::generate_invitation_token() {
-        Ok(t) => format!("mcp_{t}"),
+        Ok(t) => format!("oc_{t}"),
         Err(_) => {
             return error(
                 StatusCode::INTERNAL_SERVER_ERROR,

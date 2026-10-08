@@ -303,7 +303,7 @@ mod tests {
 
         let body: serde_json::Value = res.json().await.unwrap();
         let client_id = body["client_id"].as_str().unwrap();
-        assert!(client_id.starts_with("mcp_"));
+        assert!(client_id.starts_with("oc_"));
         assert_eq!(body["token_endpoint_auth_method"], "none");
 
         // An authorize request for a registered client reaches the login
