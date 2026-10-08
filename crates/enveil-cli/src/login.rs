@@ -27,6 +27,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use crate::keychain;
+
 const KEYCHAIN_SERVICE: &str = "enveil";
 
 /// The scope asked for. `api` rather than `mcp`: this token drives the REST
@@ -94,24 +96,24 @@ pub fn needs_refresh(credential: &Credential, now: DateTime<Utc>) -> bool {
             .is_some_and(|expires_at| expires_at - now < RENEW_BEFORE)
 }
 
-fn entry(server: &str) -> Result<keyring::Entry> {
-    keyring::Entry::new(KEYCHAIN_SERVICE, server.trim_end_matches('/'))
-        .context("opening the keychain")
+/// The keychain account for a server: its URL without a trailing slash.
+fn account(server: &str) -> &str {
+    server.trim_end_matches('/')
 }
 
 /// The credential stored for this server, if any.
 pub fn stored_token(server: &str) -> Result<Option<Credential>> {
-    match entry(server)?.get_password() {
-        Ok(raw) => Ok(Some(parse_entry(&raw))),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e).context("reading the keychain"),
-    }
+    let raw = keychain::get(KEYCHAIN_SERVICE, account(server)).context("reading the keychain")?;
+    Ok(raw.map(|raw| parse_entry(&raw)))
 }
 
 fn store(server: &str, credential: &Credential) -> Result<()> {
-    entry(server)?
-        .set_password(&serde_json::to_string(credential)?)
-        .context("saving the token to the keychain")
+    keychain::set(
+        KEYCHAIN_SERVICE,
+        account(server),
+        &serde_json::to_string(credential)?,
+    )
+    .context("saving the token to the keychain")
 }
 
 /// The `/oauth/token` response.
@@ -287,11 +289,8 @@ pub async fn logout(server: &str) -> Result<bool> {
             ),
         }
     }
-    match entry(server)?.delete_credential() {
-        Ok(()) => Ok(true),
-        Err(keyring::Error::NoEntry) => Ok(false),
-        Err(e) => Err(e).context("removing the token from the keychain"),
-    }
+    keychain::delete(KEYCHAIN_SERVICE, account(server))
+        .context("removing the token from the keychain")
 }
 
 /// Register the CLI as an OAuth client and return its id.
@@ -585,6 +584,12 @@ mod tests {
             client_id: Some("client".to_string()),
             expires_at: Some(expires_at),
         }
+    }
+
+    #[test]
+    fn the_account_is_the_server_without_a_trailing_slash() {
+        assert_eq!(account("https://enveil.dev/"), "https://enveil.dev");
+        assert_eq!(account("https://enveil.dev"), "https://enveil.dev");
     }
 
     #[test]

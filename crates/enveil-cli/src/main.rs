@@ -9,6 +9,7 @@
 mod client;
 mod config;
 mod dotenv;
+mod keychain;
 mod login;
 
 use std::collections::{BTreeMap, BTreeSet};
