@@ -70,6 +70,14 @@ pub struct Version {
     pub is_current: bool,
 }
 
+/// The token exists only in this response.
+#[derive(Deserialize)]
+pub struct NewIdentity {
+    pub token: String,
+    pub id: String,
+    pub expires_at: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 struct ApiError {
     error: String,
@@ -390,6 +398,54 @@ impl Client {
             .json()
             .await?;
         Ok(restored.version)
+    }
+
+    /// Mint a machine identity; `scopes` are (project, environment) pairs, all
+    /// granted `capability`.
+    pub async fn create_identity(
+        &self,
+        name: &str,
+        scopes: &[(String, Option<String>)],
+        capability: &str,
+        expires_at: Option<DateTime<Utc>>,
+        budget: Option<(i32, i32)>,
+    ) -> Result<NewIdentity> {
+        let scopes: Vec<_> = scopes
+            .iter()
+            .map(|(project, environment)| {
+                serde_json::json!({
+                    "project": project,
+                    "environment": environment,
+                    "capability": capability,
+                })
+            })
+            .collect();
+        let mut body = serde_json::json!({ "name": name, "scopes": scopes });
+        if let Some(at) = expires_at {
+            body["expires_at"] = serde_json::json!(at.to_rfc3339());
+        }
+        if let Some((per_minute, per_hour)) = budget {
+            body["read_budget"] =
+                serde_json::json!({ "per_minute": per_minute, "per_hour": per_hour });
+        }
+        let response = self
+            .send(self.http.post(self.url("/api/v1/identities")).json(&body))
+            .await?;
+        Ok(Self::check(response, &format!("creating identity {name}"))
+            .await?
+            .json()
+            .await?)
+    }
+
+    pub async fn revoke_identity(&self, id: &str) -> Result<()> {
+        let response = self
+            .send(
+                self.http
+                    .delete(self.url(&format!("/api/v1/identities/{id}"))),
+            )
+            .await?;
+        Self::check(response, &format!("revoking identity {id}")).await?;
+        Ok(())
     }
 
     pub async fn delete(&self, project: &str, environment: &str, key: &str) -> Result<()> {

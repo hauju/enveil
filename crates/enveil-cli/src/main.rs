@@ -164,6 +164,13 @@ enum Command {
         #[arg(trailing_var_arg = true, required = true)]
         argv: Vec<String>,
     },
+    /// Mint or revoke a machine identity for an agent or a CI job.
+    ///
+    /// Needs a person's login; a machine identity is refused.
+    Identity {
+        #[command(subcommand)]
+        command: IdentityCommand,
+    },
     /// Print a shell completion script.
     Completions { shell: clap_complete::Shell },
     /// Print or install the agent skill for using enveil without seeing values.
@@ -199,6 +206,29 @@ enum SkillAction {
         #[arg(long)]
         force: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum IdentityCommand {
+    /// Mint an identity. Only the token goes to stdout, so
+    /// `ENVEIL_TOKEN=$(enveil identity create …)` captures it.
+    Create {
+        #[arg(long)]
+        name: String,
+        /// `project` or `project:environment`. Repeat for more.
+        #[arg(long = "scope", required = true)]
+        scopes: Vec<String>,
+        #[arg(long, value_parser = ["proxy", "read", "write"])]
+        capability: String,
+        /// When the token lapses: RFC 3339, or from now as 30d, 12w or 1y.
+        #[arg(long, value_parser = expiry_arg)]
+        expires: Option<DateTime<Utc>>,
+        /// Read budget as <per_minute>/<per_hour>, e.g. 60/600.
+        #[arg(long, value_parser = budget_arg)]
+        budget: Option<(i32, i32)>,
+    },
+    /// Revoke an identity by id. Its token stops working at once.
+    Revoke { id: String },
 }
 
 /// The enclosing `.enveil.toml`, if it applies by [`config::applicable`].
@@ -343,6 +373,52 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    // Like `projects`, identities need a server but no project.
+    if let Command::Identity { command } = &cli.command {
+        let file = applicable_file(cli.project.as_deref());
+        let server = resolve_server(cli.server.clone(), file.as_ref())?;
+        let file_org = file.as_ref().and_then(|c| c.org.as_deref());
+        let client = Client::new(&server, config::token(&server, file_org).await?)?;
+        match command {
+            IdentityCommand::Create {
+                name,
+                scopes,
+                capability,
+                expires,
+                budget,
+            } => {
+                let scopes: Vec<(String, Option<String>)> = scopes
+                    .iter()
+                    .map(|scope| match scope.split_once(':') {
+                        Some((project, environment)) => {
+                            (project.to_string(), Some(environment.to_string()))
+                        }
+                        None => (scope.clone(), None),
+                    })
+                    .collect();
+                let created = client
+                    .create_identity(name, &scopes, capability, *expires, *budget)
+                    .await?;
+                // The token alone on stdout; everything else on stderr.
+                println!("{}", created.token);
+                eprintln!("Created identity {name} ({}).", created.id);
+                for (project, environment) in &scopes {
+                    let environment = environment.as_deref().unwrap_or("*");
+                    eprintln!("  {capability} on {project}:{environment}");
+                }
+                match created.expires_at {
+                    Some(at) => eprintln!("Expires {at}."),
+                    None => eprintln!("Does not expire."),
+                }
+            }
+            IdentityCommand::Revoke { id } => {
+                client.revoke_identity(id).await?;
+                eprintln!("Revoked identity {id}.");
+            }
+        }
+        return Ok(());
+    }
+
     let cwd = std::env::current_dir()?;
     let found = ProjectConfig::find(&cwd)?;
     let resolved = config::resolve(
@@ -369,6 +445,7 @@ async fn main() -> Result<()> {
         | Command::Login
         | Command::Logout
         | Command::Projects
+        | Command::Identity { .. }
         | Command::Completions { .. }
         | Command::Skill { .. } => unreachable!("handled above"),
 
@@ -903,6 +980,15 @@ fn expiry_arg(input: &str) -> Result<DateTime<Utc>, String> {
     parse_expiry(input, Utc::now())
 }
 
+/// `--budget`: reads per minute and per hour, as `60/600`.
+fn budget_arg(input: &str) -> Result<(i32, i32), String> {
+    let parse = |n: &str| n.trim().parse::<i32>().ok().filter(|n| *n > 0);
+    input
+        .split_once('/')
+        .and_then(|(minute, hour)| Some((parse(minute)?, parse(hour)?)))
+        .ok_or_else(|| format!("expected <per_minute>/<per_hour> like 60/600, got {input:?}"))
+}
+
 /// An RFC 3339 instant, or a span from `now` in days (`30d`), weeks (`12w`) or
 /// years (`1y`, counted as 365 days).
 fn parse_expiry(input: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, String> {
@@ -994,7 +1080,17 @@ fn warn_if_unignored(written: &std::path::Path, config_path: &std::path::Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{import_target, is_template, parse_expiry, render_example, write_private};
+    use super::{
+        budget_arg, import_target, is_template, parse_expiry, render_example, write_private,
+    };
+
+    #[test]
+    fn a_budget_is_two_positive_counts() {
+        assert_eq!(budget_arg("60/600"), Ok((60, 600)));
+        for bad in ["", "60", "60/", "0/600", "-1/600", "a/b", "60/600/1"] {
+            assert!(budget_arg(bad).is_err(), "{bad:?} should be rejected");
+        }
+    }
 
     #[test]
     fn an_expiry_is_a_span_from_now_or_an_rfc3339_time() {

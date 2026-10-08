@@ -120,6 +120,27 @@ it prints (key, method, host, path) is safe to show.
 fails with a 404, the server is older than the CLI. Fall back to plain `run`
 and tell the user.
 
+## Getting an identity for an agent
+
+An agent or CI job should run on its own machine identity, scoped to what it
+needs, not on a person's login:
+
+```sh
+ENVEIL_TOKEN=$(enveil identity create --name ci-deploy --scope my-app:prod \
+  --capability proxy --expires 30d)    # optional: --budget 60/600 (reads per minute/hour)
+enveil identity revoke <id>
+```
+
+Only the token goes to stdout; the id, scopes and expiry go to stderr. Repeat
+`--scope` for more; `--scope my-app` covers every environment. Prefer
+`--capability proxy` and set the API keys' hosts with `enveil hosts`, so the
+agent uses the keys without being able to read them. Like `projects`, it works
+outside a project.
+
+A machine token (`ENVEIL_TOKEN`, `evl_…`) is refused with a 403, so an agent
+cannot mint itself more access. Ask the user to run
+`! enveil identity create …` with their own login.
+
 ## MCP servers
 
 Wrap the MCP server process, not `claude`, so the agent's shell never sees

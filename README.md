@@ -98,6 +98,14 @@ defaults to `dev` and the server comes from `--server` or `ENVEIL_SERVER`.
 a machine identity (`evl_…`, from the dashboard) acts as that identity rather
 than as the person who logged in.
 
+A person can mint one from the CLI too. Only the token goes to stdout, and a
+machine identity asking is refused:
+
+```sh
+ENVEIL_TOKEN=$(enveil identity create --name ci --scope my-app:prod --capability proxy --expires 30d)
+enveil identity revoke <id>
+```
+
 Agents reach the same store over MCP. Point an MCP client at `/mcp` with a
 machine identity token; the tools are `whoami`, `list_projects`,
 `list_environments`, `list_secrets`, `get_secret`, `set_secret`,
