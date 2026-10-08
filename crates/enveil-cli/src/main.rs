@@ -775,7 +775,17 @@ async fn dispatch() -> Result<()> {
         }
 
         Command::Run { proxy: false, argv } => {
-            let values = client.export(project, &environment).await?;
+            let values = match client.export(project, &environment).await {
+                Ok(values) => values,
+                Err(error) if proxy_only(&client, &error, project, &environment).await => {
+                    eprintln!(
+                        "enveil: this identity may only use {project}/{environment} through the proxy; running with --proxy"
+                    );
+                    let status = run_proxied(&client, project, &environment, &argv).await?;
+                    std::process::exit(status);
+                }
+                Err(error) => return Err(error),
+            };
             let status = run_with(&argv, &values).await?;
             // Propagate the child's exit code so this is transparent in a
             // pipeline: `enveil run -- cargo test` must fail when the tests do.
@@ -911,6 +921,44 @@ async fn run_with(argv: &[String], values: &BTreeMap<String, String>) -> Result<
     Ok(status
         .code()
         .unwrap_or(if status.success() { 0 } else { 1 }))
+}
+
+/// Whether a refused export means an `ENVEIL_TOKEN` identity holds only proxy
+/// access to the environment, so `run` can switch to `--proxy` on its own.
+///
+/// The server answers a missing scope and a proxy-only one with the same 401,
+/// so `whoami` decides. It is asked only after a refusal, which keeps the
+/// ordinary `run` to one request.
+async fn proxy_only(
+    client: &Client,
+    error: &anyhow::Error,
+    project: &str,
+    environment: &str,
+) -> bool {
+    let refused = error
+        .downcast_ref::<client::ApiError>()
+        .is_some_and(|e| e.exit_code() == 3);
+    // As `config::token` reads it: the credential in use is ENVEIL_TOKEN.
+    let from_env = std::env::var("ENVEIL_TOKEN").is_ok_and(|t| !t.trim().is_empty());
+    if !refused || !from_env {
+        return false;
+    }
+    client
+        .whoami()
+        .await
+        .is_ok_and(|whoami| has_proxy_scope(&whoami, project, environment))
+}
+
+/// Whether `whoami` grants proxy use of `project`/`environment`.
+fn has_proxy_scope(whoami: &client::Whoami, project: &str, environment: &str) -> bool {
+    whoami.scopes.iter().flatten().any(|scope| {
+        scope.project == project
+            && scope
+                .environment
+                .as_deref()
+                .is_none_or(|scoped| scoped == environment)
+            && scope.capability == enveil_core::identity::Capability::Proxy
+    })
 }
 
 /// `run --proxy`: only placeholders reach this process; the server holds values.
@@ -1209,8 +1257,8 @@ fn warn_if_unignored(written: &std::path::Path, config_path: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::{
-        HostsJson, budget_arg, failure_code, import_target, is_template, parse_expiry,
-        render_example, render_whoami, write_private,
+        HostsJson, budget_arg, failure_code, has_proxy_scope, import_target, is_template,
+        parse_expiry, render_example, render_whoami, write_private,
     };
     use crate::client::{ApiError, Whoami};
     use crate::login::LoginNeeded;
@@ -1243,6 +1291,38 @@ mod tests {
         );
 
         assert_eq!(failure_code(&anyhow::anyhow!("writing .env")), 1);
+    }
+
+    #[test]
+    fn a_proxy_scope_covers_its_environment_or_all_of_them() {
+        let whoami = |scopes: serde_json::Value| -> Whoami {
+            serde_json::from_value(serde_json::json!({
+                "kind": "machine", "id": "i1", "email": null, "name": "ci",
+                "via": "machine_identity", "oauth_client": null, "role": null,
+                "org": { "id": "o1", "name": "Acme" }, "scopes": scopes,
+                "expires_at": null, "read_limits": null
+            }))
+            .unwrap()
+        };
+        let dev = whoami(serde_json::json!([
+            { "project": "acme", "environment": "dev", "capability": "proxy" }
+        ]));
+        assert!(has_proxy_scope(&dev, "acme", "dev"));
+        assert!(!has_proxy_scope(&dev, "acme", "prod"));
+        assert!(!has_proxy_scope(&dev, "other", "dev"));
+        let all = whoami(serde_json::json!([
+            { "project": "acme", "environment": null, "capability": "proxy" }
+        ]));
+        assert!(has_proxy_scope(&all, "acme", "prod"));
+        let read = whoami(serde_json::json!([
+            { "project": "acme", "environment": "dev", "capability": "read" }
+        ]));
+        assert!(!has_proxy_scope(&read, "acme", "dev"));
+        assert!(!has_proxy_scope(
+            &whoami(serde_json::Value::Null),
+            "acme",
+            "dev"
+        ));
     }
 
     #[test]
