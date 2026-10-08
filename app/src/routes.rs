@@ -4,6 +4,7 @@ use crate::components::dashboard_shell::DashboardShell;
 use crate::components::navbar::Navbar;
 use crate::pages::audit::Audit;
 use crate::pages::dashboard::Dashboard;
+use crate::pages::device::DevicePage;
 use crate::pages::docs::{DocsPage, DocsShell};
 use crate::pages::home::Home;
 use crate::pages::identities::Identities;
@@ -35,6 +36,11 @@ pub enum Route {
     // dashboard shell assumes they are.
     #[route("/invite/:token")]
     InvitePage { token: String },
+
+    // Where `enveil login --device` sends the user (RFC 8628). Outside the
+    // dashboard shell for the same reason as the invitation page.
+    #[route("/device?:user_code")]
+    DevicePage { user_code: String },
 
     #[layout(DashboardShell)]
         #[route("/dashboard")]

@@ -3,6 +3,7 @@ use dioxus::prelude::*;
 mod api_keys;
 mod company;
 mod components;
+mod device;
 mod i18n;
 mod jobs;
 mod models;

@@ -1,6 +1,7 @@
 pub mod audit;
 pub mod coming_soon;
 pub mod dashboard;
+pub mod device;
 pub mod docs;
 pub mod home;
 pub mod identities;
