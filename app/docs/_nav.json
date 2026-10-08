@@ -1,19 +1,46 @@
 {
-  "tabs": ["Documentation"],
+  "tabs": [
+    "Documentation"
+  ],
   "groups": [
     {
       "group": "Getting Started",
       "tab": "Documentation",
       "pages": [
         "getting-started/introduction",
-        "getting-started/installation"
+        "getting-started/installation",
+        "getting-started/quickstart"
+      ]
+    },
+    {
+      "group": "Concepts",
+      "tab": "Documentation",
+      "pages": [
+        "concepts/projects-and-environments",
+        "concepts/machine-identities",
+        "concepts/proxy-mode",
+        "concepts/versions-and-rollback",
+        "concepts/audit-and-budgets",
+        "concepts/encryption"
       ]
     },
     {
       "group": "Guides",
       "tab": "Documentation",
       "pages": [
-        "guides/authentication"
+        "guides/coding-agents",
+        "guides/mcp",
+        "guides/migrating-from-dotenv",
+        "guides/ci-github-actions",
+        "guides/self-hosting"
+      ]
+    },
+    {
+      "group": "Reference",
+      "tab": "Documentation",
+      "pages": [
+        "reference/cli",
+        "reference/http-api"
       ]
     }
   ]
