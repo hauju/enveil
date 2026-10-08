@@ -1426,12 +1426,11 @@ dependencies = [
 
 [[package]]
 name = "dioxus-docs-kit"
-version = "0.7.1"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41ac8cbbb0128e6313b6d14fa45129965e7979153c908d4679ee28aebcbd2e74"
+checksum = "aeea4f530443ca3bb437d42ceb6c38d96645aa015cd0c9989f7df5cbb995769a"
 dependencies = [
  "dioxus",
- "dioxus-free-icons",
  "dioxus-fullstack-core",
  "dioxus-mdx",
  "gloo-timers 0.3.0",
@@ -1442,10 +1441,11 @@ dependencies = [
 
 [[package]]
 name = "dioxus-docs-kit-build"
-version = "0.7.1"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65c7d75805b7bbbf305b136c718c94d48b77109995c5d4ae3da87ecf5ffc0660"
+checksum = "8f1846e372f7293a88fe6c2a278aa14148f7498a817151163231765e88a6eb83"
 dependencies = [
+ "dioxus-mdx",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -1712,17 +1712,21 @@ dependencies = [
 
 [[package]]
 name = "dioxus-mdx"
-version = "0.7.1"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4920bca6a0c4d3ce7d7fd251290e1de4d954b23964f3af7ddb27a25b613f2c75"
+checksum = "f0f77d50374ca28c36ad0f2923c261fdedaf04a6c0e417979a2075ca2d462ea1"
 dependencies = [
  "dioxus",
- "dioxus-free-icons",
  "gloo-timers 0.3.0",
+ "hl-lite",
  "markdown",
+ "openapiv3",
  "regex-lite",
+ "serde",
  "serde_json",
+ "serde_yaml",
  "tracing",
+ "web-sys",
 ]
 
 [[package]]
@@ -2645,6 +2649,12 @@ checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
 dependencies = [
  "hmac",
 ]
+
+[[package]]
+name = "hl-lite"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "338abefcdadf6ebed482af07551df8f84720a87da8750ac182a4ce33dfbe3393"
 
 [[package]]
 name = "hmac"
@@ -3874,6 +3884,17 @@ name = "opaque-debug"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
+
+[[package]]
+name = "openapiv3"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c8d427828b22ae1fff2833a03d8486c2c881367f1c336349f307f321e7f4d05"
+dependencies = [
+ "indexmap",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "openssl"

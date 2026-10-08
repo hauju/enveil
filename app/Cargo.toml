@@ -48,7 +48,7 @@ chrono = { workspace = true }
 dioxus-free-icons = { version = "0.10.0", features = ["lucide"] }
 
 # Documentation
-dioxus-docs-kit = { version = "=0.7.1", default-features = false }
+dioxus-docs-kit = { version = "=0.10.2", default-features = false }
 
 # Bundled Oxidt crates, aliased so call sites use `auth::`, `crypto::`, and `smtp::`.
 # Shared kit crates come from oxidt-kit by tag — the tag is the version.
@@ -154,4 +154,4 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "cookies"] }
 
 [build-dependencies]
-dioxus-docs-kit-build = "=0.7.1"
+dioxus-docs-kit-build = "=0.10.2"

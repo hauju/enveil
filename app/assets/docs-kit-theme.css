@@ -1,0 +1,209 @@
+/*
+ * dioxus-docs-kit — public theming surface
+ *
+ * Ship this file alongside your Tailwind CSS input. Consumers theme the docs
+ * kit by overriding any of the `--dk-*` custom properties below.
+ *
+ * With Tailwind/DaisyUI set up:
+ *   @source "./safelist.html";      <- (or your own scan config)
+ *   @import "./theme.css";          <- this file
+ *
+ * All tokens have DaisyUI fallbacks, so sites that DO use DaisyUI inherit
+ * the current theme automatically. Sites that DON'T use DaisyUI still get
+ * sensible neutral defaults.
+ *
+ * The selector list below scopes the tokens to the kit's stable wrappers.
+ * This keeps the tokens off :root (avoiding conflicts with other libraries
+ * on the same page) but still lets consumers scope their own overrides
+ * anywhere inside `.dk-root`.
+ */
+
+/* The full-viewport dialog element supplies the search backdrop itself. */
+.dk-search-backdrop::backdrop {
+    background: transparent;
+}
+
+.dk-search-result[data-active="true"] {
+    background: var(--dk-accent-soft, color-mix(in srgb, var(--color-primary, #2563eb) 10%, transparent));
+    outline: 2px solid var(--dk-accent, var(--color-primary, #2563eb));
+    outline-offset: -2px;
+}
+
+.dk-root,
+.dk-docs-root,
+.dk-blog-root {
+    /* -- surface colors -- */
+    --dk-bg:       var(--color-base-100, var(--b1, #ffffff));
+    --dk-bg-sub:   var(--color-base-200, var(--b2, #f5f5f5));
+    --dk-bg-alt:   var(--color-base-300, var(--b3, #e5e5e5));
+    --dk-border:   var(--color-base-300, var(--b3, #e5e5e5));
+
+    /* -- foreground colors -- */
+    --dk-fg:       var(--color-base-content, var(--bc, #111111));
+    --dk-muted:    color-mix(in srgb, var(--dk-fg) 65%, transparent);
+    --dk-dim:      color-mix(in srgb, var(--dk-fg) 40%, transparent);
+
+    /* -- accent -- */
+    --dk-accent:      var(--color-primary, var(--p, #2563eb));
+    --dk-accent-fg:   var(--color-primary-content, var(--pc, #ffffff));
+    --dk-accent-soft: color-mix(in srgb, var(--dk-accent) 10%, transparent);
+
+    /* -- radii -- */
+    --dk-radius-sm: 6px;
+    --dk-radius:    10px;
+    --dk-radius-lg: 16px;
+
+    /* -- typography -- */
+    --dk-font-body:    'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    --dk-font-heading: var(--dk-font-body);
+    --dk-font-mono:    'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+    /* -- layout -- */
+    --dk-article-width: 72ch;
+    --dk-sidebar-width: 16rem;  /* = w-64 */
+    --dk-toc-width:     14rem;  /* = w-56 */
+
+    /* -- syntax highlighting --
+       One token per `hl_lite::Kind`, rendered as `.hl-<kind>` inside
+       `.dk-code`. Each is a `light-dark()` pair: GitHub Light on the left,
+       Tokyo Night on the right. The choice follows the element's
+       `color-scheme`, which DaisyUI sets per theme — so these flip with the
+       site's light/dark toggle without any JavaScript. Not using DaisyUI?
+       Set `color-scheme: dark` on your root element, or just override the
+       tokens with flat colors. */
+    --dk-hl-keyword:     light-dark(#cf222e, #bb9af7);
+    --dk-hl-string:      light-dark(#0a3069, #9ece6a);
+    --dk-hl-comment:     light-dark(#6e7781, #565f89);
+    --dk-hl-number:      light-dark(#0550ae, #ff9e64);
+    --dk-hl-type:        light-dark(#953800, #2ac3de);
+    --dk-hl-function:    light-dark(#8250df, #7aa2f7);
+    --dk-hl-attribute:   light-dark(#0550ae, #e0af68);
+    --dk-hl-property:    light-dark(#953800, #7dcfff);
+    --dk-hl-tag:         light-dark(#116329, #f7768e);
+    --dk-hl-operator:    light-dark(#cf222e, #89ddff);
+    --dk-hl-punctuation: light-dark(#57606a, #9aa5ce);
+    --dk-hl-constant:    light-dark(#0550ae, #ff9e64);
+    --dk-hl-variable:    light-dark(#953800, #c0caf5);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Heading font — Proposal 4                                                  */
+/* Applies --dk-font-heading to article headings. Consumers who leave the     */
+/* token equal to --dk-font-body see no difference.                           */
+/* -------------------------------------------------------------------------- */
+
+.dk-article h1,
+.dk-article h2,
+.dk-article h3,
+.dk-article h4,
+.dk-article-title {
+    font-family: var(--dk-font-heading);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Article width — wired from --dk-article-width                              */
+/* Specificity (0.2.0) beats the Tailwind max-w-3xl utility (0.1.0), so this  */
+/* token takes precedence even though the component still ships max-w-3xl as  */
+/* a fallback for consumers who don't import theme.css.                       */
+/* -------------------------------------------------------------------------- */
+
+.dk-root .dk-article {
+    max-width: var(--dk-article-width);
+    margin-inline: auto;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Density variants — DocsVariant::Prose (default) and DocsVariant::Reference */
+/* -------------------------------------------------------------------------- */
+
+.dk-variant-reference {
+    --dk-article-width: 64ch;
+}
+
+.dk-variant-reference .dk-article-body {
+    font-size: 0.95rem;
+    line-height: 1.55;
+}
+
+.dk-variant-reference .dk-article-title {
+    font-size: 2rem;     /* tighter than the Prose default (text-4xl ≈ 2.25rem) */
+    line-height: 1.15;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Minimal dk-* affordances                                                   */
+/* Additive hooks — these do NOT override the default DaisyUI look, they      */
+/* only expose points where consumers can attach their own rules.             */
+/* -------------------------------------------------------------------------- */
+
+.dk-nav-item-active {
+    /* Consumers target this to restyle the active sidebar link. */
+}
+
+.dk-announcement-slot,
+.dk-sidebar-header-slot,
+.dk-sidebar-footer-slot,
+.dk-article-footer-slot,
+.dk-footer-slot {
+    /* Wrapper hooks around optional <DocsLayout> slots. */
+}
+
+/* -------------------------------------------------------------------------- */
+/* Code blocks — container fit                                                */
+/* dioxus-mdx renders a `<pre class="dk-code">` carrying its own base layout  */
+/* inline. Tame it so it inherits the kit's container chrome and wraps long   */
+/* lines.                                                                     */
+/* -------------------------------------------------------------------------- */
+
+.dk-code-block .dk-code {
+    border-radius: 0;
+    font-size: 0.875rem;
+    line-height: 1.625;
+    margin: 0;
+    max-width: 100%;
+    overflow-x: hidden;
+    overflow-wrap: anywhere;
+    padding: 1rem;
+    white-space: pre-wrap;
+}
+
+.dk-code-block-body--bare .dk-code,
+.dk-code-group-block .dk-code {
+    padding-right: 3.5rem;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Prose HTML — narrow viewports                                              */
+/* The markdown body is pre-rendered HTML, so there is no markup to hang      */
+/* utility classes off; long inline code and wide tables are tamed here or    */
+/* they push the whole page wider than the viewport.                          */
+/* -------------------------------------------------------------------------- */
+
+.prose-content code {
+    overflow-wrap: anywhere;
+}
+
+.prose-content table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Syntax highlighting — one rule per hl-lite token kind                      */
+/* Recolor a kind by overriding its `--dk-hl-*` token, not these rules.       */
+/* -------------------------------------------------------------------------- */
+
+.dk-code .hl-keyword     { color: var(--dk-hl-keyword); }
+.dk-code .hl-string      { color: var(--dk-hl-string); }
+.dk-code .hl-comment     { color: var(--dk-hl-comment); font-style: italic; }
+.dk-code .hl-number      { color: var(--dk-hl-number); }
+.dk-code .hl-type        { color: var(--dk-hl-type); }
+.dk-code .hl-function    { color: var(--dk-hl-function); }
+.dk-code .hl-attribute   { color: var(--dk-hl-attribute); }
+.dk-code .hl-property    { color: var(--dk-hl-property); }
+.dk-code .hl-tag         { color: var(--dk-hl-tag); }
+.dk-code .hl-operator    { color: var(--dk-hl-operator); }
+.dk-code .hl-punctuation { color: var(--dk-hl-punctuation); }
+.dk-code .hl-constant    { color: var(--dk-hl-constant); }
+.dk-code .hl-variable    { color: var(--dk-hl-variable); }

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./assets/docs-kit-theme.css";
 @plugin "@tailwindcss/typography";
 
 @plugin "daisyui";

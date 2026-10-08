@@ -13,10 +13,8 @@ use crate::routes::Route;
 // Documentation Registry
 // ============================================================================
 
-dioxus_docs_kit::doc_content_map!();
-
 static DOCS: LazyLock<DocsRegistry> = LazyLock::new(|| {
-    DocsConfig::new(include_str!("../../docs/_nav.json"), doc_content_map())
+    DocsConfig::new(dioxus_docs_kit::docs_bundle!())
         .with_default_path("getting-started/introduction")
         .build()
 });
