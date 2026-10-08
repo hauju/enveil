@@ -1409,6 +1409,137 @@ mod tests {
         assert_eq!(stage, 0, "clearing the expiry resets the reminders");
     }
 
+    /// A person's key and a project with a value in dev and prod, for minting
+    /// identities through the token API.
+    async fn seed_person_with_project(pool: &PgPool) -> (String, String) {
+        let db = Database::from_pool(pool.clone());
+        let user = crate::server::test_support::seed_user(&db, "minter").await;
+        let org = crate::server::org::create_personal(&db, user, "minter@example.test")
+            .await
+            .unwrap();
+        let ctx = crate::server::org_context::OrgContext::resolve(&db, user, org.id)
+            .await
+            .unwrap();
+        let master = crate::server::test_support::TEST_MASTER_KEY;
+        let project = crate::server::project::create(&db, &ctx, "Acme API", None, &master)
+            .await
+            .unwrap();
+        for environment in crate::server::project::environments(&db, &ctx, project.id)
+            .await
+            .unwrap()
+        {
+            crate::server::secret::set(
+                &db,
+                &ctx,
+                enveil_core::identity::Principal::User(user),
+                project.id,
+                environment.id,
+                "DATABASE_URL",
+                "postgres://seeded",
+                &master,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        let (key, _) = crate::server::api_key::create(&db, &ctx, "cli")
+            .await
+            .unwrap();
+        (key, project.slug)
+    }
+
+    async fn mint(base: &str, token: &str, project: &str) -> reqwest::Response {
+        client()
+            .post(format!("{base}/api/v1/identities"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({
+                "name": "agent",
+                "scopes": [{ "project": project, "environment": "dev", "capability": "read" }],
+                "read_budget": { "per_minute": 10, "per_hour": 100 }
+            }))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn read_status(base: &str, token: &str, project: &str, environment: &str) -> u16 {
+        client()
+            .get(format!(
+                "{base}/api/v1/projects/{project}/environments/{environment}/secrets/DATABASE_URL"
+            ))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    }
+
+    #[sqlx::test]
+    async fn a_person_mints_an_identity_that_reads_only_its_scope(pool: PgPool) {
+        let (key, project) = seed_person_with_project(&pool).await;
+        let base = serve(pool.clone()).await;
+
+        let res = mint(&base, &key, &project).await;
+        assert_eq!(res.status(), 201);
+        let body: serde_json::Value = res.json().await.unwrap();
+        let token = body["token"].as_str().unwrap();
+        assert!(token.starts_with("evl_"), "{body}");
+
+        assert_eq!(read_status(&base, token, &project, "dev").await, 200);
+        assert_eq!(read_status(&base, token, &project, "prod").await, 401);
+
+        let (budget, created): (Option<i32>, i64) = sqlx::query_as(
+            "SELECT i.max_reads_per_minute,
+                    (SELECT count(*) FROM audit_events WHERE action = 'identity_created')
+             FROM machine_identities i",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(budget, Some(10));
+        assert_eq!(created, 1);
+    }
+
+    /// An agent must not be able to mint itself more access, nor revoke anyone.
+    #[sqlx::test]
+    async fn a_machine_identity_cannot_mint_or_revoke_identities(pool: PgPool) {
+        let (token, project) =
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Write).await;
+        let base = serve(pool).await;
+
+        assert_eq!(mint(&base, &token, &project).await.status(), 403);
+        let res = client()
+            .delete(format!("{base}/api/v1/identities/{}", uuid::Uuid::new_v4()))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 403);
+    }
+
+    #[sqlx::test]
+    async fn a_revoked_identity_stops_working(pool: PgPool) {
+        let (key, project) = seed_person_with_project(&pool).await;
+        let base = serve(pool).await;
+
+        let body: serde_json::Value = mint(&base, &key, &project).await.json().await.unwrap();
+        let token = body["token"].as_str().unwrap();
+        assert_eq!(read_status(&base, token, &project, "dev").await, 200);
+
+        let res = client()
+            .delete(format!(
+                "{base}/api/v1/identities/{}",
+                body["id"].as_str().unwrap()
+            ))
+            .bearer_auth(&key)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 204);
+        assert_eq!(read_status(&base, token, &project, "dev").await, 401);
+    }
+
     /// Without a credential the API says so plainly, rather than behaving as if
     /// the resource did not exist — an unauthenticated CLI should be told to
     /// log in.

@@ -606,7 +606,7 @@ pub async fn create_identity(
         .map(to_scope)
         .collect::<Result<Vec<_>, ServerFnError>>()?;
 
-    let minted = crate::server::machine_identity::create(
+    let minted = crate::server::machine_identity::issue(
         &state.db,
         &ctx,
         &name,
@@ -614,23 +614,9 @@ pub async fn create_identity(
         ttl_seconds,
         max_reads_per_minute,
         max_reads_per_hour,
+        None,
     )
     .await?;
-
-    crate::server::audit::record(
-        &state.db,
-        crate::server::audit::Record {
-            org_id: ctx.org_id(),
-            actor: actor(&ctx),
-            action: enveil_core::audit::AuditAction::IdentityCreated,
-            project_id: None,
-            environment_id: None,
-            secret_key: None,
-            secret_version: None,
-            source_ip: None,
-        },
-    )
-    .await;
 
     Ok(NewIdentity {
         token: minted.token,
@@ -652,22 +638,7 @@ pub async fn revoke_identity(
 ) -> Result<(), ServerFnError> {
     let (state, ctx) = caller_org(session, org_id).await?;
     let identity_id = parse_id("identity id", &identity_id)?;
-    crate::server::machine_identity::revoke(&state.db, &ctx, identity_id).await?;
-
-    crate::server::audit::record(
-        &state.db,
-        crate::server::audit::Record {
-            org_id: ctx.org_id(),
-            actor: actor(&ctx),
-            action: enveil_core::audit::AuditAction::IdentityRevoked,
-            project_id: None,
-            environment_id: None,
-            secret_key: None,
-            secret_version: None,
-            source_ip: None,
-        },
-    )
-    .await;
+    crate::server::machine_identity::withdraw(&state.db, &ctx, identity_id, None).await?;
     Ok(())
 }
 

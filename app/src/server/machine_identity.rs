@@ -11,13 +11,15 @@
 //! Neither check subsumes the other, so both run.
 
 use chrono::{DateTime, Utc};
+use enveil_core::audit::AuditAction;
 use enveil_core::identity::{
-    Capability, LimitWindow, MACHINE_TOKEN_PREFIX, MachineIdentity, ReadLimits, Scope,
+    Capability, LimitWindow, MACHINE_TOKEN_PREFIX, MachineIdentity, Principal, ReadLimits, Scope,
 };
 use uuid::Uuid;
 
 use crate::models::AppError;
 use crate::models::org::Role;
+use crate::server::audit;
 use crate::server::db::Database;
 use crate::server::jobs;
 use crate::server::org_context::OrgContext;
@@ -413,6 +415,62 @@ pub async fn revoke(db: &Database, ctx: &OrgContext, identity_id: Uuid) -> Resul
         return Err(AppError::NotFound);
     }
     Ok(())
+}
+
+/// [`create`] on a person's behalf, with the audit record that goes with it.
+/// Shared by the dashboard and the token API so neither can mint unrecorded.
+#[allow(clippy::too_many_arguments)]
+pub async fn issue(
+    db: &Database,
+    ctx: &OrgContext,
+    name: &str,
+    scopes: &[Scope],
+    ttl_seconds: Option<f64>,
+    max_reads_per_minute: Option<i32>,
+    max_reads_per_hour: Option<i32>,
+    source_ip: Option<&str>,
+) -> Result<NewMachineIdentity, AppError> {
+    let minted = create(
+        db,
+        ctx,
+        name,
+        scopes,
+        ttl_seconds,
+        max_reads_per_minute,
+        max_reads_per_hour,
+    )
+    .await?;
+    record(db, ctx, AuditAction::IdentityCreated, source_ip).await;
+    Ok(minted)
+}
+
+/// [`revoke`] on a person's behalf, with its audit record.
+pub async fn withdraw(
+    db: &Database,
+    ctx: &OrgContext,
+    identity_id: Uuid,
+    source_ip: Option<&str>,
+) -> Result<(), AppError> {
+    revoke(db, ctx, identity_id).await?;
+    record(db, ctx, AuditAction::IdentityRevoked, source_ip).await;
+    Ok(())
+}
+
+async fn record(db: &Database, ctx: &OrgContext, action: AuditAction, source_ip: Option<&str>) {
+    audit::record(
+        db,
+        audit::Record {
+            org_id: ctx.org_id(),
+            actor: Principal::User(ctx.user_id()),
+            action,
+            project_id: None,
+            environment_id: None,
+            secret_key: None,
+            secret_version: None,
+            source_ip,
+        },
+    )
+    .await;
 }
 
 async fn load_scopes(db: &Database, identity_id: Uuid) -> Result<Vec<Scope>, AppError> {

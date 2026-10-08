@@ -76,6 +76,36 @@ where
 }
 
 #[derive(Deserialize)]
+struct CreateIdentityBody {
+    name: String,
+    scopes: Vec<IdentityScopeBody>,
+    expires_at: Option<DateTime<Utc>>,
+    read_budget: Option<ReadBudgetBody>,
+}
+
+#[derive(Deserialize)]
+struct IdentityScopeBody {
+    project: String,
+    /// `None` grants every environment in the project.
+    environment: Option<String>,
+    capability: Capability,
+}
+
+/// `None` on either leaves the identity on the deployment default.
+#[derive(Deserialize)]
+struct ReadBudgetBody {
+    per_minute: Option<i32>,
+    per_hour: Option<i32>,
+}
+
+#[derive(Serialize)]
+struct NewIdentityBody {
+    token: String,
+    id: String,
+    expires_at: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct RollbackBody {
     version: i32,
 }
@@ -132,6 +162,14 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
             get(super::proxy::manifest).post(super::proxy::forward),
         )
         .route("/api/v1/projects", get(list_projects).post(create_project))
+        .route(
+            "/api/v1/identities",
+            axum::routing::post(create_identity),
+        )
+        .route(
+            "/api/v1/identities/{id}",
+            axum::routing::delete(revoke_identity),
+        )
         .route(
             "/api/v1/projects/{project}/environments",
             get(list_environments),
@@ -280,6 +318,123 @@ async fn create_project(
             }),
         )
             .into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+/// Refuse a machine identity: one that could mint or revoke identities could
+/// grant itself more access, or cut off the people who could revoke it.
+fn person_only(caller: &Caller) -> Result<(), Response> {
+    if matches!(caller, Caller::Machine(_)) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "Machine identities cannot create or revoke identities. \
+                          A person has to run this with their own login."
+            })),
+        )
+            .into_response());
+    }
+    Ok(())
+}
+
+/// Mint a machine identity. The token is in this response and nowhere else.
+async fn create_identity(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateIdentityBody>,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    if let Err(response) = person_only(&caller) {
+        return response;
+    }
+
+    let mut scopes = Vec::with_capacity(body.scopes.len());
+    for scope in &body.scopes {
+        let project = match access::project_by_slug(&state.db, &caller, &scope.project).await {
+            Ok(project) => project,
+            Err(error) => return fail(error),
+        };
+        let environment_id = match &scope.environment {
+            None => None,
+            Some(slug) => {
+                match project::environment_by_slug(&state.db, caller.org(), project.id, slug).await
+                {
+                    Ok(environment) => Some(environment.id),
+                    Err(error) => return fail(error),
+                }
+            }
+        };
+        scopes.push(enveil_core::identity::Scope {
+            project_id: project.id,
+            environment_id,
+            capability: scope.capability,
+        });
+    }
+
+    // The store takes a lifetime and lets the database clock fix the instant.
+    let ttl_seconds = match body.expires_at {
+        None => None,
+        Some(at) => {
+            let ttl = (at - Utc::now()).num_milliseconds() as f64 / 1000.0;
+            if ttl <= 0.0 {
+                return fail(AppError::Validation(
+                    "expires_at must be in the future".to_string(),
+                ));
+            }
+            Some(ttl)
+        }
+    };
+    let (per_minute, per_hour) = body
+        .read_budget
+        .map_or((None, None), |b| (b.per_minute, b.per_hour));
+
+    let ip = source_ip(&headers, state.config.trust_proxy_headers);
+    match crate::server::machine_identity::issue(
+        &state.db,
+        caller.org(),
+        &body.name,
+        &scopes,
+        ttl_seconds,
+        per_minute,
+        per_hour,
+        ip.as_deref(),
+    )
+    .await
+    {
+        Ok(minted) => (
+            StatusCode::CREATED,
+            Json(NewIdentityBody {
+                token: minted.token,
+                id: minted.identity.id.to_string(),
+                expires_at: minted.identity.expires_at.map(|t| t.to_rfc3339()),
+            }),
+        )
+            .into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+async fn revoke_identity(
+    State(state): State<AppState>,
+    Path(id): Path<uuid::Uuid>,
+    headers: HeaderMap,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    if let Err(response) = person_only(&caller) {
+        return response;
+    }
+    let ip = source_ip(&headers, state.config.trust_proxy_headers);
+    match crate::server::machine_identity::withdraw(&state.db, caller.org(), id, ip.as_deref())
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => fail(error),
     }
 }
