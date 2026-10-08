@@ -1,7 +1,122 @@
 ---
 title: Quickstart
-description: Create a project, store a secret, run a command with it
+description: Create a project, store a secret and run a command with it
 sidebarTitle: Quickstart
 ---
 
-This page is being written.
+Five minutes from an installed CLI to a command running with a secret it never had on disk. This assumes you have [installed enveil](/docs/getting-started/installation) and have an account on `https://enveil.oxidt.com`.
+
+<Steps>
+<Step title="Sign in">
+
+```sh
+export ENVEIL_SERVER=https://enveil.oxidt.com
+enveil login
+```
+
+Pick the organization the project should live in when the browser asks. On a machine without a browser, use `enveil login --device`.
+
+</Step>
+<Step title="Create the project">
+
+In the root of your repository:
+
+```sh
+enveil init --project my-app --create
+```
+
+`--create` makes the project on the server if it does not exist yet, with three environments: `dev`, `staging` and `prod`. `init` then writes `.enveil.toml`:
+
+```toml
+server = "https://enveil.oxidt.com"
+project = "my-app"
+environment = "dev"
+```
+
+Commit it. It names the project and its default environment, and holds no secret.
+
+</Step>
+<Step title="Store a secret">
+
+```sh
+enveil set STRIPE_SECRET_KEY
+```
+
+```text
+STRIPE_SECRET_KEY: 
+Wrote STRIPE_SECRET_KEY to my-app/dev.
+```
+
+Leave the value off the command line: `set` asks for it at a hidden prompt, or reads it from stdin when you pipe it in. Either way it stays out of shell history and the process list.
+
+```sh
+printf %s "$NEW_KEY" | enveil set STRIPE_SECRET_KEY
+enveil set STRIPE_SECRET_KEY -e prod      # another environment
+```
+
+</Step>
+<Step title="See what is stored">
+
+```sh
+enveil list
+```
+
+```text
+STRIPE_SECRET_KEY
+```
+
+`list` fetches key names only, so it discloses nothing and is not recorded as a read.
+
+</Step>
+<Step title="Run a command with it">
+
+```sh
+enveil run -- bun run dev
+```
+
+The command starts with `STRIPE_SECRET_KEY` in its environment. Nothing is written to disk, and `run` exits with the command's own status, so it works in scripts and pipelines. The fetch is recorded in the audit trail as one export of `my-app/dev`.
+
+</Step>
+<Step title="Undo a bad rotation">
+
+Set a new value, then look at the history:
+
+```sh
+enveil set STRIPE_SECRET_KEY
+enveil history STRIPE_SECRET_KEY
+```
+
+```text
+v2	2026-10-08T09:14:02.481203+00:00	user 6f1c2a90-…	(current)
+v1	2026-10-08T09:02:37.106554+00:00	user 6f1c2a90-…
+```
+
+`history` shows who wrote each version and when, never a value. If v2 broke something, restore v1:
+
+```sh
+enveil rollback STRIPE_SECRET_KEY 1
+```
+
+```text
+Restored STRIPE_SECRET_KEY in my-app/dev from v1 as v3.
+```
+
+The old ciphertext is copied forward as a new version. It is never decrypted, so nobody sees the value on the way.
+
+</Step>
+<Step title="Document the keys">
+
+```sh
+enveil example
+```
+
+This writes `.env.example` with one empty `KEY=` line per stored key, sorted. It fetches names only, so it is safe to run anywhere and safe to commit. In CI, `enveil example --check` exits non-zero when a stored key is missing from the file.
+
+</Step>
+</Steps>
+
+## Next
+
+- Hand an agent its own scoped credential: [Coding agents](/docs/guides/coding-agents)
+- Move existing `.env` files in with `enveil import`: [Migrating from .env](/docs/guides/migrating-from-dotenv)
+- How `-p`, `-e` and `--server` override the file: [Projects and environments](/docs/concepts/projects-and-environments)
