@@ -20,7 +20,7 @@ use enveil_core::identity::{Capability, ReadLimits};
 use serde::{Deserialize, Serialize};
 
 use crate::models::AppError;
-use crate::server::api_auth::{AuthVia, Caller, authenticate_caller};
+use crate::server::api_auth::{Caller, authenticate_caller};
 use crate::server::security::{IpRateLimiter, ip_rate_limit};
 use crate::server::state::AppState;
 use crate::server::{access, project, secret};
@@ -150,7 +150,7 @@ struct WhoamiBody {
     email: Option<String>,
     /// A machine identity's name; `None` for a person.
     name: Option<String>,
-    /// `api_key`, `jwt` or `machine_identity`.
+    /// `api_key`, `oauth`, `jwt` or `machine_identity`.
     via: &'static str,
     oauth_client: Option<String>,
     /// A person's organization role; a machine identity has scopes instead.
@@ -514,10 +514,7 @@ async fn whoami_body(state: &AppState, caller: &Caller) -> Result<WhoamiBody, Ap
             id: auth.user.id.to_string(),
             email: Some(auth.user.email.clone()),
             name: None,
-            via: match auth.via {
-                AuthVia::ApiKey => "api_key",
-                AuthVia::Jwt => "jwt",
-            },
+            via: auth.via_label(),
             oauth_client: auth.client_id.clone(),
             role: Some(auth.org.role().label()),
             org,

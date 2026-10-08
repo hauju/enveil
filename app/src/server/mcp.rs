@@ -32,7 +32,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::models::AppError;
-use crate::server::api_auth::{self, AuthVia, Caller};
+use crate::server::api_auth::{self, Caller};
 use crate::server::security::{IpRateLimiter, ip_rate_limit};
 use crate::server::state::AppState;
 use enveil_core::identity::Capability;
@@ -164,14 +164,11 @@ impl McpTools {
         );
 
         if let Caller::User(auth) = &caller {
-            let via = match auth.via {
-                AuthVia::ApiKey => "api_key",
-                AuthVia::Jwt => "jwt",
-            };
+            let via = auth.via_label();
             // A client-issued token names the client it was granted to, so a
             // user can tell which connector is asking.
             let on_behalf = match &auth.client_id {
-                Some(client) => format!(" for OAuth client {client}"),
+                Some(client) => format!(" (client {client})"),
                 None => String::new(),
             };
             text.push_str(&format!(

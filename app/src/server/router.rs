@@ -835,6 +835,10 @@ mod tests {
             .to_string();
         assert!(text.contains("dev@localhost"), "got {text}");
         assert!(text.contains("acting in organization"), "got {text}");
+        assert!(
+            text.contains(&format!("Credential: oauth (client {client_id})")),
+            "got {text}"
+        );
     }
 
     #[sqlx::test]
@@ -1611,6 +1615,45 @@ mod tests {
             body["read_limits"]["per_minute"],
             enveil_core::identity::DEFAULT_MAX_READS_PER_MINUTE
         );
+    }
+
+    /// A key an OAuth client obtained (the CLI's `enveil login`) is reported
+    /// as `oauth`, not as a key the user made by hand.
+    #[sqlx::test]
+    async fn whoami_reports_an_oauth_issued_key_as_oauth(pool: PgPool) {
+        let db = Database::from_pool(pool.clone());
+        let user = crate::server::test_support::seed_user(&db, "cli").await;
+        let org = crate::server::org::create_personal(&db, user, "cli@example.test")
+            .await
+            .unwrap();
+        let ctx = crate::server::org_context::OrgContext::resolve(&db, user, org.id)
+            .await
+            .unwrap();
+        let (token, _) = crate::server::api_key::create_for_client(
+            &db.pool,
+            &ctx,
+            "enveil CLI",
+            crate::server::api_key::ClientBinding {
+                client_id: "oc_cli",
+                scope: "api",
+                ttl_seconds: 3600.0,
+            },
+        )
+        .await
+        .unwrap();
+        let base = serve(pool).await;
+
+        let body: serde_json::Value = client()
+            .get(format!("{base}/api/v1/whoami"))
+            .header("authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["via"], "oauth");
+        assert_eq!(body["oauth_client"], "oc_cli");
     }
 
     /// A budget-exhausted identity is refused at the edge with 429, not with a

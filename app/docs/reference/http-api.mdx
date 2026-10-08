@@ -107,7 +107,7 @@ curl -H "Authorization: Bearer $ENVEIL_TOKEN" https://enveil.oxidt.com/api/v1/wh
 | --- | --- |
 | `kind` | `user` or `machine`. |
 | `email` / `name` | A person's email, or a machine identity's name. The other is `null`. |
-| `via` | `api_key`, `jwt` or `machine_identity`. |
+| `via` | `api_key` (a key you created), `oauth` (a token an OAuth client such as `enveil login` obtained), `jwt` or `machine_identity`. |
 | `oauth_client` | The OAuth client that obtained a person's key, such as the CLI. |
 | `role` | A person's organization role: `Owner`, `Admin` or `Member`. `null` for a machine. |
 | `scopes` | A machine identity's grants. `environment: null` means every environment of the project. `null` for a person. |

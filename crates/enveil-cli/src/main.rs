@@ -1178,7 +1178,7 @@ fn render_whoami(whoami: &client::Whoami) -> String {
     };
     out.push_str(&format!("via: {}", whoami.via));
     if let Some(client) = &whoami.oauth_client {
-        out.push_str(&format!(" for OAuth client {client}"));
+        out.push_str(&format!(" (client {client})"));
     }
     out.push('\n');
     out.push_str(&format!("org: {} ({})\n", whoami.org.name, whoami.org.id));
@@ -1443,6 +1443,24 @@ mod tests {
              scope: proxy acme/*\n\
              expires: 2027-01-01T00:00:00+00:00\n\
              read limit: 600/minute, 5000/hour\n"
+        );
+    }
+
+    #[test]
+    fn whoami_names_the_oauth_client_a_login_came_from() {
+        let whoami: Whoami = serde_json::from_value(serde_json::json!({
+            "kind": "user", "id": "u1", "email": "dev@example.test", "name": null,
+            "via": "oauth", "oauth_client": "oc_abc", "role": "Owner",
+            "org": { "id": "o1", "name": "Acme" },
+            "scopes": null, "expires_at": null, "read_limits": null
+        }))
+        .unwrap();
+        assert_eq!(
+            render_whoami(&whoami),
+            "user dev@example.test (u1)\n\
+             via: oauth (client oc_abc)\n\
+             org: Acme (o1)\n\
+             role: Owner\n"
         );
     }
 

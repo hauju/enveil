@@ -59,6 +59,16 @@ impl ApiAuth {
             Some(granted) => granted.split_whitespace().any(|s| s == scope),
         }
     }
+
+    /// How this caller authenticated, as `whoami` reports it: `oauth` for a
+    /// key an OAuth client obtained, `api_key` for one the user made, or `jwt`.
+    pub fn via_label(&self) -> &'static str {
+        match (self.via, &self.client_id) {
+            (AuthVia::Jwt, _) => "jwt",
+            (AuthVia::ApiKey, Some(_)) => "oauth",
+            (AuthVia::ApiKey, None) => "api_key",
+        }
+    }
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for ApiAuth {
