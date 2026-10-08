@@ -71,6 +71,9 @@ enum Command {
         /// Create the project on the server if it does not exist yet.
         #[arg(long)]
         create: bool,
+        /// Also add enveil rules for coding agents to AGENTS.md and CLAUDE.md.
+        #[arg(long)]
+        agents: bool,
     },
     /// Sign in through the browser and keep the token in the OS keychain.
     ///
@@ -361,7 +364,7 @@ async fn dispatch() -> Result<()> {
     }
 
     // `init` is the one command that runs without an existing config.
-    if let Command::Init { create } = &cli.command {
+    if let Command::Init { create, agents } = &cli.command {
         let path = std::env::current_dir()?.join(config::FILE_NAME);
         if path.exists() {
             bail!("{} already exists", path.display());
@@ -391,6 +394,18 @@ async fn dispatch() -> Result<()> {
         }
         .write(&path)?;
         println!("Wrote {}", path.display());
+        if *agents {
+            for name in ["AGENTS.md", "CLAUDE.md"] {
+                let notes = path.with_file_name(name);
+                if append_agent_notes(&notes)
+                    .with_context(|| format!("writing {}", notes.display()))?
+                {
+                    println!("Added enveil rules to {name}");
+                } else {
+                    println!("{name} already has enveil rules");
+                }
+            }
+        }
         let signed_in = std::env::var_os("ENVEIL_TOKEN").is_some()
             || login::stored_token(server).ok().flatten().is_some();
         if signed_in {
@@ -1109,6 +1124,36 @@ fn render_example(keys: impl IntoIterator<Item = String>) -> String {
     keys.iter().map(|key| format!("{key}=\n")).collect()
 }
 
+/// What `init --agents` adds to AGENTS.md and CLAUDE.md.
+const AGENT_NOTES: &str = "\
+<!-- enveil -->
+Secrets come from enveil: run commands as `enveil run -- <cmd>`.
+Never `cat .env`, `enveil get`, `enveil pull`, or `env`/`printenv` under `enveil run`.
+`enveil list`, `enveil history KEY` and `enveil whoami` show no values and are safe.
+A read budget refusal (exit code 4) is not retryable: stop and tell the user.
+<!-- /enveil -->
+";
+
+/// Append [`AGENT_NOTES`] to `path`, creating it, unless it already has them.
+/// Returns whether it wrote.
+fn append_agent_notes(path: &std::path::Path) -> Result<bool> {
+    let existing = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    if existing.contains("<!-- enveil -->") {
+        return Ok(false);
+    }
+    let separator = match existing.as_str() {
+        "" => "",
+        text if text.ends_with('\n') => "\n",
+        _ => "\n\n",
+    };
+    std::fs::write(path, format!("{existing}{separator}{AGENT_NOTES}"))?;
+    Ok(true)
+}
+
 /// `whoami` as text: one fact per line, one line per scope.
 fn render_whoami(whoami: &client::Whoami) -> String {
     let mut out = match (&whoami.email, &whoami.name) {
@@ -1257,8 +1302,8 @@ fn warn_if_unignored(written: &std::path::Path, config_path: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::{
-        HostsJson, budget_arg, failure_code, has_proxy_scope, import_target, is_template,
-        parse_expiry, render_example, render_whoami, write_private,
+        AGENT_NOTES, HostsJson, append_agent_notes, budget_arg, failure_code, has_proxy_scope,
+        import_target, is_template, parse_expiry, render_example, render_whoami, write_private,
     };
     use crate::client::{ApiError, Whoami};
     use crate::login::LoginNeeded;
@@ -1323,6 +1368,27 @@ mod tests {
             "acme",
             "dev"
         ));
+    }
+
+    #[test]
+    fn agent_notes_are_appended_once() {
+        let path = std::env::temp_dir().join(format!("enveil-agents-{}.md", std::process::id()));
+        std::fs::write(&path, "# Repo rules").unwrap();
+
+        assert!(append_agent_notes(&path).unwrap());
+        assert!(!append_agent_notes(&path).unwrap(), "the marker is present");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("# Repo rules\n\n{AGENT_NOTES}")
+        );
+        std::fs::remove_file(&path).unwrap();
+
+        assert!(
+            append_agent_notes(&path).unwrap(),
+            "a missing file is created"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), AGENT_NOTES);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
