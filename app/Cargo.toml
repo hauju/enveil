@@ -1,6 +1,6 @@
 [package]
 name = "enveil"
-description = "Fullstack Dioxus 0.7 SaaS template with FerrisKey auth, PostgreSQL, and embedded docs."
+description = "enveil server: dashboard, token API and MCP endpoint for secrets shared by people and agents."
 readme = "README.md"
 # The CLI in crates/enveil-cli owns the `enveil` binary name — that is what a
 # developer types. Naming this one too would have the two overwrite each other
