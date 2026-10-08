@@ -40,9 +40,10 @@ enveil init --project my-app --agents   # also add enveil rules to AGENTS.md and
 enveil login        # browser sign-in, token in the OS keychain. Renews itself while the CLI is used; only 90 unused days need a new login. The user must do this.
 ```
 
-`--server` defaults to `$ENVEIL_SERVER`, else `http://localhost:8080`, so
-pass it for a real deployment unless `ENVEIL_SERVER` is set. `login`,
-`logout` and `projects` work outside a project: they use `--server`, then the
+For `init`, `--server` defaults to `$ENVEIL_SERVER`, else `http://localhost:8080`,
+so pass it for a real deployment unless `ENVEIL_SERVER` is set. Every other
+command needs `--server`, an applicable `.enveil.toml` or `$ENVEIL_SERVER` and
+fails without one. `login`, `logout` and `projects` work outside a project: they use `--server`, then the
 enclosing `.enveil.toml`, then `$ENVEIL_SERVER`.
 
 Without a `.enveil.toml`, name the project with `-p <project>` and the server
@@ -119,14 +120,15 @@ With `--proxy` the child sees `__enveil_KEY_…__` instead of the value, and a
 local proxy swaps it in only on HTTPS requests to the allowed hosts: headers,
 path, query string and Basic auth. **Request bodies are never substituted**, so
 an API that wants the key in a JSON body won't work this way. Secrets without
-hosts are passed as real values.
+hosts are left out entirely; the command has to get them some other way.
 
 Hosts are stored on the server and apply to every environment. Changing them
 needs project write access, which is deliberate: don't try to widen them to
 make something work. Report back instead.
 
-Prefer `--proxy` whenever the project has proxied secrets. The substitution log
-it prints (key, method, host, path) is safe to show.
+Prefer `--proxy` whenever the project has proxied secrets. The startup lines it
+prints (which key is proxied to which hosts) are safe to show; individual
+requests are not logged locally.
 
 `hosts` and `run --proxy` need a server that stores per-secret hosts. If either
 fails with a 404, the server is older than the CLI. Fall back to plain `run`

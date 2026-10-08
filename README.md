@@ -60,7 +60,7 @@ enveil login --device                # no local browser (SSH, VPS, cloud agent):
 
 enveil list                          # key names; no values fetched
 enveil get DATABASE_URL              # one value, recorded in the trail
-enveil set STRIPE_KEY --expires 90d  # owners are emailed a week before it lapses
+enveil set STRIPE_KEY --expires 90d  # owners and admins are emailed a week before it lapses
 enveil run -- cargo test             # secrets in the child's environment only
 enveil run --proxy -- bun run dev    # proxied secrets as placeholders (below)
 enveil history DATABASE_URL          # every value it has held, no values fetched
@@ -218,7 +218,8 @@ steps:
 
 `enveil` notices it is running in Actions, mints an OIDC token, exchanges it for
 an identity that expires in minutes, and uses that. Nothing durable is stored on
-the CI side.
+the CI side. `enveil init` does not write `org`; add it to `.enveil.toml` by
+hand or set `ENVEIL_ORG`.
 
 The exchange names its organization, and only that organization's policies are
 matched — another tenant registering a policy for your workflow can neither
@@ -255,8 +256,8 @@ pinned tag, so a fix lands once rather than once per app.
 Needs Rust (pinned toolchain), Dioxus CLI 0.7.10, Bun, Docker and `just`.
 
 ```sh
-just init                            # PostgreSQL + Mailpit
-just encryption-key                  # put the result in app/.env as ENCRYPTION_KEY
+cd app && docker compose --profile standalone up -d   # PostgreSQL + Mailpit; match their ports in app/.env
+cd app && just encryption-key                          # put the result in app/.env as ENCRYPTION_KEY
 just assets
 just serve                           # http://localhost:8080
 ```
@@ -269,7 +270,9 @@ themselves are never re-encrypted:
 
 ```sh
 # stop the app first; it holds the old key
-NEW_ENCRYPTION_KEY=$(openssl rand -base64 32) enveil-server rotate-master-key
+openssl rand -base64 32 > new-key          # store this where ENCRYPTION_KEY lives *before* rotating:
+                                           # the command prints only the key's id, never the key
+NEW_ENCRYPTION_KEY=$(cat new-key) enveil-server rotate-master-key
 # then set ENCRYPTION_KEY to the new key and start the app
 ```
 
