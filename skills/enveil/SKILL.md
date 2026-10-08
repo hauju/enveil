@@ -36,6 +36,7 @@ default environment. It is found in the current directory or any parent.
 ```sh
 enveil init --project my-app --environment dev --server https://enveil.oxidt.com
 enveil init --project my-app --create --server https://enveil.oxidt.com  # project doesn't exist yet
+enveil init --project my-app --agents   # also add enveil rules to AGENTS.md and CLAUDE.md
 enveil login        # browser sign-in, token in the OS keychain. Renews itself while the CLI is used; only 90 unused days need a new login. The user must do this.
 ```
 
@@ -68,10 +69,18 @@ enveil history DATABASE_URL         # versions, no values
 enveil rollback DATABASE_URL 3      # restore version 3 without printing it
 enveil projects                     # projects this credential can reach
 enveil environments                 # environments of the configured project
+enveil whoami                       # who this credential is: scopes, expiry, read limits
 ```
 
 `run` removes `ENVEIL_TOKEN` from the child's environment, so the command
-cannot use the token to fetch more.
+cannot use the token to fetch more. If `ENVEIL_TOKEN` is a proxy-only
+identity, plain `run` switches to `--proxy` by itself and says so on stderr.
+
+`whoami` needs no `.enveil.toml`. Run it first when unsure what you may do.
+
+`--json` prints one JSON document for `list`, `history`, `projects`,
+`environments`, `hosts KEY` and `whoami`; other commands ignore it. It never
+contains a value. Parse it instead of the text output.
 
 ### Setting a value
 
@@ -197,15 +206,19 @@ anything else. Prefer `run` whenever the tool accepts environment variables.
 
 ## Errors
 
-| Message | Meaning |
-| --- | --- |
-| `No .enveil.toml found` | Run `enveil init` in the repo root, or pass `-p <project>` |
-| `No credential` | User must `enveil login`, or set `ENVEIL_TOKEN` |
-| `Session expired` | The server refused the login: it went 90 days unused or was revoked. User must `enveil login` |
-| `Could not renew the session right now` | Rate limit or server trouble while renewing; the login is kept. Try again later, don't loop |
-| Project or secret "not found" | Also what you get for a project the credential has no scope for. Check `enveil projects` before assuming it's missing |
-| 429 / read budget exceeded | Reading too fast. Stop and tell the user; don't retry in a loop |
-| 403 | The credential lacks write access for that environment |
+Branch on the exit code, not the message. `run` exits with the command's own
+status, so these codes mean enveil failed only when `run` never started it.
+
+| Exit | Message | Meaning |
+| --- | --- | --- |
+| 1 | `No .enveil.toml found` | Run `enveil init` in the repo root, or pass `-p <project>` |
+| 2 | `No credential` | User must `enveil login`, or set `ENVEIL_TOKEN` |
+| 2 | `Session expired` | The server refused the login: it went 90 days unused or was revoked. User must `enveil login` |
+| 1 | `Could not renew the session right now` | Rate limit or server trouble while renewing; the login is kept. Try again later, don't loop |
+| 5 | Project or secret "not found" | Also what you get for a project the credential has no scope for. Check `enveil projects` before assuming it's missing |
+| 4 | 429 / read budget exceeded | Reading too fast. Stop and tell the user; don't retry in a loop |
+| 3 | 401 / 403 | The credential lacks the scope for that environment. Check `enveil whoami` |
+| 1 | anything else | Read the message |
 
 ## Agents over MCP
 
