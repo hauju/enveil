@@ -619,16 +619,20 @@ async fn dispatch() -> Result<()> {
         }
 
         Command::Hosts { key, hosts, clear } => {
-            if clear || !hosts.is_empty() {
-                client.set_proxy_hosts(project, &key, &hosts).await?;
-            }
-            let current = client
+            // Look the key up before writing, so a typo cannot change the
+            // hosts of nothing and then report a failure.
+            let stored = client
                 .secrets(project, &environment)
                 .await?
                 .into_iter()
                 .find(|s| s.key == key)
-                .with_context(|| format!("{key} has no value in {project}/{environment}"))?
-                .proxy_hosts;
+                .with_context(|| format!("{key} has no value in {project}/{environment}"))?;
+            let current = if clear || !hosts.is_empty() {
+                client.set_proxy_hosts(project, &key, &hosts).await?;
+                hosts
+            } else {
+                stored.proxy_hosts
+            };
             if cli.json {
                 return print_json(&HostsJson {
                     key: &key,
