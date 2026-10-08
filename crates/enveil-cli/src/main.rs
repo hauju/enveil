@@ -78,8 +78,13 @@ enum Command {
     /// Sign in through the browser and keep the token in the OS keychain.
     ///
     /// Signs in to `--server`, else the one in .enveil.toml, else
-    /// ENVEIL_SERVER.
-    Login,
+    /// ENVEIL_SERVER. With `--device`, prints a code to approve in a browser
+    /// anywhere instead: for SSH sessions, servers and cloud agents.
+    Login {
+        /// Sign in without a local browser (OAuth device authorization).
+        #[arg(long)]
+        device: bool,
+    },
     /// Remove the token `login` stored for a server.
     Logout,
     /// List the projects this credential can reach.
@@ -420,11 +425,15 @@ async fn dispatch() -> Result<()> {
         return Ok(());
     }
 
-    if let Command::Login | Command::Logout = &cli.command {
+    if let Command::Login { .. } | Command::Logout = &cli.command {
         let file = applicable_file(cli.project.as_deref());
         let server = resolve_server(cli.server.clone(), file.as_ref())?;
-        if matches!(cli.command, Command::Login) {
-            login::login(&server).await?;
+        if let Command::Login { device } = cli.command {
+            if device {
+                login::login_device(&server).await?;
+            } else {
+                login::login(&server).await?;
+            }
         } else if login::logout(&server).await? {
             println!("Signed out of {server}.");
         } else {
@@ -526,7 +535,7 @@ async fn dispatch() -> Result<()> {
 
     match cli.command {
         Command::Init { .. }
-        | Command::Login
+        | Command::Login { .. }
         | Command::Logout
         | Command::Projects
         | Command::Identity { .. }

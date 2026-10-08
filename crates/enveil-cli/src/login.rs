@@ -8,6 +8,11 @@
 //! file or the shell environment, so a child process cannot inherit it by
 //! accident.
 //!
+//! Where no browser can reach a loopback port (SSH, a VPS, a cloud agent),
+//! `--device` uses the OAuth device grant instead: the CLI prints a code, the
+//! person approves it on the dashboard from any browser, and the CLI polls for
+//! the same token pair.
+//!
 //! Alongside the access token the keychain holds a refresh token, which the
 //! client trades for a new pair when the access token is about to expire or is
 //! refused. The session therefore lasts while the CLI is used, and only a login
@@ -289,6 +294,39 @@ pub async fn logout(server: &str) -> Result<bool> {
     }
 }
 
+/// Register the CLI as an OAuth client and return its id.
+async fn register(
+    http: &reqwest::Client,
+    server: &str,
+    registration: serde_json::Value,
+) -> Result<String> {
+    #[derive(serde::Deserialize)]
+    struct Registered {
+        client_id: String,
+    }
+    let client: Registered = http
+        .post(format!("{server}/oauth/register"))
+        .json(&registration)
+        .send()
+        .await
+        .with_context(|| format!("contacting {server}"))?
+        .error_for_status()
+        .context("the server refused to register the CLI")?
+        .json()
+        .await?;
+    Ok(client.client_id)
+}
+
+/// Keep the new login in the keychain and say so.
+fn save(server: &str, token: Token, client_id: &str) -> Result<()> {
+    store(server, &token.into_credential(client_id))?;
+    println!(
+        "Signed in to {server}. The token is in your keychain; it renews itself while in use \
+         and expires after 90 days unused."
+    );
+    Ok(())
+}
+
 pub async fn login(server: &str) -> Result<()> {
     let server = server.trim_end_matches('/');
     let http = reqwest::Client::new();
@@ -301,23 +339,15 @@ pub async fn login(server: &str) -> Result<()> {
         listener.local_addr()?.port()
     );
 
-    #[derive(serde::Deserialize)]
-    struct Registered {
-        client_id: String,
-    }
-    let client: Registered = http
-        .post(format!("{server}/oauth/register"))
-        .json(&serde_json::json!({
+    let client_id = register(
+        &http,
+        server,
+        serde_json::json!({
             "client_name": "enveil CLI",
             "redirect_uris": [redirect_uri],
-        }))
-        .send()
-        .await
-        .with_context(|| format!("contacting {server}"))?
-        .error_for_status()
-        .context("the server refused to register the CLI")?
-        .json()
-        .await?;
+        }),
+    )
+    .await?;
 
     let verifier = random_token();
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
@@ -327,7 +357,7 @@ pub async fn login(server: &str) -> Result<()> {
     authorize
         .query_pairs_mut()
         .append_pair("response_type", "code")
-        .append_pair("client_id", &client.client_id)
+        .append_pair("client_id", &client_id)
         .append_pair("redirect_uri", &redirect_uri)
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256")
@@ -335,7 +365,9 @@ pub async fn login(server: &str) -> Result<()> {
         .append_pair("state", &state);
 
     println!("Opening your browser to sign in. If it does not open, visit:\n\n  {authorize}\n");
-    open_browser(authorize.as_str());
+    if !open_browser(authorize.as_str()) {
+        println!("No browser on this machine? Run `enveil login --device` instead.\n");
+    }
 
     let code = wait_for_code(&listener, &state).await?;
 
@@ -345,7 +377,7 @@ pub async fn login(server: &str) -> Result<()> {
             ("grant_type", "authorization_code"),
             ("code", code.as_str()),
             ("redirect_uri", redirect_uri.as_str()),
-            ("client_id", client.client_id.as_str()),
+            ("client_id", client_id.as_str()),
             ("code_verifier", verifier.as_str()),
         ])
         .send()
@@ -356,12 +388,97 @@ pub async fn login(server: &str) -> Result<()> {
         .json()
         .await?;
 
-    store(server, &token.into_credential(&client.client_id))?;
+    save(server, token, &client_id)
+}
+
+const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+
+/// `enveil login --device`: sign in by approving a code in a browser on any
+/// machine (RFC 8628), for where no local browser can reach a loopback port.
+pub async fn login_device(server: &str) -> Result<()> {
+    let server = server.trim_end_matches('/');
+    let http = reqwest::Client::new();
+
+    let client_id = register(
+        &http,
+        server,
+        serde_json::json!({
+            "client_name": "enveil CLI",
+            "redirect_uris": [],
+            "grant_types": [DEVICE_GRANT],
+        }),
+    )
+    .await?;
+
+    #[derive(Deserialize)]
+    struct Authorization {
+        device_code: String,
+        user_code: String,
+        verification_uri: String,
+        verification_uri_complete: Option<String>,
+        interval: Option<u64>,
+    }
+    let authorization: Authorization = http
+        .post(format!("{server}/oauth/device_authorization"))
+        .form(&[("client_id", client_id.as_str()), ("scope", SCOPE)])
+        .send()
+        .await
+        .with_context(|| format!("contacting {server}"))?
+        .error_for_status()
+        .context("the server refused to start a device sign-in")?
+        .json()
+        .await?;
+
     println!(
-        "Signed in to {server}. The token is in your keychain; it renews itself while in use \
-         and expires after 90 days unused."
+        "To sign in, open {} in any browser and enter the code\n\n  {}\n",
+        authorization.verification_uri, authorization.user_code
     );
-    Ok(())
+    if let Some(complete) = &authorization.verification_uri_complete {
+        println!("Or open {complete}\n");
+    }
+    println!("Waiting for approval…");
+
+    let mut interval = std::time::Duration::from_secs(authorization.interval.unwrap_or(5));
+    loop {
+        tokio::time::sleep(interval).await;
+        let response = http
+            .post(format!("{server}/oauth/token"))
+            .form(&[
+                ("grant_type", DEVICE_GRANT),
+                ("device_code", authorization.device_code.as_str()),
+                ("client_id", client_id.as_str()),
+            ])
+            .send()
+            .await
+            .context("contacting the server")?;
+        let status = response.status();
+        if status.is_success() {
+            let token: Token = response.json().await?;
+            return save(server, token, &client_id);
+        }
+        #[derive(Deserialize)]
+        struct OAuthError {
+            error: String,
+        }
+        let error = serde_json::from_str::<OAuthError>(&response.text().await.unwrap_or_default())
+            .map_err(|_| anyhow!("the server refused the sign-in ({status})"))?
+            .error;
+        interval = next_poll(&error, interval)?;
+    }
+}
+
+/// How long to wait before polling again after the token endpoint answered
+/// `error`, or why to give up (RFC 8628 §3.5).
+fn next_poll(error: &str, interval: std::time::Duration) -> Result<std::time::Duration> {
+    match error {
+        "authorization_pending" => Ok(interval),
+        "slow_down" => Ok(interval + std::time::Duration::from_secs(5)),
+        "access_denied" => bail!("sign-in was denied"),
+        "expired_token" => {
+            bail!("the code expired before it was approved; run `enveil login --device` again")
+        }
+        other => bail!("sign-in failed: {other}"),
+    }
 }
 
 /// Accept connections until the browser brings back the code for this login.
@@ -426,7 +543,9 @@ async fn respond(stream: &mut tokio::net::TcpStream, status: u16, message: &str)
     let _ = stream.write_all(response.as_bytes()).await;
 }
 
-fn open_browser(url: &str) {
+/// Try to open `url` in a browser. False when there is evidently none: the
+/// opener is missing, or a Unix desktop has no display to show it on.
+fn open_browser(url: &str) -> bool {
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(windows) {
@@ -434,12 +553,19 @@ fn open_browser(url: &str) {
     } else {
         "xdg-open"
     };
+    if !cfg!(any(target_os = "macos", windows))
+        && std::env::var_os("DISPLAY").is_none()
+        && std::env::var_os("WAYLAND_DISPLAY").is_none()
+    {
+        return false;
+    }
     // Best effort: the URL is printed for when this fails.
-    let _ = std::process::Command::new(opener)
+    std::process::Command::new(opener)
         .arg(url)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+        .is_ok()
 }
 
 fn random_token() -> String {
@@ -527,6 +653,25 @@ mod tests {
         let mut held = renewable(Utc::now());
         held.access = "oat_older".to_string();
         assert!(renews_from(&held, &stored));
+    }
+
+    #[test]
+    fn device_polling_waits_slows_down_or_gives_up() {
+        use std::time::Duration;
+        let five = Duration::from_secs(5);
+        assert_eq!(next_poll("authorization_pending", five).unwrap(), five);
+        assert_eq!(
+            next_poll("slow_down", five).unwrap(),
+            Duration::from_secs(10)
+        );
+        // Each slow_down adds to the last interval, not to the original one.
+        assert_eq!(
+            next_poll("slow_down", Duration::from_secs(10)).unwrap(),
+            Duration::from_secs(15)
+        );
+        for error in ["access_denied", "expired_token", "invalid_grant"] {
+            assert!(next_poll(error, five).is_err(), "{error}");
+        }
     }
 
     #[test]
