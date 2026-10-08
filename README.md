@@ -113,6 +113,30 @@ The token API returns the same fields alongside its existing `error` message.
 For `read_budget_exceeded` or `rate_limit_exceeded`, wait for the budget window
 to reset; do not retry in a loop. A `conflict` needs changed input.
 
+### For agents
+
+The CLI carries an agent skill that teaches running with secrets rather than
+reading them. It is built into the binary, so what it describes matches the
+version installed:
+
+```sh
+enveil skill install --claude    # .claude/skills/enveil; --global for ~/.claude
+enveil skill install --codex     # .agents/skills/enveil; --global for ~/.agents
+enveil skill install --hermes    # ~/.hermes/skills/enveil
+enveil skill show                # print it instead
+```
+
+For Claude Code, the plugin brings the same skill plus a guard:
+
+```sh
+claude plugin marketplace add hauju/enveil
+claude plugin install enveil@enveil
+```
+
+Inside a project with an `.enveil.toml`, its hook refuses `enveil get`,
+`enveil pull`, `env` or `printenv` under `enveil run`, and `cat`-style reads of
+`.env` files, and names the command to use instead.
+
 ### Using a secret without seeing it
 
 `enveil run` puts real values in the child's environment, so an agent that can
