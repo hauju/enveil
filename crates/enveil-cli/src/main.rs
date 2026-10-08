@@ -924,6 +924,7 @@ async fn run_with(argv: &[String], values: &BTreeMap<String, String>) -> Result<
     let error = std::process::Command::new(program)
         .args(args)
         .envs(values)
+        .env_remove("ENVEIL_TOKEN")
         .exec();
     Err(error).with_context(|| format!("running {program}"))
 }
@@ -932,7 +933,7 @@ async fn run_with(argv: &[String], values: &BTreeMap<String, String>) -> Result<
 async fn run_with(argv: &[String], values: &BTreeMap<String, String>) -> Result<i32> {
     let (program, args) = argv.split_first().expect("clap requires at least one");
     let mut command = tokio::process::Command::new(program);
-    command.args(args);
+    command.args(args).env_remove("ENVEIL_TOKEN");
     for (key, value) in values {
         command.env(key, value);
     }
