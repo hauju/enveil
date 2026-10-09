@@ -24,7 +24,7 @@ Every account has a personal organization and can belong to others. Members have
 | --- | --- |
 | Owner | Everything an admin can, plus transfer ownership and delete the organization. One per organization |
 | Admin | Manage members and invitations |
-| Member | Use the organization's projects |
+| Member | Use the organization's projects, except the values of [protected environments](#protected-environments) |
 
 A CLI login acts in one organization, picked when you approve the sign-in. A project in another organization is reported as not found. To switch, `enveil logout` and `enveil login` again. Owners and admins receive the organization's emails: secrets about to expire and identities that hit their read budget.
 
@@ -45,6 +45,25 @@ A new project starts with three environments:
 | Production | `prod` |
 
 `enveil environments` lists a project's environments. Commands that work on values act on one environment at a time, so a machine identity can be scoped to `my-app:dev` without reaching `prod`.
+
+## Protected environments
+
+A protected environment keeps its values away from people with the Member role. A member can still see what is there: `enveil list` and `enveil history` work, because they fetch no values. Everything that reads a value or changes the environment is refused: `get`, `export`, `run`, `pull`, reading an old version, `set`, `delete`, `rollback`, and changing a key's proxy hosts or expiry.
+
+| Role | In a protected environment |
+| --- | --- |
+| Owner, Admin | Read and change values, as in any other environment |
+| Member | List keys and history. No values, no changes |
+
+Production starts protected, in new projects and in projects created before protection existed. `dev` and `staging` start unprotected.
+
+A refused call returns 403 with `Production is protected: only admins can read or change its values`, and the CLI exits with code 3, the same as a missing scope. `enveil environments` marks protected environments in a third column.
+
+Admins and owners turn protection on or off per environment on the project's page in the dashboard. Each change is recorded in the [audit log](/docs/concepts/audit-and-budgets) with who made it. There is no CLI command or API endpoint for it.
+
+<Note>
+Protection is about people. [Machine identities](/docs/concepts/machine-identities) are not affected by it: an identity holds explicit scopes, and only an admin can mint one, so granting an identity a scope on `prod` is already the deliberate decision protection asks for.
+</Note>
 
 ## Keys
 

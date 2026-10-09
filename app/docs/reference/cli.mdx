@@ -105,7 +105,7 @@ These fetch names and metadata only. They disclose nothing and cost no read budg
 | Command | What it prints |
 | --- | --- |
 | `projects` | Projects this credential can reach: slug and name. Runs anywhere. |
-| `environments` | Environments of the project: slug and name. |
+| `environments` | Environments of the project: slug, name, and `protected` on [protected](/docs/concepts/projects-and-environments#protected-environments) ones. |
 | `list` | Key names in the environment, with allowed hosts, note and expiry date when set. |
 | `history KEY` | Every version of `KEY`: number, time, who wrote it, which one is current. |
 | `whoami` | Who this credential is (user or machine identity), how it authenticated, organization, role, scopes, expiry and read limits. Runs anywhere; use it first when unsure what you may do. |
@@ -266,7 +266,7 @@ Branch on the code, not the message.
 | 0 | Success. |
 | 1 | Any other failure. Read the message. |
 | 2 | No credential, or the session expired: run `enveil login`. |
-| 3 | Refused (401/403): the credential lacks the scope for this. |
+| 3 | Refused (401/403): the credential lacks the scope for this, or a member's login touched values in a protected environment. |
 | 4 | Read budget or rate limit exceeded: wait for the window to reset, do not retry in a loop. |
 | 5 | Project, environment or secret not found. |
 
@@ -284,4 +284,5 @@ Branch on the code, not the message.
 | 5 | Project or secret not found | Also what a project without a scope looks like. Check `enveil projects`. |
 | 4 | Read budget exceeded | Reading too fast. Stop; the budget resets with its window. |
 | 3 | 401 / 403 | The credential lacks the scope for that environment. Check `enveil whoami`. |
+| 3 | `… is protected: only admins can read or change its values` | Your role is Member and the environment is [protected](/docs/concepts/projects-and-environments#protected-environments). Ask an admin, or use a machine identity scoped to it. |
 | 1 | `No proxied secrets in …` | `run --proxy` found no secret with allowed hosts. Set some with `enveil hosts`. |

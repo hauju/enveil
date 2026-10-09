@@ -38,6 +38,8 @@ Scopes only add. An identity may do something if any of its scopes allows it, an
 
 Prefer `proxy`. An agent with a proxy-only identity can call the APIs it needs and cannot print the keys it calls them with.
 
+[Protected environments](/docs/concepts/projects-and-environments#protected-environments) do not change what an identity may do. Protection keeps members' logins away from production values; an identity reaches only what its scopes name, and only an admin can grant those. That makes an identity scoped to `prod` the way to give a job or an agent production access without making its operator an admin.
+
 ## Expiry and revocation
 
 An identity can expire, given as `30d`, `12w`, `1y` or an RFC 3339 time. Without an expiry it lasts until revoked; agent credentials are meant to be short-lived, so set one.

@@ -73,7 +73,7 @@ A file that already contains `<!-- enveil -->` is left alone, so running it twic
 
 ## Give the agent its own credential
 
-By default an agent in your terminal acts as you: your `enveil login` reaches every project you can. Give it a [machine identity](/docs/concepts/machine-identities) scoped to what the task needs instead.
+By default an agent in your terminal acts as you: your `enveil login` reaches every project you can, except that a member's login cannot read or change values in a [protected environment](/docs/concepts/projects-and-environments#protected-environments) such as `prod`. Give it a [machine identity](/docs/concepts/machine-identities) scoped to what the task needs instead.
 
 <Steps>
   <Step title="Mint the identity (you, not the agent)">
@@ -110,7 +110,7 @@ Agents should branch on the exit code, not the message. `run` exits with the com
 | --- | --- | --- |
 | 1 | No `.enveil.toml`, or any other failure | Read the message |
 | 2 | No credential, or the session expired | Ask the person to run `enveil login` |
-| 3 | 401 / 403: no scope for this | Check `enveil whoami` |
+| 3 | 401 / 403: no scope for this, or a protected environment | Check `enveil whoami`. For a protected environment, ask an admin; do not work around it |
 | 4 | Read budget or rate limit exceeded | Stop and tell the person; do not retry in a loop |
 | 5 | Project, environment or secret not found | Also what an unscoped project looks like; check `enveil projects` |
 
