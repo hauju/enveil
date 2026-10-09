@@ -40,6 +40,19 @@ pub async fn manifest(
         Ok(pair) => pair,
         Err(error) => return fail(error),
     };
+    // Refused here too, so `run --proxy` fails before the child starts rather
+    // than on its first request.
+    if let Err(error) = secret::require_unprotected(
+        &state.db,
+        caller.org(),
+        caller.principal(),
+        project.id,
+        Some(environment.id),
+    )
+    .await
+    {
+        return fail(error);
+    }
     match secret::list(&state.db, caller.org(), project.id).await {
         Ok(secrets) => Json(
             secrets

@@ -12,6 +12,11 @@ pub enum AppError {
     #[error("Unauthorized")]
     Unauthorized,
 
+    /// The caller is known and a member, but this action is reserved for a
+    /// higher role. The message is shown as-is, so it names what is refused.
+    #[error("{0}")]
+    Forbidden(String),
+
     #[error("Conflict: {0}")]
     Conflict(String),
 
@@ -35,6 +40,7 @@ impl AppError {
             Self::NotFound => "not_found",
             Self::Validation(_) => "validation_failed",
             Self::Unauthorized => "unauthorized",
+            Self::Forbidden(_) => "forbidden",
             Self::Conflict(_) => "conflict",
             Self::Internal(_) => "internal_error",
             Self::LimitExceeded(_) => "rate_limit_exceeded",
@@ -61,6 +67,7 @@ impl AppError {
             AppError::NotFound => 404,
             AppError::Validation(_) => 400,
             AppError::Unauthorized => 401,
+            AppError::Forbidden(_) => 403,
             AppError::Conflict(_) => 409,
             AppError::Internal(_) => 500,
             AppError::LimitExceeded(_) | AppError::ReadBudgetExceeded(_) => 429,
@@ -138,6 +145,7 @@ mod tests {
         let cases = [
             (AppError::NotFound, 404),
             (AppError::Unauthorized, 401),
+            (AppError::Forbidden("no".into()), 403),
             (AppError::Conflict("exists".into()), 409),
             (AppError::Validation("bad".into()), 400),
             (AppError::LimitExceeded("slow down".into()), 429),

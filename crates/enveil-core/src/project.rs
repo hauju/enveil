@@ -30,14 +30,18 @@ pub struct Environment {
     pub slug: String,
     /// Orders environments in the UI and in CLI output; lowest first.
     pub position: i32,
+    /// A Member may see keys and metadata here but not read or change values;
+    /// Admins, Owners and machine identities are unaffected.
+    pub protected: bool,
     pub created_at: DateTime<Utc>,
 }
 
-/// The environments a new project starts with.
-pub const DEFAULT_ENVIRONMENTS: [(&str, &str); 3] = [
-    ("Development", "dev"),
-    ("Staging", "staging"),
-    ("Production", "prod"),
+/// The environments a new project starts with, as (name, slug, protected).
+/// Production starts protected: it is the one a Member should not reach by default.
+pub const DEFAULT_ENVIRONMENTS: [(&str, &str, bool); 3] = [
+    ("Development", "dev", false),
+    ("Staging", "staging", false),
+    ("Production", "prod", true),
 ];
 
 /// Lowercase, hyphenated, ASCII-only. Slugs appear in CLI arguments and MCP

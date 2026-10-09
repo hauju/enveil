@@ -35,6 +35,9 @@ pub enum AuditAction {
     ProjectDeleted,
     EnvironmentCreated,
     EnvironmentDeleted,
+    /// An environment was protected or unprotected. Recorded because it
+    /// decides whether Members can read and change its values.
+    EnvironmentProtectionChanged,
     IdentityCreated,
     IdentityRevoked,
     /// An identity was refused a read because it was over its budget.
@@ -57,6 +60,7 @@ impl AuditAction {
             Self::ProjectDeleted => "project_deleted",
             Self::EnvironmentCreated => "environment_created",
             Self::EnvironmentDeleted => "environment_deleted",
+            Self::EnvironmentProtectionChanged => "environment_protection_changed",
             Self::IdentityCreated => "identity_created",
             Self::IdentityRevoked => "identity_revoked",
             Self::IdentityThrottled => "identity_throttled",
@@ -77,6 +81,7 @@ impl AuditAction {
             "project_deleted" => Self::ProjectDeleted,
             "environment_created" => Self::EnvironmentCreated,
             "environment_deleted" => Self::EnvironmentDeleted,
+            "environment_protection_changed" => Self::EnvironmentProtectionChanged,
             "identity_created" => Self::IdentityCreated,
             "identity_revoked" => Self::IdentityRevoked,
             "identity_throttled" => Self::IdentityThrottled,
@@ -133,6 +138,7 @@ mod tests {
             AuditAction::ProjectDeleted,
             AuditAction::EnvironmentCreated,
             AuditAction::EnvironmentDeleted,
+            AuditAction::EnvironmentProtectionChanged,
             AuditAction::IdentityCreated,
             AuditAction::IdentityRevoked,
             AuditAction::IdentityThrottled,

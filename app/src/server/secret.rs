@@ -78,6 +78,42 @@ async fn meter(
     }
 }
 
+/// Refuse a person below Admin the values of a protected environment.
+///
+/// With no environment, every environment of the project counts: a project-wide
+/// change (deleting a key everywhere, its proxy hosts, its expiry) reaches the
+/// protected ones too. Only people are checked: a machine identity holds
+/// explicit scopes, and minting one is already Admin-only.
+pub(crate) async fn require_unprotected(
+    db: &Database,
+    ctx: &OrgContext,
+    actor: Principal,
+    project_id: Uuid,
+    environment_id: Option<Uuid>,
+) -> Result<(), AppError> {
+    if actor.is_machine() || ctx.role().at_least(Role::Admin) {
+        return Ok(());
+    }
+    let protected: Option<String> = sqlx::query_scalar!(
+        r#"SELECT e.name FROM environments e
+           JOIN projects p ON p.id = e.project_id
+           WHERE e.project_id = $1 AND p.org_id = $2 AND e.protected
+             AND ($3::uuid IS NULL OR e.id = $3)
+           ORDER BY e.position LIMIT 1"#,
+        project_id,
+        ctx.org_id(),
+        environment_id as Option<Uuid>
+    )
+    .fetch_optional(&db.pool)
+    .await?;
+    match protected {
+        Some(name) => Err(AppError::Forbidden(format!(
+            "{name} is protected: only admins can read or change its values"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Metadata for one secret plus which environments currently hold a value.
 /// Never carries the value itself — this is what a list view renders.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -119,6 +155,7 @@ pub async fn set(
     source_ip: Option<&str>,
 ) -> Result<i32, AppError> {
     ctx.require_role(Role::Member)?;
+    require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
     let key = validate_key(key).map_err(|e| AppError::Validation(e.to_string()))?;
 
     // Resolves through the org filter, so an id from another tenant stops here.
@@ -240,6 +277,7 @@ pub async fn get(
     master: &[u8; 32],
     source_ip: Option<&str>,
 ) -> Result<String, AppError> {
+    require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
     let dek = project::data_key(db, ctx, project_id, master).await?;
 
     let current = sqlx::query!(
@@ -334,6 +372,9 @@ pub async fn manifest(
     master: &[u8; 32],
     source_ip: Option<&str>,
 ) -> Result<Vec<ManifestEntry>, AppError> {
+    // Plaintext despite the name, so a protected environment refuses it too;
+    // `export` goes through here.
+    require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
     let dek = project::data_key(db, ctx, project_id, master).await?;
 
     let rows = sqlx::query!(
@@ -413,6 +454,7 @@ pub async fn set_proxy_hosts(
 ) -> Result<(), AppError> {
     ctx.require_role(Role::Member)?;
     project::get(db, ctx, project_id).await?;
+    require_unprotected(db, ctx, actor, project_id, None).await?;
 
     let mut clean: Vec<String> = Vec::with_capacity(hosts.len());
     for host in hosts {
@@ -472,6 +514,7 @@ pub async fn set_expiry(
 ) -> Result<(), AppError> {
     ctx.require_role(Role::Member)?;
     project::get(db, ctx, project_id).await?;
+    require_unprotected(db, ctx, actor, project_id, None).await?;
 
     let updated = sqlx::query!(
         r#"UPDATE secrets
@@ -619,6 +662,7 @@ pub async fn version_value(
     master: &[u8; 32],
     source_ip: Option<&str>,
 ) -> Result<String, AppError> {
+    require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
     let dek = project::data_key(db, ctx, project_id, master).await?;
     let ciphertext = archived_ciphertext(db, project_id, environment_id, key, version).await?;
 
@@ -682,6 +726,7 @@ pub async fn rollback(
 ) -> Result<i32, AppError> {
     ctx.require_role(Role::Member)?;
     project::get(db, ctx, project_id).await?;
+    require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
 
     let ciphertext = archived_ciphertext(db, project_id, environment_id, key, version).await?;
 
@@ -806,6 +851,7 @@ pub async fn delete(
 ) -> Result<(), AppError> {
     ctx.require_role(Role::Member)?;
     project::get(db, ctx, project_id).await?;
+    require_unprotected(db, ctx, actor, project_id, environment_id).await?;
 
     let deleted = match environment_id {
         None => sqlx::query!(
@@ -890,6 +936,8 @@ pub async fn proxy_rules(
     source_ip: Option<&str>,
 ) -> Result<Vec<enveil_proxy::Rule>, AppError> {
     project::get(db, ctx, project_id).await?;
+    // Not shown to the caller, but used on their behalf: still a value.
+    require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
     let rows: Vec<(String, String, i32)> = sqlx::query_as(
         "SELECT s.key, v.ciphertext, v.version FROM secrets s
          JOIN secret_values v ON v.secret_id = s.id
@@ -1726,5 +1774,240 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// A team project with a value in dev and prod, and a context per role.
+    async fn team_fixture(
+        db: &Database,
+        master: &[u8; 32],
+    ) -> (OrgContext, OrgContext, OrgContext, Uuid, Uuid, Uuid) {
+        use crate::models::org::Role;
+        let owner = seed_user(db, "owner").await;
+        let admin = seed_user(db, "admin").await;
+        let member = seed_user(db, "member").await;
+        let team = org::create(db, owner, "Acme").await.unwrap();
+        org::add_member(db, team.id, admin, Role::Admin)
+            .await
+            .unwrap();
+        org::add_member(db, team.id, member, Role::Member)
+            .await
+            .unwrap();
+        let owner = OrgContext::resolve(db, owner, team.id).await.unwrap();
+        let admin = OrgContext::resolve(db, admin, team.id).await.unwrap();
+        let member = OrgContext::resolve(db, member, team.id).await.unwrap();
+        let project = project::create(db, &owner, "Acme API", None, master)
+            .await
+            .unwrap();
+        let envs = project::environments(db, &owner, project.id).await.unwrap();
+        let dev = envs.iter().find(|e| e.slug == "dev").unwrap().id;
+        let prod = envs.iter().find(|e| e.slug == "prod").unwrap().id;
+        for environment in [dev, prod] {
+            set(
+                db,
+                &owner,
+                Principal::User(owner.user_id()),
+                project.id,
+                environment,
+                "DATABASE_URL",
+                "postgres://seeded",
+                master,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        (owner, admin, member, project.id, dev, prod)
+    }
+
+    fn assert_protected(result: Result<impl std::fmt::Debug, AppError>) {
+        match result {
+            Err(AppError::Forbidden(message)) => assert_eq!(
+                message,
+                "Production is protected: only admins can read or change its values"
+            ),
+            other => panic!("expected the protection refusal, got {other:?}"),
+        }
+    }
+
+    #[sqlx::test]
+    async fn a_member_sees_keys_but_not_values_in_a_protected_environment(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (_, _, member, project, dev, prod) = team_fixture(&db, &master).await;
+        let actor = Principal::User(member.user_id());
+
+        assert_protected(
+            get(
+                &db,
+                &member,
+                actor,
+                project,
+                prod,
+                "DATABASE_URL",
+                &master,
+                None,
+            )
+            .await,
+        );
+        assert_protected(
+            set(
+                &db,
+                &member,
+                actor,
+                project,
+                prod,
+                "DATABASE_URL",
+                "x",
+                &master,
+                None,
+            )
+            .await,
+        );
+        assert_protected(export(&db, &member, actor, project, prod, &master, None).await);
+        assert_protected(
+            version_value(
+                &db,
+                &member,
+                actor,
+                project,
+                prod,
+                "DATABASE_URL",
+                1,
+                &master,
+                None,
+            )
+            .await,
+        );
+        assert_protected(delete(&db, &member, actor, project, None, "DATABASE_URL", None).await);
+        assert_protected(
+            set_proxy_hosts(&db, &member, actor, project, "DATABASE_URL", &[], None).await,
+        );
+
+        // Metadata stays visible, and unprotected environments are untouched.
+        assert_eq!(list(&db, &member, project).await.unwrap().len(), 1);
+        assert_eq!(
+            versions(&db, &member, project, prod, "DATABASE_URL")
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        set(
+            &db,
+            &member,
+            actor,
+            project,
+            dev,
+            "DATABASE_URL",
+            "dev",
+            &master,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            get(
+                &db,
+                &member,
+                actor,
+                project,
+                dev,
+                "DATABASE_URL",
+                &master,
+                None
+            )
+            .await
+            .unwrap(),
+            "dev"
+        );
+    }
+
+    #[sqlx::test]
+    async fn an_admin_reads_and_writes_a_protected_environment(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (_, admin, _, project, _, prod) = team_fixture(&db, &master).await;
+        let actor = Principal::User(admin.user_id());
+
+        set(
+            &db,
+            &admin,
+            actor,
+            project,
+            prod,
+            "DATABASE_URL",
+            "rotated",
+            &master,
+            None,
+        )
+        .await
+        .unwrap();
+        let value = get(
+            &db,
+            &admin,
+            actor,
+            project,
+            prod,
+            "DATABASE_URL",
+            &master,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(value, "rotated");
+    }
+
+    /// The check is on the actor: a machine identity is unaffected even when
+    /// the context it acts through is a Member's.
+    #[sqlx::test]
+    async fn a_machine_identity_is_unaffected_by_protection(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (owner, _, member, project, _, prod) = team_fixture(&db, &master).await;
+        let agent = crate::server::machine_identity::create(
+            &db,
+            &owner,
+            "deployer",
+            &[enveil_core::identity::Scope {
+                project_id: project,
+                environment_id: Some(prod),
+                capability: enveil_core::identity::Capability::Write,
+            }],
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .identity
+        .id;
+        let actor = Principal::Machine(agent);
+
+        set(
+            &db,
+            &member,
+            actor,
+            project,
+            prod,
+            "DATABASE_URL",
+            "machine",
+            &master,
+            None,
+        )
+        .await
+        .unwrap();
+        let value = get(
+            &db,
+            &member,
+            actor,
+            project,
+            prod,
+            "DATABASE_URL",
+            &master,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(value, "machine");
     }
 }

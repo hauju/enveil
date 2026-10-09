@@ -107,6 +107,9 @@ fn History(project_id: String, project_slug: String, secret_key: String) -> Elem
         .as_ref()
         .and_then(|r| r.as_ref().ok().cloned())
         .unwrap_or_default();
+    let locked = env_list
+        .iter()
+        .any(|e| e.id == environment_id() && e.locked());
 
     rsx! {
         div { class: "flex flex-wrap items-end gap-3 mb-4",
@@ -125,6 +128,11 @@ fn History(project_id: String, project_slug: String, secret_key: String) -> Elem
                 to: Route::Audit { secret_key: secret_key.clone(), project: project_slug.clone() },
                 class: "btn btn-ghost btn-sm ml-auto",
                 {crate::i18n::tr("View access log")}
+            }
+        }
+        if locked {
+            p { class: "text-sm text-base-content/70 mb-4",
+                {crate::i18n::tr("This environment is protected: an admin is needed to read or restore its values.")}
             }
         }
 
@@ -154,6 +162,7 @@ fn History(project_id: String, project_slug: String, secret_key: String) -> Elem
                                     project_id: project_id.clone(),
                                     environment_id: environment_id(),
                                     secret_key: secret_key.clone(),
+                                    locked,
                                     on_changed: move |_| refresh += 1,
                                 }
                             }
@@ -173,6 +182,7 @@ fn VersionRow(
     project_id: String,
     environment_id: String,
     secret_key: String,
+    locked: bool,
     on_changed: EventHandler<()>,
 ) -> Element {
     let org = use_context::<SelectedOrg>().0;
@@ -245,6 +255,9 @@ fn VersionRow(
             }
             td { "data-label": "Value",
                 match revealed() {
+                    None if locked => rsx! {
+                        span { class: "font-mono text-sm text-base-content/60", "aria-hidden": "true", "••••••" }
+                    },
                     Some(value) => rsx! {
                         code { class: "font-mono text-xs break-all", "{value}" }
                     },
@@ -258,7 +271,7 @@ fn VersionRow(
             td {
                 // Restoring does not reveal: recovering from a bad rotation
                 // should not require being shown the credential.
-                if !entry.is_current {
+                if !entry.is_current && !locked {
                     ConfirmAction {
                         label: "Restore", disabled: busy(), on_confirm: restore,
                         consequence: format!("Make version {} the current value in this environment?", entry.version),

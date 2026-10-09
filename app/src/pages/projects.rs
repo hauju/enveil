@@ -8,7 +8,9 @@
 use dioxus::prelude::*;
 use dioxus_free_icons::{
     Icon,
-    icons::ld_icons::{LdEye, LdEyeOff, LdHistory, LdPencil, LdPlus, LdSettings},
+    icons::ld_icons::{
+        LdEye, LdEyeOff, LdHistory, LdLock, LdLockOpen, LdPencil, LdPlus, LdSettings,
+    },
 };
 
 use crate::orgs::SelectedOrg;
@@ -18,7 +20,8 @@ use crate::components::toast::{ToastLevel, show_toast};
 use crate::routes::Route;
 use crate::secrets::{
     EnvironmentInfo, ProjectInfo, SecretInfo, create_project, delete_secret, list_environments,
-    list_projects, list_secrets, reveal_secret, set_proxy_hosts, set_secret, set_secret_expiry,
+    list_projects, list_secrets, reveal_secret, set_environment_protected, set_proxy_hosts,
+    set_secret, set_secret_expiry,
 };
 
 #[component]
@@ -193,7 +196,10 @@ fn SecretGrid(project: ProjectInfo) -> Element {
         let id = project.id.clone();
         move || {
             let id = id.clone();
-            async move { list_environments(org(), id).await }
+            async move {
+                refresh();
+                list_environments(org(), id).await
+            }
         }
     });
     let secrets = use_resource({
@@ -253,7 +259,12 @@ fn SecretGrid(project: ProjectInfo) -> Element {
             (Some(Ok(_)), Some(Ok(list))) if list.is_empty() => rsx! {},
             (Some(Ok(_)), Some(Ok(list))) => rsx! {
                 div { class: "flex flex-wrap items-center justify-between gap-3 mb-3",
-                    p { class: "text-sm text-base-content/70", "Secrets · {list.len()}" }
+                    div {
+                        p { class: "text-sm text-base-content/70", "Secrets · {list.len()}" }
+                        if envs.iter().any(EnvironmentInfo::locked) {
+                            p { class: "text-sm text-base-content/70", "Values in protected environments need an admin to read or change." }
+                        }
+                    }
                     input {
                         r#type: "search", class: "input input-sm w-full sm:w-64", placeholder: "Filter secrets",
                         aria_label: "Filter secrets", value: "{filter}", oninput: move |e| filter.set(e.value()),
@@ -266,6 +277,14 @@ fn SecretGrid(project: ProjectInfo) -> Element {
                             for environment in &envs {
                                 th {
                                     "{environment.name} "
+                                    if environment.can_manage {
+                                        ProtectionToggle { environment: environment.clone(), on_changed: move |_| refresh += 1 }
+                                    } else if environment.protected {
+                                        span { class: "text-base-content/60", title: "Protected", aria_label: "Protected",
+                                            Icon { icon: LdLock, width: 12, height: 12 }
+                                        }
+                                        " "
+                                    }
                                     span { class: "font-normal text-base-content/60",
                                         "{list.iter().filter(|s| s.set_in.contains(&environment.id)).count()}/{list.len()}"
                                     }
@@ -308,7 +327,8 @@ fn SecretEditor(
             .map(|t| t.environment_id.clone())
             .unwrap_or_else(|| {
                 environments
-                    .first()
+                    .iter()
+                    .find(|e| !e.locked())
                     .map(|e| e.id.clone())
                     .unwrap_or_default()
             })
@@ -404,7 +424,7 @@ fn SecretEditor(
                         label { class: "form-control",
                             span { class: "label-text", "Environment" }
                             select { class: "select", required: true, disabled: saving(), value: "{environment}", onchange: move |e| environment.set(e.value()),
-                                for env in &environments { option { value: "{env.id}", "{env.name}" } }
+                                for env in environments.iter().filter(|e| !e.locked()) { option { value: "{env.id}", "{env.name}" } }
                             }
                         }
                     }
@@ -514,7 +534,11 @@ fn SecretRow(
             for env in environments {
                 td { "data-label": "{env.name}",
                     div { class: "flex flex-wrap items-center gap-1 min-w-0",
-                        if secret.set_in.contains(&env.id) {
+                        if env.locked() {
+                            if secret.set_in.contains(&env.id) {
+                                span { class: "font-mono text-sm text-base-content/60", "aria-hidden": "true", "••••••" }
+                            } else { span { class: "text-sm text-base-content/40", "aria-hidden": "true", "—" } }
+                        } else if secret.set_in.contains(&env.id) {
                             if revealed().is_some_and(|(id, _)| id == env.id) {
                                 code { class: "font-mono text-xs break-all", {revealed().map(|(_, value)| value).unwrap_or_default()} }
                                 button { class: "btn btn-ghost btn-xs btn-square", title: "Hide", aria_label: format!("Hide {} in {}", secret.key, env.name), onclick: move |_| revealed.set(None),
@@ -525,7 +549,7 @@ fn SecretRow(
                                 RevealButton { project_id: project_id.clone(), secret_key: secret.key.clone(), environment_id: env.id.clone(), revealed }
                             }
                         } else { span { class: "text-sm text-base-content/40", "aria-hidden": "true", "—" } }
-                        button {
+                        if !env.locked() { button {
                             class: if secret.set_in.contains(&env.id) { "btn btn-ghost btn-xs btn-square" } else { "btn btn-ghost btn-xs text-primary" },
                             title: if secret.set_in.contains(&env.id) { "Edit" } else { "Set value" },
                             aria_label: format!("{} {} in {}", if secret.set_in.contains(&env.id) { "Edit" } else { "Set" }, secret.key, env.name),
@@ -536,7 +560,7 @@ fn SecretRow(
                                 Icon { icon: LdPlus, width: 14, height: 14 }
                                 "Set"
                             }
-                        }
+                        } }
                     }
                 }
             }
@@ -633,6 +657,53 @@ fn SecretSettings(
                     p { class: "text-sm text-base-content/70 mt-2", "Deletes this secret from every environment, including version history." }
                 }
                 if let Some(message) = error() { p { role: "alert", class: "text-sm text-error", "{message}" } }
+            }
+        }
+    }
+}
+
+/// Lock or unlock an environment's values for Members. Admins only; the
+/// server refuses anyone else.
+#[component]
+fn ProtectionToggle(environment: EnvironmentInfo, on_changed: EventHandler<()>) -> Element {
+    let org = use_context::<SelectedOrg>().0;
+    let mut busy = use_signal(|| false);
+    let protect = !environment.protected;
+    let (title, label) = if environment.protected {
+        (
+            "Protected: only admins can read or change values. Click to unprotect.",
+            format!("Unprotect {}", environment.name),
+        )
+    } else {
+        (
+            "Not protected. Click to protect: members lose access to values.",
+            format!("Protect {}", environment.name),
+        )
+    };
+    rsx! {
+        button {
+            class: if environment.protected { "btn btn-ghost btn-xs btn-square text-warning" } else { "btn btn-ghost btn-xs btn-square text-base-content/40" },
+            title, aria_label: label, disabled: busy(),
+            onclick: move |_| {
+                let id = environment.id.clone();
+                let name = environment.name.clone();
+                busy.set(true);
+                spawn(async move {
+                    match set_environment_protected(org(), id, protect).await {
+                        Ok(()) => {
+                            let state = if protect { "protected" } else { "unprotected" };
+                            show_toast(format!("{name} {state}"), ToastLevel::Success);
+                            on_changed.call(());
+                        }
+                        Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                    }
+                    busy.set(false);
+                });
+            },
+            if environment.protected {
+                Icon { icon: LdLock, width: 12, height: 12 }
+            } else {
+                Icon { icon: LdLockOpen, width: 12, height: 12 }
             }
         }
     }

@@ -6,11 +6,14 @@
 //! so a guessed id from another tenant resolves to `NotFound` rather than to
 //! someone else's data.
 
+use enveil_core::audit::AuditAction;
+use enveil_core::identity::Principal;
 use enveil_core::project::{DEFAULT_ENVIRONMENTS, Environment, Project, slugify, validate_name};
 use uuid::Uuid;
 
 use crate::models::AppError;
 use crate::models::org::Role;
+use crate::server::audit::{self, Record};
 use crate::server::db::Database;
 use crate::server::envelope::{ProjectKey, unwrap_data_key, wrap_new_data_key};
 use crate::server::org_context::OrgContext;
@@ -70,13 +73,15 @@ pub async fn create(
     .fetch_one(&mut *tx)
     .await?;
 
-    for (position, (env_name, env_slug)) in DEFAULT_ENVIRONMENTS.iter().enumerate() {
+    for (position, (env_name, env_slug, protected)) in DEFAULT_ENVIRONMENTS.iter().enumerate() {
         sqlx::query!(
-            "INSERT INTO environments (project_id, name, slug, position) VALUES ($1, $2, $3, $4)",
+            "INSERT INTO environments (project_id, name, slug, position, protected)
+             VALUES ($1, $2, $3, $4, $5)",
             row.id,
             *env_name,
             *env_slug,
             position as i32,
+            *protected,
         )
         .execute(&mut *tx)
         .await?;
@@ -188,7 +193,8 @@ pub async fn environments(
 ) -> Result<Vec<Environment>, AppError> {
     // Join through projects so the org filter still applies.
     let rows = sqlx::query!(
-        r#"SELECT e.id, e.project_id, e.name, e.slug, e.position, e.created_at as "created_at: Ts"
+        r#"SELECT e.id, e.project_id, e.name, e.slug, e.position, e.protected,
+                  e.created_at as "created_at: Ts"
            FROM environments e
            JOIN projects p ON p.id = e.project_id
            WHERE e.project_id = $1 AND p.org_id = $2
@@ -207,6 +213,7 @@ pub async fn environments(
             name: row.name,
             slug: row.slug,
             position: row.position,
+            protected: row.protected,
             created_at: row.created_at,
         })
         .collect())
@@ -220,7 +227,8 @@ pub async fn environment_by_slug(
     slug: &str,
 ) -> Result<Environment, AppError> {
     let row = sqlx::query!(
-        r#"SELECT e.id, e.project_id, e.name, e.slug, e.position, e.created_at as "created_at: Ts"
+        r#"SELECT e.id, e.project_id, e.name, e.slug, e.position, e.protected,
+                  e.created_at as "created_at: Ts"
            FROM environments e
            JOIN projects p ON p.id = e.project_id
            WHERE e.project_id = $1 AND p.org_id = $2 AND e.slug = $3"#,
@@ -238,8 +246,51 @@ pub async fn environment_by_slug(
         name: row.name,
         slug: row.slug,
         position: row.position,
+        protected: row.protected,
         created_at: row.created_at,
     })
+}
+
+/// Protect or unprotect an environment: in a protected one, a Member may see
+/// keys and metadata but not read or change values.
+///
+/// Admin or above, and audited: it decides who can reach production values.
+pub async fn set_environment_protected(
+    db: &Database,
+    ctx: &OrgContext,
+    environment_id: Uuid,
+    protected: bool,
+) -> Result<(), AppError> {
+    ctx.require_role(Role::Admin)?;
+    // Through projects, so an environment of another tenant is `NotFound`.
+    let project_id = sqlx::query_scalar!(
+        r#"UPDATE environments e SET protected = $1
+           FROM projects p
+           WHERE p.id = e.project_id AND e.id = $2 AND p.org_id = $3
+           RETURNING e.project_id"#,
+        protected,
+        environment_id,
+        ctx.org_id()
+    )
+    .fetch_optional(&db.pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+
+    audit::record(
+        db,
+        Record {
+            org_id: ctx.org_id(),
+            actor: Principal::User(ctx.user_id()),
+            action: AuditAction::EnvironmentProtectionChanged,
+            project_id: Some(project_id),
+            environment_id: Some(environment_id),
+            secret_key: None,
+            secret_version: None,
+            source_ip: None,
+        },
+    )
+    .await;
+    Ok(())
 }
 
 /// Unwrap a project's data key.
@@ -262,4 +313,86 @@ pub async fn data_key(
     .ok_or(AppError::NotFound)?;
 
     unwrap_data_key(&wrapped, master, project_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::org;
+    use crate::server::test_support::seed_user;
+    use sqlx::PgPool;
+
+    #[sqlx::test]
+    async fn a_new_project_starts_with_production_protected(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let user = seed_user(&db, "owner").await;
+        let personal = org::create_personal(&db, user, "owner@example.test")
+            .await
+            .unwrap();
+        let ctx = OrgContext::resolve(&db, user, personal.id).await.unwrap();
+        let project = create(&db, &ctx, "Acme API", None, &[7u8; 32])
+            .await
+            .unwrap();
+
+        let protected: Vec<(String, bool)> = environments(&db, &ctx, project.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.slug, e.protected))
+            .collect();
+        assert_eq!(
+            protected,
+            [
+                ("dev".to_string(), false),
+                ("staging".to_string(), false),
+                ("prod".to_string(), true)
+            ]
+        );
+    }
+
+    #[sqlx::test]
+    async fn only_admins_toggle_protection_and_it_is_audited(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let owner = seed_user(&db, "owner").await;
+        let admin = seed_user(&db, "admin").await;
+        let member = seed_user(&db, "member").await;
+        let team = org::create(&db, owner, "Acme").await.unwrap();
+        org::add_member(&db, team.id, admin, Role::Admin)
+            .await
+            .unwrap();
+        org::add_member(&db, team.id, member, Role::Member)
+            .await
+            .unwrap();
+        let admin = OrgContext::resolve(&db, admin, team.id).await.unwrap();
+        let member = OrgContext::resolve(&db, member, team.id).await.unwrap();
+        let project = create(&db, &admin, "Acme API", None, &[7u8; 32])
+            .await
+            .unwrap();
+        let dev = environment_by_slug(&db, &admin, project.id, "dev")
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            set_environment_protected(&db, &member, dev.id, true).await,
+            Err(AppError::Unauthorized)
+        ));
+        set_environment_protected(&db, &admin, dev.id, true)
+            .await
+            .unwrap();
+        assert!(
+            environment_by_slug(&db, &admin, project.id, "dev")
+                .await
+                .unwrap()
+                .protected
+        );
+
+        let events = audit::list(&db, &admin, 10).await.unwrap();
+        let changed: Vec<_> = events
+            .iter()
+            .filter(|e| e.action == AuditAction::EnvironmentProtectionChanged)
+            .collect();
+        assert_eq!(changed.len(), 1, "only the admin's change is recorded");
+        assert_eq!(changed[0].actor, Principal::User(admin.user_id()));
+        assert_eq!(changed[0].environment_id, Some(dev.id));
+    }
 }

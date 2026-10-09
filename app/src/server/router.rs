@@ -1970,4 +1970,98 @@ mod tests {
             "discovery must not touch the shared OAuth counter"
         );
     }
+
+    /// Over HTTP a Member is refused production values with a 403 the CLI
+    /// maps to its own exit code, and the environment list says why.
+    #[sqlx::test]
+    async fn a_member_gets_403_in_a_protected_environment(pool: PgPool) {
+        use crate::models::org::Role;
+        let db = Database::from_pool(pool.clone());
+        let owner = crate::server::test_support::seed_user(&db, "owner").await;
+        let member = crate::server::test_support::seed_user(&db, "member").await;
+        let team = crate::server::org::create(&db, owner, "Acme")
+            .await
+            .unwrap();
+        crate::server::org::add_member(&db, team.id, member, Role::Member)
+            .await
+            .unwrap();
+        let owner = crate::server::org_context::OrgContext::resolve(&db, owner, team.id)
+            .await
+            .unwrap();
+        let member = crate::server::org_context::OrgContext::resolve(&db, member, team.id)
+            .await
+            .unwrap();
+        let master = crate::server::test_support::TEST_MASTER_KEY;
+        let project = crate::server::project::create(&db, &owner, "Acme API", None, &master)
+            .await
+            .unwrap();
+        for environment in crate::server::project::environments(&db, &owner, project.id)
+            .await
+            .unwrap()
+        {
+            crate::server::secret::set(
+                &db,
+                &owner,
+                enveil_core::identity::Principal::User(owner.user_id()),
+                project.id,
+                environment.id,
+                "DATABASE_URL",
+                "postgres://seeded",
+                &master,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        let (key, _) = crate::server::api_key::create(&db, &member, "cli")
+            .await
+            .unwrap();
+        let base = serve(pool).await;
+
+        assert_eq!(read_status(&base, &key, &project.slug, "dev").await, 200);
+        let refused = client()
+            .get(format!(
+                "{base}/api/v1/projects/{}/environments/prod/secrets/DATABASE_URL",
+                project.slug
+            ))
+            .bearer_auth(&key)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), 403);
+        let body: serde_json::Value = refused.json().await.unwrap();
+        assert_eq!(
+            body["error"],
+            "Production is protected: only admins can read or change its values"
+        );
+        assert_eq!(body["reason"], "forbidden");
+
+        let envs: serde_json::Value = client()
+            .get(format!(
+                "{base}/api/v1/projects/{}/environments",
+                project.slug
+            ))
+            .bearer_auth(&key)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let protected: Vec<(&str, bool)> = envs
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                (
+                    e["slug"].as_str().unwrap(),
+                    e["protected"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            protected,
+            [("dev", false), ("staging", false), ("prod", true)]
+        );
+    }
 }

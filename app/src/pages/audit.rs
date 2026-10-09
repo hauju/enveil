@@ -159,6 +159,7 @@ pub(crate) fn humanize(action: &str) -> String {
         "project_deleted" => "deleted project",
         "environment_created" => "created environment",
         "environment_deleted" => "deleted environment",
+        "environment_protection_changed" => "changed environment protection",
         "identity_created" => "created identity",
         "identity_revoked" => "revoked identity",
         "identity_throttled" => "throttled — over read budget",

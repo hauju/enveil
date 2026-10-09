@@ -42,6 +42,9 @@ struct ProjectBody {
 struct EnvironmentBody {
     slug: String,
     name: String,
+    /// Members may not read or change values here; admins and machine
+    /// identities may.
+    protected: bool,
 }
 
 #[derive(Serialize)]
@@ -609,6 +612,7 @@ async fn list_environments(
                 .map(|e| EnvironmentBody {
                     slug: e.slug,
                     name: e.name,
+                    protected: e.protected,
                 })
                 .collect::<Vec<_>>(),
         )

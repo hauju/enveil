@@ -245,7 +245,7 @@ impl McpTools {
 
     /// List a project's environments.
     #[tool(
-        description = "List the environments of a project, by slug.",
+        description = "List the environments of a project, by slug. Protected environments are marked: only admins can read or change their values there.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     pub async fn list_environments(
@@ -261,7 +261,16 @@ impl McpTools {
 
         let text = envs
             .iter()
-            .map(|e| format!("{} — {}", e.slug, e.name))
+            .map(|e| {
+                if e.protected {
+                    format!(
+                        "{} — {} (protected: only admins can read or change values)",
+                        e.slug, e.name
+                    )
+                } else {
+                    format!("{} — {}", e.slug, e.name)
+                }
+            })
             .collect::<Vec<_>>()
             .join("\n");
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
@@ -590,6 +599,7 @@ fn to_mcp_error(error: AppError) -> McpError {
             McpError::invalid_request("This credential may not perform that action.", details)
         }
         AppError::Conflict(_)
+        | AppError::Forbidden(_)
         | AppError::LimitExceeded(_)
         | AppError::ReadBudgetExceeded(_)
         | AppError::VerificationRequired => McpError::invalid_request(error.to_string(), details),
@@ -881,6 +891,7 @@ mod tests {
                 true,
             ),
             (AppError::Conflict("exists".into()), "conflict", false),
+            (AppError::Forbidden("protected".into()), "forbidden", false),
             (
                 AppError::VerificationRequired,
                 "verification_required",

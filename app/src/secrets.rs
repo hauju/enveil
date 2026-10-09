@@ -27,6 +27,18 @@ pub struct EnvironmentInfo {
     pub id: String,
     pub slug: String,
     pub name: String,
+    /// Members may see keys here but not read or change values.
+    pub protected: bool,
+    /// Whether the caller is an admin: may toggle protection and is not held
+    /// back by it. The server enforces both; this only shapes the page.
+    pub can_manage: bool,
+}
+
+impl EnvironmentInfo {
+    /// Values here are out of the caller's reach.
+    pub fn locked(&self) -> bool {
+        self.protected && !self.can_manage
+    }
 }
 
 /// A secret's metadata and where it has a value. Never the value.
@@ -194,14 +206,31 @@ pub async fn list_environments(
     let (state, ctx) = caller_org(session, org_id).await?;
     let project_id = parse_id("project id", &project_id)?;
     let envs = crate::server::project::environments(&state.db, &ctx, project_id).await?;
+    let can_manage = ctx.role().at_least(crate::models::org::Role::Admin);
     Ok(envs
         .into_iter()
         .map(|e| EnvironmentInfo {
             id: e.id.to_string(),
             slug: e.slug,
             name: e.name,
+            protected: e.protected,
+            can_manage,
         })
         .collect())
+}
+
+/// Protect or unprotect an environment. Admin or above; audited in the store.
+#[post("/api/projects/environments/protected", session: auth::UserSession)]
+pub async fn set_environment_protected(
+    org_id: Option<String>,
+    environment_id: String,
+    protected: bool,
+) -> Result<(), ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let environment_id = parse_id("environment id", &environment_id)?;
+    crate::server::project::set_environment_protected(&state.db, &ctx, environment_id, protected)
+        .await?;
+    Ok(())
 }
 
 #[post("/api/secrets", session: auth::UserSession)]
