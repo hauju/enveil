@@ -49,7 +49,7 @@ Branch on `reason`, never on `error`; the message is for people and may change. 
 | `400` | `validation_failed` | A malformed field: a bad key name, an unknown host, an expiry in the past. |
 | `401` | `unauthorized` | No credential, an invalid or revoked one, or a credential whose scope or role does not allow this action on a project it can see. |
 | `403` | — | The credential is valid but this route is not for it: a machine identity creating projects or identities, or a key without the `api` scope. |
-| `403` | — | A person with the Member role reading or changing values in a [protected environment](/docs/concepts/projects-and-environments#protected-environments): `Production is protected: only admins can read or change its values`. |
+| `403` | `forbidden` | A person with the Member role reading or changing values in a [protected environment](/docs/concepts/projects-and-environments#protected-environments): `Production is protected: only admins can read or change its values`. |
 | `404` | `not_found` | The project, environment, key or version does not exist **or is outside the caller's scope**. |
 | `409` | `conflict` | Something with that name already exists. |
 | `429` | `read_budget_exceeded` | The credential has read more secrets than its per-minute or per-hour budget. Wait, then retry. |

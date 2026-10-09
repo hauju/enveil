@@ -48,7 +48,7 @@ A new project starts with three environments:
 
 ## Protected environments
 
-A protected environment keeps its values away from people with the Member role. A member can still see what is there: `enveil list` and `enveil history` work, because they fetch no values. Everything that reads a value or changes the environment is refused: `get`, `export`, `run`, `pull`, reading an old version, `set`, `delete`, `rollback`, and changing a key's proxy hosts or expiry.
+A protected environment keeps its values away from people with the Member role. A member can still see what is there: `enveil list` and `enveil history` work, because they fetch no values. Everything that reads a value or changes the environment is refused: `get`, `export`, `run` (with or without `--proxy`), `pull`, reading an old version, `set`, `delete`, `rollback`, and changing a key's proxy hosts or expiry. A change that spans every environment of a project, such as deleting a key everywhere, is refused as soon as one of them is protected.
 
 | Role | In a protected environment |
 | --- | --- |
