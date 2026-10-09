@@ -46,6 +46,9 @@ pub struct Project {
 pub struct Environment {
     pub slug: String,
     pub name: String,
+    /// Absent from servers that predate protected environments.
+    #[serde(default)]
+    pub protected: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -659,13 +662,18 @@ mod tests {
             serde_json::json!({ "slug": "acme", "name": "Acme" })
         );
         let environment = Environment {
-            slug: "dev".to_string(),
-            name: "Development".to_string(),
+            slug: "prod".to_string(),
+            name: "Production".to_string(),
+            protected: true,
         };
         assert_eq!(
             serde_json::to_value(&environment).unwrap(),
-            serde_json::json!({ "slug": "dev", "name": "Development" })
+            serde_json::json!({ "slug": "prod", "name": "Production", "protected": true })
         );
+        let old: Environment =
+            serde_json::from_value(serde_json::json!({ "slug": "dev", "name": "Development" }))
+                .unwrap();
+        assert!(!old.protected);
     }
 
     #[test]

@@ -549,8 +549,8 @@ async fn dispatch() -> Result<()> {
             if cli.json {
                 return print_json(&environments);
             }
-            for environment in environments {
-                println!("{}\t{}", environment.slug, environment.name);
+            for environment in &environments {
+                println!("{}", render_environment(environment));
             }
         }
 
@@ -1170,6 +1170,15 @@ fn append_agent_notes(path: &std::path::Path) -> Result<bool> {
 }
 
 /// `whoami` as text: one fact per line, one line per scope.
+fn render_environment(environment: &client::Environment) -> String {
+    let protected = if environment.protected {
+        "protected"
+    } else {
+        ""
+    };
+    format!("{}\t{}\t{protected}", environment.slug, environment.name)
+}
+
 fn render_whoami(whoami: &client::Whoami) -> String {
     let mut out = match (&whoami.email, &whoami.name) {
         (Some(email), _) => format!("user {email} ({})\n", whoami.id),
@@ -1318,9 +1327,10 @@ fn warn_if_unignored(written: &std::path::Path, config_path: &std::path::Path) {
 mod tests {
     use super::{
         AGENT_NOTES, HostsJson, append_agent_notes, budget_arg, failure_code, has_proxy_scope,
-        import_target, is_template, parse_expiry, render_example, render_whoami, write_private,
+        import_target, is_template, parse_expiry, render_environment, render_example,
+        render_whoami, write_private,
     };
-    use crate::client::{ApiError, Whoami};
+    use crate::client::{ApiError, Environment, Whoami};
     use crate::login::LoginNeeded;
 
     #[test]
@@ -1417,6 +1427,20 @@ mod tests {
         assert_eq!(
             json,
             serde_json::json!({ "key": "STRIPE_KEY", "proxy_hosts": ["api.stripe.com"] })
+        );
+    }
+
+    #[test]
+    fn environments_mark_the_protected_ones() {
+        let environment = |slug: &str, protected| Environment {
+            slug: slug.to_string(),
+            name: slug.to_uppercase(),
+            protected,
+        };
+        assert_eq!(render_environment(&environment("dev", false)), "dev\tDEV\t");
+        assert_eq!(
+            render_environment(&environment("prod", true)),
+            "prod\tPROD\tprotected"
         );
     }
 

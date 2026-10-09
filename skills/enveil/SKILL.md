@@ -223,6 +223,7 @@ status, so these codes mean enveil failed only when `run` never started it.
 | 5 | Project or secret "not found" | Also what you get for a project the credential has no scope for. Check `enveil projects` before assuming it's missing |
 | 4 | 429 / read budget exceeded | Reading too fast. Stop and tell the user; don't retry in a loop |
 | 3 | 401 / 403 | The credential lacks the scope for that environment. Check `enveil whoami` |
+| 3 | `… is protected` | A member's login can't read or change values in a protected environment (production by default). Ask an admin, or use a machine identity scoped to it. Don't work around it |
 | 1 | anything else | Read the message |
 
 ## Agents over MCP
