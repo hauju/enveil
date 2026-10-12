@@ -3,6 +3,7 @@
 //! its hash is stored server-side.
 
 use dioxus::prelude::*;
+use dioxus_free_icons::{Icon, icons::ld_icons::*};
 
 #[cfg(feature = "server")]
 use crate::models::AppError;
@@ -148,15 +149,7 @@ pub fn ApiKeysCard() -> Element {
 
                 // Freshly minted token (shown once)
                 if let Some(token) = new_token() {
-                    div { class: "alert alert-success flex-col items-start gap-2 mb-4",
-                        span { class: "font-semibold", {crate::i18n::tr("Copy your new key now — it won't be shown again:")} }
-                        code { class: "font-mono text-xs break-all w-full", "{token}" }
-                        button {
-                            class: "btn btn-xs",
-                            onclick: move |_| new_token.set(None),
-                            {crate::i18n::tr("Dismiss")}
-                        }
-                    }
+                    NewKeyReveal { token, on_dismiss: move |_| new_token.set(None) }
                 }
 
                 if let Some(err) = error() {
@@ -188,6 +181,90 @@ pub fn ApiKeysCard() -> Element {
                     None => rsx! {
                         span { class: "loading loading-spinner loading-sm" }
                     },
+                }
+            }
+        }
+    }
+}
+
+/// One-time reveal of a freshly created plaintext key. It is never retrievable
+/// again, so the panel nudges the user to copy it before dismissing.
+#[component]
+fn NewKeyReveal(token: String, on_dismiss: EventHandler<()>) -> Element {
+    rsx! {
+        div { class: "mb-4 p-4 rounded-xl bg-primary/5 border border-primary/30",
+            div { class: "flex items-start gap-2 mb-3",
+                Icon {
+                    icon: LdTriangleAlert,
+                    width: 16,
+                    height: 16,
+                    class: "text-primary mt-0.5 shrink-0",
+                }
+                p { class: "text-sm text-base-content/70",
+                    {crate::i18n::tr("Copy your new key now — it won't be shown again.")}
+                }
+            }
+            CopyField { value: token }
+            div { class: "flex justify-end mt-3",
+                button {
+                    class: "btn btn-sm btn-ghost",
+                    onclick: move |_| on_dismiss.call(()),
+                    {crate::i18n::tr("I've saved it")}
+                }
+            }
+        }
+    }
+}
+
+/// Readonly mono field with a copy-to-clipboard button that flips to a
+/// checkmark for a moment after a successful write.
+#[component]
+fn CopyField(value: String) -> Element {
+    let mut copied = use_signal(|| false);
+    let value_for_copy = value.clone();
+
+    let copy = move |_| {
+        let value = value_for_copy.clone();
+        spawn(async move {
+            // `navigator.clipboard` is undefined outside a secure context, so
+            // the flag follows the actual write and clears itself after 2s.
+            let mut eval = document::eval(
+                "const text = await dioxus.recv();
+                 if (!navigator.clipboard) { throw new Error('clipboard unavailable'); }
+                 await navigator.clipboard.writeText(text);
+                 dioxus.send(true);
+                 await new Promise((done) => setTimeout(done, 2000));
+                 dioxus.send(false);",
+            );
+            if eval.send(value).is_err() {
+                return;
+            }
+            while let Ok(state) = eval.recv::<bool>().await {
+                copied.set(state);
+            }
+            copied.set(false);
+        });
+    };
+
+    rsx! {
+        div { class: "join w-full",
+            input {
+                r#type: "text",
+                class: "input input-sm input-bordered join-item flex-1 font-mono text-xs",
+                readonly: true,
+                value: "{value}",
+                onfocus: move |_| {
+                    let _ = document::eval("document.activeElement?.select?.()");
+                },
+            }
+            button {
+                class: "btn btn-sm btn-ghost join-item",
+                "aria-label": crate::i18n::tr("Copy to clipboard"),
+                onclick: copy,
+                if copied() {
+                    Icon { icon: LdCheck, width: 14, height: 14, class: "text-success" }
+                } else {
+                    Icon { icon: LdCopy, width: 14, height: 14 }
                 }
             }
         }

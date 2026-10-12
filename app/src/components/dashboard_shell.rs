@@ -96,7 +96,7 @@ pub fn DashboardShell() -> Element {
                     // Sidebar
                     div { class: "drawer-side z-40",
                         button {
-                            r#type: "button", class: "drawer-overlay",
+                            r#type: "button", class: "drawer-overlay lg:hidden",
                             aria_label: "Close navigation", tabindex: -1,
                             onclick: move |_| drawer_open.set(false),
                         }

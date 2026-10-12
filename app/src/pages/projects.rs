@@ -273,7 +273,7 @@ fn SecretGrid(project: ProjectInfo) -> Element {
                 div { class: "overflow-x-auto",
                     table { class: "table table-sm secret-table",
                         thead { tr {
-                            th { "Secret" }
+                            th { class: "w-[34%]", "Secret" }
                             for environment in &envs {
                                 th {
                                     "{environment.name} "
@@ -516,7 +516,10 @@ fn SecretRow(
         tr {
             td { class: "secret-name",
                 div { class: "flex items-center gap-1 min-w-0",
-                    code { class: "font-mono text-sm break-all font-medium mr-auto", "{secret.key}" }
+                    code { class: "font-mono text-sm [overflow-wrap:anywhere] font-medium mr-auto",
+                        // Long names wrap after an underscore, not mid-word.
+                        for part in secret.key.split_inclusive('_') { "{part}" wbr {} }
+                    }
                     Link { to: Route::SecretDetail { slug: project_slug.clone(), secret: secret.key.clone() },
                         class: "btn btn-ghost btn-xs btn-square text-base-content/60", title: "History", aria_label: "History of {secret.key}",
                         Icon { icon: LdHistory, width: 14, height: 14 }
