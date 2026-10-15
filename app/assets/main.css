@@ -279,6 +279,9 @@ body {
 /* Matrices stay compact on desktop; small screens show labeled records. */
 .secret-table { table-layout: fixed; }
 .secret-table td { vertical-align: middle; }
+/* A revealed value flows as text with its buttons on its last line; the 44px
+   button minimum above would stretch that line, so they keep their xs size. */
+.admin-shell .secret-value .btn { height: var(--size); min-height: 0; padding-block: 0; }
 @media (max-width: 767px) {
     :is(.secret-table, .record-table),
     :is(.secret-table, .record-table) :is(caption, tbody, tr, td) { display: block; width: 100%; }

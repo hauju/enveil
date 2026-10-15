@@ -536,7 +536,9 @@ fn SecretRow(
             }
             for env in environments {
                 td { "data-label": "{env.name}",
-                    div { class: "flex flex-wrap items-center gap-1 min-w-0",
+                    // A revealed value flows as text, so the hide and edit buttons trail its
+                    // last line instead of dropping onto a line of their own.
+                    div { class: if revealed().is_some_and(|(id, _)| id == env.id) { "secret-value min-w-0 leading-6 space-x-1" } else { "flex flex-wrap items-center gap-1 min-w-0" },
                         if env.locked() {
                             if secret.set_in.contains(&env.id) {
                                 span { class: "font-mono text-sm text-base-content/60", "aria-hidden": "true", "••••••" }
