@@ -52,12 +52,19 @@ struct SecretBody {
     key: String,
     note: Option<String>,
     proxy_hosts: Vec<String>,
+    /// Whether a person must approve before the proxy injects it for an agent.
+    proxy_approval: bool,
     expires_at: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct ProxyHostsBody {
     hosts: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ProxyApprovalBody {
+    required: bool,
 }
 
 #[derive(Deserialize)]
@@ -236,6 +243,10 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
         .route(
             "/api/v1/projects/{project}/secrets/{key}/proxy-hosts",
             axum::routing::put(set_proxy_hosts),
+        )
+        .route(
+            "/api/v1/projects/{project}/secrets/{key}/proxy-approval",
+            axum::routing::put(set_proxy_approval),
         )
         .route(
             "/api/v1/projects/{project}/environments/{environment}/secrets/{key}",
@@ -654,6 +665,7 @@ async fn list_secrets(
                     key: s.key,
                     note: s.note,
                     proxy_hosts: s.proxy_hosts,
+                    proxy_approval: s.proxy_approval,
                     expires_at: s.expires_at.map(|t| t.to_rfc3339()),
                 })
                 .collect::<Vec<_>>(),
@@ -782,6 +794,42 @@ async fn set_proxy_hosts(
         project.id,
         &key,
         &body.hosts,
+        ip.as_deref(),
+    )
+    .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+/// Require, or stop requiring, approval before the proxy injects a secret for
+/// an agent. Applies in every environment, so it needs Write on the whole
+/// project, like the hosts; the store refuses machine identities outright.
+async fn set_proxy_approval(
+    State(state): State<AppState>,
+    Path((project_slug, key)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<ProxyApprovalBody>,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let project =
+        match access::project_for(&state.db, &caller, &project_slug, Capability::Write).await {
+            Ok(project) => project,
+            Err(error) => return fail(error),
+        };
+
+    let ip = source_ip(&headers, state.config.trust_proxy_headers);
+    match secret::set_proxy_approval(
+        &state.db,
+        caller.org(),
+        caller.principal(),
+        project.id,
+        &key,
+        body.required,
         ip.as_deref(),
     )
     .await

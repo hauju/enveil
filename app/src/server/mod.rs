@@ -2,6 +2,7 @@ pub mod access;
 pub mod api_auth;
 pub mod api_key;
 pub mod api_v1;
+pub mod approval;
 pub mod audit;
 pub mod auth_store;
 pub mod captcha;

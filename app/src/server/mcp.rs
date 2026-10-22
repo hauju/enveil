@@ -602,7 +602,8 @@ fn to_mcp_error(error: AppError) -> McpError {
         | AppError::Forbidden(_)
         | AppError::LimitExceeded(_)
         | AppError::ReadBudgetExceeded(_)
-        | AppError::VerificationRequired => McpError::invalid_request(error.to_string(), details),
+        | AppError::VerificationRequired
+        | AppError::ApprovalPending { .. } => McpError::invalid_request(error.to_string(), details),
         AppError::Internal(_) => McpError::internal_error("Internal error.", details),
     }
 }

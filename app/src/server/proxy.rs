@@ -9,7 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use enveil_core::identity::Capability;
-use enveil_proxy::relay::{METADATA_HEADER, Metadata, REFUSED_HEADER};
+use enveil_proxy::relay::{APPROVAL_HEADER, METADATA_HEADER, Metadata, REFUSED_HEADER};
 
 use super::{
     access,
@@ -120,6 +120,9 @@ pub async fn forward(
     .await
     {
         Ok(rules) => rules,
+        Err(AppError::ApprovalPending { id, key, host }) => {
+            return approval_pending(&id, &key, &host, &state.config.base_url);
+        }
         Err(error) => return fail(error),
     };
     let rewritten =
@@ -140,11 +143,31 @@ pub async fn forward(
     }
 }
 
-/// An upstream's response, relayed back. The refused marker is the server's
-/// own, so one an upstream sends is dropped: it must not make the relay renew
-/// the login. The relay strips it too; this keeps the guarantee on this side.
+/// The refusal for a secret that waits for a person. Plain text the agent can
+/// relay as it is. Without the refused marker: renewing the login would not
+/// help, and the relay would send the request twice.
+fn approval_pending(id: &str, key: &str, host: &str, base_url: &str) -> Response {
+    let mut response = (
+        StatusCode::FORBIDDEN,
+        format!(
+            "Approval needed to use {key} at {host}: {}/approvals",
+            base_url.trim_end_matches('/')
+        ),
+    )
+        .into_response();
+    if let Ok(id) = HeaderValue::from_str(id) {
+        response.headers_mut().insert(APPROVAL_HEADER, id);
+    }
+    response
+}
+
+/// An upstream's response, relayed back. The server's markers are its own, so
+/// ones an upstream sends are dropped: the refused one must not make the relay
+/// renew the login, nor the approval one claim a request that does not exist.
+/// The relay strips the refused one too; this keeps the guarantee on this side.
 fn upstream_response(mut response: axum::http::Response<enveil_proxy::relay::Body>) -> Response {
     response.headers_mut().remove(REFUSED_HEADER);
+    response.headers_mut().remove(APPROVAL_HEADER);
     response.map(Body::new)
 }
 
@@ -319,17 +342,120 @@ mod tests {
         server.abort();
     }
 
+    /// The agent is told where to ask, and the relay is not told to renew its
+    /// login: that would only send the same refused request twice.
+    #[sqlx::test]
+    async fn a_secret_awaiting_approval_is_refused_with_the_request_named(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let user = seed_user(&db, "approval").await;
+        let org = org::create_personal(&db, user, "approval@example.test")
+            .await
+            .unwrap();
+        let ctx = OrgContext::resolve(&db, user, org.id).await.unwrap();
+        let project = project::create(&db, &ctx, "Approval", None, &TEST_MASTER_KEY)
+            .await
+            .unwrap();
+        let envs = project::environments(&db, &ctx, project.id).await.unwrap();
+        let dev = envs.iter().find(|e| e.slug == "dev").unwrap().id;
+        let person = Principal::User(user);
+        secret::set(
+            &db,
+            &ctx,
+            person,
+            project.id,
+            dev,
+            "API_TOKEN",
+            "never-download-this",
+            &TEST_MASTER_KEY,
+            None,
+        )
+        .await
+        .unwrap();
+        secret::set_proxy_hosts(
+            &db,
+            &ctx,
+            person,
+            project.id,
+            "API_TOKEN",
+            &["api.example.test".into()],
+            None,
+        )
+        .await
+        .unwrap();
+        secret::set_proxy_approval(&db, &ctx, person, project.id, "API_TOKEN", true, None)
+            .await
+            .unwrap();
+        let minted = machine_identity::create(
+            &db,
+            &ctx,
+            "agent",
+            &[Scope {
+                project_id: project.id,
+                environment_id: Some(dev),
+                capability: Capability::Proxy,
+            }],
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/api/v1/projects/{}/environments/dev/proxy",
+            listener.local_addr().unwrap(),
+            project.slug
+        );
+        let router = crate::server::api_v1::router(test_state(db.clone()), false);
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let nonce = enveil_proxy::relay::nonce();
+        let meta = Metadata {
+            host: "api.example.test".into(),
+            method: "GET".into(),
+            target: "/".into(),
+            headers: vec![(
+                "authorization".into(),
+                enveil_proxy::relay::placeholder("API_TOKEN", &nonce).into_bytes(),
+            )],
+            nonce,
+        };
+
+        let refused = reqwest::Client::new()
+            .post(url)
+            .bearer_auth(&minted.token)
+            .header(METADATA_HEADER, meta.encode().unwrap())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), 403);
+        assert!(!refused.headers().contains_key(REFUSED_HEADER));
+        let id: String = sqlx::query_scalar("SELECT id::text FROM proxy_grants")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(refused.headers()[APPROVAL_HEADER], id.as_str());
+        assert_eq!(
+            refused.text().await.unwrap(),
+            "Approval needed to use API_TOKEN at api.example.test: http://localhost:8099/approvals"
+        );
+        server.abort();
+    }
+
     #[test]
-    fn an_upstream_cannot_send_the_refused_marker() {
+    fn an_upstream_cannot_send_the_server_markers() {
         let upstream = axum::http::Response::builder()
             .status(401)
             .header(REFUSED_HEADER, "1")
+            .header(APPROVAL_HEADER, "made-up")
             .header("www-authenticate", "Bearer")
             .body(enveil_proxy::relay::Body::default())
             .unwrap();
         let relayed = upstream_response(upstream);
         assert_eq!(relayed.status(), 401);
         assert!(!relayed.headers().contains_key(REFUSED_HEADER));
+        assert!(!relayed.headers().contains_key(APPROVAL_HEADER));
         assert!(relayed.headers().contains_key("www-authenticate"));
     }
 

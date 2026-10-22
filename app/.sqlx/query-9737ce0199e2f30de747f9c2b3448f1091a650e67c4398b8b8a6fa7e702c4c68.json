@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM proxy_grants\n               WHERE secret_id = $1 AND environment_id = $2 AND identity_id = $3\n                 AND host = $4 AND status = 'approved'\n                 AND (expires_at IS NULL OR expires_at > NOW())\n           ) AS \"approved!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "approved!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "9737ce0199e2f30de747f9c2b3448f1091a650e67c4398b8b8a6fa7e702c4c68"
+}

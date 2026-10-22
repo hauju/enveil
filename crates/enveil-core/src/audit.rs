@@ -27,6 +27,17 @@ pub enum AuditAction {
     /// When a secret's credential lapses was set or cleared. Recorded because
     /// it decides who is reminded, and when, for every environment at once.
     SecretExpiryChanged,
+    /// Whether a secret needs a person's approval before the proxy injects it
+    /// for an agent was switched. Recorded because switching it off lets every
+    /// agent with proxy access use the key unasked.
+    SecretProxyApprovalChanged,
+    /// An agent asked to use a secret that needs approval, and a request now
+    /// waits for a person.
+    ProxyApprovalRequested,
+    ProxyApprovalGranted,
+    ProxyApprovalDenied,
+    /// An approved grant was withdrawn before it ran out.
+    ProxyGrantRevoked,
     /// A whole environment was read at once — a CLI pull or an agent fetching
     /// a `.env`. Recorded separately so one bulk export is not indistinguishable
     /// from a hundred individual reads.
@@ -55,6 +66,11 @@ impl AuditAction {
             Self::SecretDeleted => "secret_deleted",
             Self::SecretProxyHostsChanged => "secret_proxy_hosts_changed",
             Self::SecretExpiryChanged => "secret_expiry_changed",
+            Self::SecretProxyApprovalChanged => "secret_proxy_approval_changed",
+            Self::ProxyApprovalRequested => "proxy_approval_requested",
+            Self::ProxyApprovalGranted => "proxy_approval_granted",
+            Self::ProxyApprovalDenied => "proxy_approval_denied",
+            Self::ProxyGrantRevoked => "proxy_grant_revoked",
             Self::EnvironmentExported => "environment_exported",
             Self::ProjectCreated => "project_created",
             Self::ProjectDeleted => "project_deleted",
@@ -76,6 +92,11 @@ impl AuditAction {
             "secret_deleted" => Self::SecretDeleted,
             "secret_proxy_hosts_changed" => Self::SecretProxyHostsChanged,
             "secret_expiry_changed" => Self::SecretExpiryChanged,
+            "secret_proxy_approval_changed" => Self::SecretProxyApprovalChanged,
+            "proxy_approval_requested" => Self::ProxyApprovalRequested,
+            "proxy_approval_granted" => Self::ProxyApprovalGranted,
+            "proxy_approval_denied" => Self::ProxyApprovalDenied,
+            "proxy_grant_revoked" => Self::ProxyGrantRevoked,
             "environment_exported" => Self::EnvironmentExported,
             "project_created" => Self::ProjectCreated,
             "project_deleted" => Self::ProjectDeleted,
@@ -133,6 +154,11 @@ mod tests {
             AuditAction::SecretDeleted,
             AuditAction::SecretProxyHostsChanged,
             AuditAction::SecretExpiryChanged,
+            AuditAction::SecretProxyApprovalChanged,
+            AuditAction::ProxyApprovalRequested,
+            AuditAction::ProxyApprovalGranted,
+            AuditAction::ProxyApprovalDenied,
+            AuditAction::ProxyGrantRevoked,
             AuditAction::EnvironmentExported,
             AuditAction::ProjectCreated,
             AuditAction::ProjectDeleted,

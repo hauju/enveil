@@ -29,7 +29,7 @@ use crate::server::audit::{self, Record};
 use crate::server::db::Database;
 use crate::server::envelope::{decrypt_value, encrypt_value};
 use crate::server::org_context::OrgContext;
-use crate::server::{machine_identity, project};
+use crate::server::{approval, machine_identity, project};
 
 type Ts = chrono::DateTime<chrono::Utc>;
 
@@ -127,6 +127,8 @@ pub struct SecretSummary {
     /// Hosts `enveil run --proxy` may send this secret to. Empty means the
     /// secret is omitted from remote proxy mode.
     pub proxy_hosts: Vec<String>,
+    /// Whether a person must approve before the proxy injects it for an agent.
+    pub proxy_approval: bool,
     /// When the credential lapses, if it has a known lifetime.
     pub expires_at: Option<Ts>,
 }
@@ -496,6 +498,63 @@ pub async fn set_proxy_hosts(
     Ok(())
 }
 
+/// Require, or stop requiring, a person's approval before the proxy injects a
+/// secret for an agent.
+///
+/// Project-wide, like the proxy hosts, and people only: an agent that could
+/// switch it off would no longer need anyone's approval.
+pub async fn set_proxy_approval(
+    db: &Database,
+    ctx: &OrgContext,
+    actor: Principal,
+    project_id: Uuid,
+    key: &str,
+    required: bool,
+    source_ip: Option<&str>,
+) -> Result<(), AppError> {
+    if actor.is_machine() {
+        return Err(AppError::Forbidden(
+            "Machine identities cannot change whether a secret needs approval. \
+             A person has to."
+                .to_string(),
+        ));
+    }
+    ctx.require_role(Role::Member)?;
+    project::get(db, ctx, project_id).await?;
+    require_unprotected(db, ctx, actor, project_id, None).await?;
+
+    let updated = sqlx::query!(
+        r#"UPDATE secrets SET proxy_approval = $1, updated_at = NOW()
+           WHERE project_id = $2 AND key = $3"#,
+        required,
+        project_id,
+        key
+    )
+    .execute(&db.pool)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(AppError::NotFound);
+    }
+
+    audit::record(
+        db,
+        Record {
+            org_id: ctx.org_id(),
+            actor,
+            action: AuditAction::SecretProxyApprovalChanged,
+            project_id: Some(project_id),
+            environment_id: None,
+            secret_key: Some(key),
+            secret_version: None,
+            source_ip,
+        },
+    )
+    .await;
+
+    Ok(())
+}
+
 /// Set or clear when a secret's credential lapses.
 ///
 /// Project-wide, like the proxy hosts. A changed expiry starts the reminders
@@ -562,13 +621,14 @@ pub async fn list(
     project::get(db, ctx, project_id).await?;
 
     let rows = sqlx::query!(
-        r#"SELECT s.id, s.key, s.note, s.proxy_hosts, s.expires_at as "expires_at: Ts",
+        r#"SELECT s.id, s.key, s.note, s.proxy_hosts, s.proxy_approval,
+                  s.expires_at as "expires_at: Ts",
                   COALESCE(ARRAY_AGG(v.environment_id) FILTER (WHERE v.environment_id IS NOT NULL), '{}')
                     AS "set_in!: Vec<Uuid>"
            FROM secrets s
            LEFT JOIN secret_values v ON v.secret_id = s.id
            WHERE s.project_id = $1
-           GROUP BY s.id, s.key, s.note, s.proxy_hosts, s.expires_at
+           GROUP BY s.id, s.key, s.note, s.proxy_hosts, s.proxy_approval, s.expires_at
            ORDER BY s.key"#,
         project_id
     )
@@ -583,6 +643,7 @@ pub async fn list(
             note: row.note,
             set_in: row.set_in,
             proxy_hosts: row.proxy_hosts,
+            proxy_approval: row.proxy_approval,
             expires_at: row.expires_at,
         })
         .collect())
@@ -923,6 +984,10 @@ pub async fn delete(
 
 /// Decrypt only placeholders used on an allowed host. Host policy and values
 /// come from the same database snapshot; no caller supplies either of them.
+///
+/// A secret that needs approval is checked for every placeholder in the
+/// request before any is metered or decrypted, so a request refused for one
+/// key discloses none, and a person sees every key it waits on at once.
 #[allow(clippy::too_many_arguments)]
 pub async fn proxy_rules(
     db: &Database,
@@ -938,8 +1003,8 @@ pub async fn proxy_rules(
     project::get(db, ctx, project_id).await?;
     // Not shown to the caller, but used on their behalf: still a value.
     require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
-    let rows: Vec<(String, String, i32)> = sqlx::query_as(
-        "SELECT s.key, v.ciphertext, v.version FROM secrets s
+    let rows: Vec<(Uuid, String, bool, String, i32)> = sqlx::query_as(
+        "SELECT s.id, s.key, s.proxy_approval, v.ciphertext, v.version FROM secrets s
          JOIN secret_values v ON v.secret_id = s.id
          WHERE s.project_id = $1 AND v.environment_id = $2 AND $3 = ANY(s.proxy_hosts)",
     )
@@ -951,10 +1016,10 @@ pub async fn proxy_rules(
     if rows.is_empty() {
         return Err(AppError::Unauthorized);
     }
-    let mut rules = Vec::new();
-    let mut dek = None;
-    for (key, ciphertext, version) in rows {
-        let mut rule = enveil_proxy::Rule {
+    let mut used = Vec::new();
+    let mut pending = None;
+    for (secret_id, key, proxy_approval, ciphertext, version) in rows {
+        let rule = enveil_proxy::Rule {
             placeholder: enveil_proxy::relay::placeholder(&key, &metadata.nonce),
             key,
             value: String::new(),
@@ -969,6 +1034,32 @@ pub async fn proxy_rules(
         if probe.applied.is_empty() {
             continue;
         }
+        if proxy_approval
+            && let Principal::Machine(identity_id) = actor
+            && let Err(error) = approval::require(
+                db,
+                ctx,
+                identity_id,
+                project_id,
+                environment_id,
+                secret_id,
+                &rule.key,
+                &metadata.host,
+                source_ip,
+            )
+            .await
+        {
+            pending.get_or_insert(error);
+            continue;
+        }
+        used.push((rule, ciphertext, version));
+    }
+    if let Some(error) = pending {
+        return Err(error);
+    }
+    let mut rules = Vec::new();
+    let mut dek = None;
+    for (mut rule, ciphertext, version) in used {
         meter(
             db,
             ctx,

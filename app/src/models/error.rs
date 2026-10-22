@@ -31,6 +31,15 @@ pub enum AppError {
 
     #[error("Code invalid or expired. Try again or request a new code.")]
     VerificationRequired,
+
+    /// A secret needs a person's approval before the proxy injects it for this
+    /// agent. `id` is the waiting request; the agent retries once it is decided.
+    #[error("Approval needed to use {key} at {host}")]
+    ApprovalPending {
+        id: String,
+        key: String,
+        host: String,
+    },
 }
 
 impl AppError {
@@ -46,6 +55,7 @@ impl AppError {
             Self::LimitExceeded(_) => "rate_limit_exceeded",
             Self::ReadBudgetExceeded(_) => "read_budget_exceeded",
             Self::VerificationRequired => "verification_required",
+            Self::ApprovalPending { .. } => "approval_pending",
         }
     }
 
@@ -71,7 +81,7 @@ impl AppError {
             AppError::Conflict(_) => 409,
             AppError::Internal(_) => 500,
             AppError::LimitExceeded(_) | AppError::ReadBudgetExceeded(_) => 429,
-            AppError::VerificationRequired => 403,
+            AppError::VerificationRequired | AppError::ApprovalPending { .. } => 403,
         }
     }
 }
@@ -151,6 +161,14 @@ mod tests {
             (AppError::LimitExceeded("slow down".into()), 429),
             (AppError::ReadBudgetExceeded("slow down".into()), 429),
             (AppError::VerificationRequired, 403),
+            (
+                AppError::ApprovalPending {
+                    id: "id".into(),
+                    key: "KEY".into(),
+                    host: "api.example.test".into(),
+                },
+                403,
+            ),
             (AppError::Internal("boom".into()), 500),
         ];
 

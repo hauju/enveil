@@ -1,12 +1,19 @@
 //! Authenticated HTTPS relay. The local adapter holds placeholders only; the
 //! server validates this envelope and injects values just before upstream TLS.
 
-use std::{future::Future, io, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    future::Future,
+    io,
+    pin::Pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use futures_util::TryStreamExt;
-use http_body_util::{BodyExt, StreamBody, combinators::UnsyncBoxBody};
+use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{HeaderMap, Method, Request, Response, Uri, body::Frame};
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +29,11 @@ pub const REFUSED_HEADER: &str = "x-enveil-refused";
 /// Request bodies up to this size are buffered, so a request the server
 /// refused can be sent again with a renewed token. Larger or unsized bodies
 /// stream and are not retried.
+/// Set by the server on a 403 for a secret that waits for a person's approval,
+/// naming the request. The relay tells the person running the command, since
+/// the agent may not pass the refusal on. Stripped from upstream responses.
+pub const APPROVAL_HEADER: &str = "x-enveil-approval";
+
 const RETRY_BODY_LIMIT: u64 = 1024 * 1024;
 pub type Body = UnsyncBoxBody<Bytes, io::Error>;
 
@@ -142,6 +154,9 @@ pub struct Remote {
     endpoint: reqwest::Url,
     token: TokenSource,
     pub nonce: String,
+    /// Approval requests already reported, so a retrying agent does not
+    /// repeat the notice.
+    approvals: Mutex<HashSet<String>>,
 }
 
 impl Remote {
@@ -163,6 +178,7 @@ impl Remote {
             endpoint,
             token,
             nonce: nonce(),
+            approvals: Mutex::new(HashSet::new()),
         })
     }
 
@@ -201,17 +217,39 @@ impl Remote {
         if response.status() != reqwest::StatusCode::UNAUTHORIZED
             || !response.headers().contains_key(REFUSED_HEADER)
         {
-            return Ok(response_body(response));
+            return self.noticed(response).await;
         }
         let Some(replay) = replay else {
-            return Ok(response_body(response));
+            return self.noticed(response).await;
         };
         let Ok(renewed) = (self.token)(Some(token)).await else {
+            return self.noticed(response).await;
+        };
+        self.noticed(self.post(&renewed, &meta, replay.into()).await?)
+            .await
+    }
+
+    /// Relay the response, and tell the person running the command, once per
+    /// request, when a secret waits for their approval: the agent sees the
+    /// refusal but may not pass it on.
+    async fn noticed(&self, response: reqwest::Response) -> io::Result<Response<Body>> {
+        let Some(id) = response
+            .headers()
+            .get(APPROVAL_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+        else {
             return Ok(response_body(response));
         };
-        Ok(response_body(
-            self.post(&renewed, &meta, replay.into()).await?,
-        ))
+        let (parts, body) = response_body(response).into_parts();
+        let body = body.collect().await?.to_bytes();
+        if self.approvals.lock().unwrap().insert(id) {
+            eprintln!("enveil: {}", String::from_utf8_lossy(&body).trim());
+        }
+        let body = Full::new(body)
+            .map_err(|never| match never {})
+            .boxed_unsync();
+        Ok(Response::from_parts(parts, body))
     }
 
     async fn post(
@@ -480,6 +518,45 @@ mod tests {
             seen.iter().all(|(_, body)| body == "payload"),
             "the retry resends the body"
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn an_approval_refusal_reaches_the_agent_and_is_reported_once() {
+        use http_body_util::Empty;
+        use hyper::{server::conn::http1, service::service_fn};
+        use hyper_util::rt::TokioIo;
+        use std::convert::Infallible;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/proxy", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let service = service_fn(|_: Request<hyper::body::Incoming>| async move {
+                    Ok::<_, Infallible>(
+                        Response::builder()
+                            .status(403)
+                            .header(APPROVAL_HEADER, "request-1")
+                            .body(Full::new(Bytes::from_static(b"Approval needed")))
+                            .unwrap(),
+                    )
+                });
+                tokio::spawn(http1::Builder::new().serve_connection(TokioIo::new(stream), service));
+            }
+        });
+        let remote = Remote::new(&endpoint, fixed_token("token")).unwrap();
+        for _ in 0..2 {
+            let request = Request::builder()
+                .uri("/")
+                .body(Empty::<Bytes>::new())
+                .unwrap();
+            let response = remote.send("api.example.test", request).await.unwrap();
+            assert_eq!(response.status(), 403);
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body, "Approval needed");
+        }
+        assert_eq!(remote.approvals.lock().unwrap().len(), 1);
         server.abort();
     }
 

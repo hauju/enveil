@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO proxy_grants\n               (org_id, project_id, secret_id, environment_id, identity_id, host, status)\n           VALUES ($1, $2, $3, $4, $5, $6, 'pending')\n           ON CONFLICT (secret_id, environment_id, identity_id, host) WHERE status = 'pending'\n           DO UPDATE SET last_requested_at = NOW()\n           RETURNING id, (xmax = 0) AS \"created!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "created!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "ee4bb27d0af1a1594526697568046e33f26f29b90eb5a1df8772895e2b8ae032"
+}
