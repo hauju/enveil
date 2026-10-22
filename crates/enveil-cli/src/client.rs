@@ -58,6 +58,9 @@ pub struct Secret {
     /// Absent from servers that predate the proxy.
     #[serde(default)]
     pub proxy_hosts: Vec<String>,
+    /// Absent from servers that predate proxy approvals.
+    #[serde(default)]
+    pub proxy_approval: bool,
     /// Absent from servers that predate expiry.
     #[serde(default)]
     pub expires_at: Option<DateTime<Utc>>,
@@ -419,6 +422,22 @@ impl Client {
         Ok(())
     }
 
+    /// Require, or stop requiring, a person's approval before the proxy
+    /// injects a secret for a machine identity, in every environment.
+    pub async fn set_proxy_approval(&self, project: &str, key: &str, required: bool) -> Result<()> {
+        let response = self
+            .send(
+                self.http
+                    .put(self.url(&format!(
+                        "/api/v1/projects/{project}/secrets/{key}/proxy-approval"
+                    )))
+                    .json(&serde_json::json!({ "required": required })),
+            )
+            .await?;
+        Self::check(response, &format!("setting whether {key} needs approval")).await?;
+        Ok(())
+    }
+
     pub async fn get(&self, project: &str, environment: &str, key: &str) -> Result<String> {
         let response = self
             .send(self.http.get(self.url(&format!(
@@ -625,6 +644,7 @@ mod tests {
             key: "STRIPE_KEY".to_string(),
             note: None,
             proxy_hosts: vec!["api.stripe.com".to_string()],
+            proxy_approval: true,
             expires_at: Some("2027-01-01T00:00:00Z".parse().unwrap()),
         };
         assert_eq!(
@@ -633,6 +653,7 @@ mod tests {
                 "key": "STRIPE_KEY",
                 "note": null,
                 "proxy_hosts": ["api.stripe.com"],
+                "proxy_approval": true,
                 "expires_at": "2027-01-01T00:00:00Z"
             })
         );

@@ -126,6 +126,10 @@ enum Command {
         /// Remove the secret from proxy mode.
         #[arg(long, conflicts_with = "hosts")]
         clear: bool,
+        /// Require a person's approval, in the web app, before the proxy
+        /// injects it for a machine identity.
+        #[arg(long, value_name = "on|off", value_parser = clap::builder::BoolishValueParser::new())]
+        approval: Option<bool>,
     },
     /// Delete a secret from the environment, with its history there.
     Delete { key: String },
@@ -301,6 +305,7 @@ fn print_json(value: &impl serde::Serialize) -> Result<()> {
 struct HostsJson<'a> {
     key: &'a str,
     proxy_hosts: &'a [String],
+    proxy_approval: bool,
 }
 
 #[tokio::main]
@@ -566,6 +571,9 @@ async fn dispatch() -> Result<()> {
                 let mut line = secret.key;
                 if !secret.proxy_hosts.is_empty() {
                     line.push_str(&format!("  → {}", secret.proxy_hosts.join(", ")));
+                    if secret.proxy_approval {
+                        line.push_str(" (approval)");
+                    }
                 }
                 if let Some(note) = secret.note {
                     line.push_str(&format!("\t{note}"));
@@ -619,7 +627,12 @@ async fn dispatch() -> Result<()> {
             }
         }
 
-        Command::Hosts { key, hosts, clear } => {
+        Command::Hosts {
+            key,
+            hosts,
+            clear,
+            approval,
+        } => {
             // Look the key up before writing, so a typo cannot change the
             // hosts of nothing and then report a failure.
             let stored = client
@@ -634,14 +647,21 @@ async fn dispatch() -> Result<()> {
             } else {
                 stored.proxy_hosts
             };
+            if let Some(required) = approval {
+                client.set_proxy_approval(project, &key, required).await?;
+            }
+            let approval = approval.unwrap_or(stored.proxy_approval);
             if cli.json {
                 return print_json(&HostsJson {
                     key: &key,
                     proxy_hosts: &current,
+                    proxy_approval: approval,
                 });
             }
             if current.is_empty() {
                 println!("{key} is not proxied; `run` hands it to the command as it is.");
+            } else if approval {
+                println!("{key}  → {} (approval)", current.join(", "));
             } else {
                 println!("{key}  → {}", current.join(", "));
             }
@@ -1422,11 +1442,16 @@ mod tests {
         let json = serde_json::to_value(HostsJson {
             key: "STRIPE_KEY",
             proxy_hosts: &hosts,
+            proxy_approval: true,
         })
         .unwrap();
         assert_eq!(
             json,
-            serde_json::json!({ "key": "STRIPE_KEY", "proxy_hosts": ["api.stripe.com"] })
+            serde_json::json!({
+                "key": "STRIPE_KEY",
+                "proxy_hosts": ["api.stripe.com"],
+                "proxy_approval": true
+            })
         );
     }
 

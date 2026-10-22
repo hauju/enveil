@@ -1,6 +1,7 @@
 #!/bin/sh
 # PreToolUse hook for Bash: inside a project with an .enveil.toml, refuse
-# commands that would print secret values into the transcript. Exit 2 blocks
+# commands that would print secret values into the transcript, or switch off
+# the approval a person gives before the proxy injects a secret. Exit 2 blocks
 # the call and shows Claude the reason; everything else passes untouched.
 
 input=$(cat)
@@ -41,6 +42,8 @@ matches "${E}pull$END" &&
   block "'enveil pull' writes secrets to disk; use 'enveil run -- <cmd>' instead."
 matches "${E}run$S[^;&|]*--$S+(printenv$END|$ENV_ALONE)" &&
   block "printing the environment inside 'enveil run' discloses every secret; use 'enveil list' for key names."
+matches "${E}hosts$S[^;&|]*--approval(=|$S+)(off|false|no|0)$END" &&
+  block "switching off proxy approval is the user's decision; ask them to run it."
 
 # Templates hold no values; drop them before looking for .env reads.
 cmd=$(printf '%s\n' "$cmd" | sed -E 's/\.env\.(example|sample|template|dist)//g')
