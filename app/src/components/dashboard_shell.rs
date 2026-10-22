@@ -134,6 +134,11 @@ pub fn DashboardShell() -> Element {
                                     label: "Identities",
                                 }
                                 NavItem {
+                                    to: Route::Approvals {},
+                                    icon: rsx! { Icon { icon: LdShieldCheck, width: 18, height: 18 } },
+                                    label: "Approvals",
+                                }
+                                NavItem {
                                     to: Route::Audit { secret_key: String::new(), project: String::new() },
                                     icon: rsx! { Icon { icon: LdScrollText, width: 18, height: 18 } },
                                     label: "Audit",

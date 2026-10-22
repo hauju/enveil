@@ -20,8 +20,8 @@ use crate::components::toast::{ToastLevel, show_toast};
 use crate::routes::Route;
 use crate::secrets::{
     EnvironmentInfo, ProjectInfo, SecretInfo, create_project, delete_secret, list_environments,
-    list_projects, list_secrets, reveal_secret, set_environment_protected, set_proxy_hosts,
-    set_secret, set_secret_expiry,
+    list_projects, list_secrets, reveal_secret, set_environment_protected, set_proxy_approval,
+    set_proxy_hosts, set_secret, set_secret_expiry,
 };
 
 #[component]
@@ -582,6 +582,8 @@ fn SecretSettings(
 ) -> Element {
     let org = use_context::<SelectedOrg>().0;
     let mut hosts = use_signal(|| secret.proxy_hosts.join(", "));
+    let mut approval = use_signal(|| secret.proxy_approval);
+    let stored_approval = secret.proxy_approval;
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     use_effect(move || {
@@ -608,7 +610,12 @@ fn SecretSettings(
             busy.set(true);
             error.set(None);
             spawn(async move {
-                match set_proxy_hosts(org(), project_id, key, allowed_hosts).await {
+                let mut saved =
+                    set_proxy_hosts(org(), project_id.clone(), key.clone(), allowed_hosts).await;
+                if saved.is_ok() && approval() != stored_approval {
+                    saved = set_proxy_approval(org(), project_id, key, approval()).await;
+                }
+                match saved {
                     Ok(()) => {
                         show_toast("Secret settings saved", ToastLevel::Success);
                         on_changed.call(());
@@ -654,6 +661,11 @@ fn SecretSettings(
                         input { id: "proxy-hosts", class: "input font-mono", placeholder: "api.stripe.com, api.example.com", value: "{hosts}", disabled: busy(), oninput: move |e| hosts.set(e.value()), }
                     }
                     p { class: "text-sm text-base-content/70 mt-2", "Hosts that enveil run --proxy may send this secret to. Separate hosts with commas." }
+                    label { class: "label cursor-pointer justify-start gap-3 mt-3",
+                        input { r#type: "checkbox", class: "checkbox checkbox-sm", checked: approval(), disabled: busy(), onchange: move |e| approval.set(e.checked()) }
+                        span { class: "label-text", "Require approval for machine identities" }
+                    }
+                    p { class: "text-sm text-base-content/70 mt-1", "Each agent asks once per environment and host; a person approves it under Approvals." }
                     button { r#type: "submit", class: "btn btn-primary mt-3", disabled: busy(), "Save settings" }
                 }
                 div { class: "border-t border-base-300 pt-4",
@@ -755,6 +767,7 @@ mod tests {
             note: None,
             set_in: vec!["dev".into()],
             proxy_hosts: vec![],
+            proxy_approval: false,
             expires_at: None,
         }];
         assert!(secret_is_set(&secrets, "DATABASE_URL", "dev"));

@@ -2,6 +2,7 @@ use dioxus::prelude::*;
 
 use crate::components::dashboard_shell::DashboardShell;
 use crate::components::navbar::Navbar;
+use crate::pages::approvals::Approvals;
 use crate::pages::audit::Audit;
 use crate::pages::dashboard::Dashboard;
 use crate::pages::device::DevicePage;
@@ -53,6 +54,8 @@ pub enum Route {
         SecretDetail { slug: String, secret: String },
         #[route("/identities")]
         Identities {},
+        #[route("/approvals")]
+        Approvals {},
         // Both query parameters empty means the unfiltered feed.
         #[route("/audit?:secret_key&:project")]
         Audit { secret_key: String, project: String },

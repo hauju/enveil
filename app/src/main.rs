@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 
 mod api_keys;
+mod approvals;
 mod company;
 mod components;
 mod device;

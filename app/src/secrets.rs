@@ -50,6 +50,8 @@ pub struct SecretInfo {
     pub set_in: Vec<String>,
     /// Hosts `enveil run --proxy` may send this secret to.
     pub proxy_hosts: Vec<String>,
+    /// Whether a person must approve before the proxy injects it for an agent.
+    pub proxy_approval: bool,
     /// RFC 3339, when the credential lapses.
     pub expires_at: Option<String>,
 }
@@ -72,7 +74,7 @@ pub struct AuditEntry {
 
 /// Resolve the caller and the organization they are acting in.
 #[cfg(feature = "server")]
-async fn caller_org(
+pub(crate) async fn caller_org(
     session: auth::UserSession,
     org_id: Option<String>,
 ) -> Result<
@@ -105,14 +107,16 @@ async fn caller_org(
 }
 
 #[cfg(feature = "server")]
-fn parse_id(label: &str, value: &str) -> Result<uuid::Uuid, ServerFnError> {
+pub(crate) fn parse_id(label: &str, value: &str) -> Result<uuid::Uuid, ServerFnError> {
     uuid::Uuid::parse_str(value)
         .map_err(|e| ServerFnError::from(AppError::Validation(format!("invalid {label}: {e}"))))
 }
 
 /// The principal behind a browser session.
 #[cfg(feature = "server")]
-fn actor(ctx: &crate::server::org_context::OrgContext) -> enveil_core::identity::Principal {
+pub(crate) fn actor(
+    ctx: &crate::server::org_context::OrgContext,
+) -> enveil_core::identity::Principal {
     enveil_core::identity::Principal::User(ctx.user_id())
 }
 
@@ -248,6 +252,7 @@ pub async fn list_secrets(
             note: s.note,
             set_in: s.set_in.iter().map(uuid::Uuid::to_string).collect(),
             proxy_hosts: s.proxy_hosts,
+            proxy_approval: s.proxy_approval,
             expires_at: s.expires_at.map(|t| t.to_rfc3339()),
         })
         .collect())
@@ -296,6 +301,30 @@ pub async fn set_proxy_hosts(
         project_id,
         &key,
         &hosts,
+        None,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Require, or stop requiring, approval before the proxy injects a secret for
+/// an agent.
+#[post("/api/secrets/proxy-approval", session: auth::UserSession)]
+pub async fn set_proxy_approval(
+    org_id: Option<String>,
+    project_id: String,
+    key: String,
+    required: bool,
+) -> Result<(), ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    crate::server::secret::set_proxy_approval(
+        &state.db,
+        &ctx,
+        actor(&ctx),
+        project_id,
+        &key,
+        required,
         None,
     )
     .await?;

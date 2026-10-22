@@ -1,3 +1,4 @@
+pub mod approvals;
 pub mod audit;
 pub mod coming_soon;
 pub mod dashboard;
