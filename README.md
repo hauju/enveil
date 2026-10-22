@@ -155,6 +155,7 @@ APIs, give it allowed hosts:
 ```sh
 enveil hosts STRIPE_SECRET_KEY api.stripe.com   # or: enveil set KEY --hosts a,b
 enveil hosts STRIPE_SECRET_KEY                  # show them; --clear removes them
+enveil hosts STRIPE_SECRET_KEY --approval on    # a person approves each agent first
 enveil run --proxy -- bun run dev
 ```
 
@@ -171,6 +172,11 @@ Give agents a machine identity with **Proxy only** access to the required
 environment. This grants use through the proxy, but denies reads, exports,
 history and writes. Read/write tokens still work, but retain their ability to
 fetch plaintext. Proxy usage is metered and audited separately as `secret_proxied`.
+
+With `--approval on`, an identity's first use of the key at a host is refused
+with a 403 naming the web app's Approvals page, where a person approves it for
+1 hour, 1 day, 30 days or until revoked. The agent retries afterwards and still
+never sees the value.
 
 Only secrets with allowed hosts are supplied in proxy mode. Other values, such as
 `DATABASE_URL`, must come from your application's development configuration.

@@ -112,6 +112,7 @@ to those hosts and run through the proxy:
 enveil hosts STRIPE_SECRET_KEY api.stripe.com   # set allowed hosts
 enveil hosts STRIPE_SECRET_KEY                  # show them
 enveil hosts STRIPE_SECRET_KEY --clear          # stop proxying
+enveil hosts STRIPE_SECRET_KEY --approval on    # a person approves each agent first
 enveil set KEY --hosts a.com,b.com              # set value and hosts together
 enveil run --proxy -- npm run dev
 ```
@@ -125,6 +126,12 @@ hosts are left out entirely; the command has to get them some other way.
 Hosts are stored on the server and apply to every environment. Changing them
 needs project write access, which is deliberate: don't try to widen them to
 make something work. Report back instead.
+
+A secret marked `(approval)` in `enveil list` needs a person's go-ahead before
+the proxy injects it for your identity. The first request is refused with a 403
+whose body reads `Approval needed to use KEY at HOST: <url>`. Pass that line to
+the user, wait until they say it is approved, then retry. Don't switch approval
+off yourself.
 
 Prefer `--proxy` whenever the project has proxied secrets. The startup lines it
 prints (which key is proxied to which hosts) are safe to show; individual

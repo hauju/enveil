@@ -163,9 +163,10 @@ Show or replace the hosts `run --proxy` may send a secret to.
 enveil hosts STRIPE_SECRET_KEY api.stripe.com   # replace the list
 enveil hosts STRIPE_SECRET_KEY                  # show it
 enveil hosts STRIPE_SECRET_KEY --clear          # take it out of proxy mode
+enveil hosts STRIPE_SECRET_KEY --approval on    # a person approves each agent first
 ```
 
-The list lives on the server and applies in every environment of the project. Changing it needs write access to the whole project. See [Proxy mode](/docs/concepts/proxy-mode).
+The list lives on the server and applies in every environment of the project. Changing it needs write access to the whole project. `--approval on|off` sets whether a machine identity needs a person's approval, given in the web app, before the proxy injects the secret for it; `list` and `hosts` mark such a secret `(approval)`. A machine identity cannot change it. See [Proxy mode](/docs/concepts/proxy-mode#approvals).
 
 ## Running
 

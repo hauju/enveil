@@ -79,6 +79,29 @@ A `read` or `write` credential works with `--proxy` too, but it can still fetch 
 
 Each use is metered against the credential's [read budget](/docs/concepts/audit-and-budgets), one unit per secret injected, and recorded as `secret_proxied`, separately from `secret_read`. If the audit write fails, nothing is injected.
 
+## Approvals
+
+A secret can also need a person's approval before the proxy injects it for a machine identity:
+
+```sh
+enveil hosts STRIPE_SECRET_KEY --approval on    # ask first
+enveil hosts STRIPE_SECRET_KEY --approval off   # stop asking
+```
+
+The first time an identity uses the key at a host, the server refuses the request with a 403 and a body the agent can pass on:
+
+```text
+Approval needed to use STRIPE_SECRET_KEY at api.stripe.com: https://enveil.example/approvals
+```
+
+The CLI prints the same line once on stderr, for whoever is watching the command. The request now waits on the **Approvals** page in the web app. Approve it for 1 hour, 1 day, 30 days or until revoked, or deny it; then the agent retries. Nothing is decrypted, metered or recorded as `secret_proxied` while it waits, and the agent never sees the value either way.
+
+- A grant covers one identity, one secret, one environment and one host. The same agent using the key in `prod`, or at another host, asks again.
+- Retries while a request waits update it rather than adding more. A denied, revoked or expired grant is asked for again on the next use.
+- Only machine identities are asked. Your own login is the person who would approve.
+- Turning approval on or off needs write access to the whole project and is recorded as `secret_proxy_approval_changed`. A machine identity can do neither, nor approve.
+- Anyone who can write the project can approve, deny or revoke, except in a [protected environment](/docs/concepts/projects-and-environments#protected-environments), where it takes an admin. Each decision is in the audit trail.
+
 ## What it is not
 
 - **Not a sandbox.** The command still runs with your user's permissions and network.
