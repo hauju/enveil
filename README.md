@@ -231,10 +231,16 @@ The exchange names its organization, and only that organization's policies are
 matched — another tenant registering a policy for your workflow can neither
 receive its credentials nor block them.
 
-A policy names one issuer, one subject pattern and one audience. Subjects may
-end in `:*` to cover every branch of a repository; an unanchored `repo:acme/api*`
-is refused, because it would also match `repo:acme/api-staging` — a different
-repository with different writers. Deleting a policy revokes every identity it
+A policy names one issuer, one subject pattern, one audience, and what the
+identities it mints may reach: a whole project, or one environment of it.
+Subjects may end in `:*` to cover every branch of a repository; an unanchored
+`repo:acme/api*` is refused, because it would also match
+`repo:acme/api-staging` — a different repository with different writers. So is
+a wildcard straight after the kind of subject (`repo:*`, `project_path:*`,
+`organization:*`, `system:serviceaccount:*`): it names no owner, so it would
+admit every repository on the provider or every namespace in the cluster. A
+policy stored before that rule matches nothing; the settings page marks it and
+says why, so remove it and register a narrower one. Deleting a policy revokes every identity it
 issued, so withdrawing trust is immediate rather than "immediate in fifteen
 minutes".
 
@@ -282,8 +288,9 @@ Register the trust policy (Identities → Federated trust):
 | Field | Value |
 |---|---|
 | Issuer | the cluster's `--service-account-issuer`, exactly, no trailing `/` |
-| Subject | `system:serviceaccount:smiet:enveil-sync`, or `system:serviceaccount:smiet:*` for every account in the namespace |
+| Subject | `system:serviceaccount:smiet:enveil-sync`, or `system:serviceaccount:smiet:*` for every account in the namespace (`system:serviceaccount:*` is refused) |
 | Audience | the enveil server URL, e.g. `https://enveil.example`; the projected token's `audience` must be the same string |
+| Project, environment | `smiet`, `prod`: the identity then cannot read `dev` |
 | Capability | Read |
 
 The cluster has to be an issuer the server can reach: it fetches

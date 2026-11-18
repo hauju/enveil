@@ -153,6 +153,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
     let mut subject = use_signal(String::new);
     let mut audience = use_signal(String::new);
     let mut project_id = use_signal(String::new);
+    let mut environment_id = use_signal(String::new);
     let mut capability = use_signal(|| "read".to_string());
     let mut creating = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -168,12 +169,27 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
         }
     });
 
+    let environments = use_resource(move || async move {
+        let id = project_id();
+        if id.is_empty() {
+            return Ok(Vec::<EnvironmentInfo>::new());
+        }
+        list_environments(org(), id).await
+    });
+    let environments_ready = matches!(&*environments.read_unchecked(), Some(Ok(_)));
+    let env_list = environments
+        .read_unchecked()
+        .as_ref()
+        .and_then(|r| r.as_ref().ok().cloned())
+        .unwrap_or_default();
+
     let create = move |event: FormEvent| {
         event.prevent_default();
         let label = name.peek().trim().to_string();
         let subject_pattern = subject.peek().trim().to_string();
         let aud = audience.peek().trim().to_string();
         let project = project_id.peek().clone();
+        let environment = environment_id.peek().clone();
         if label.is_empty() || subject_pattern.is_empty() || aud.is_empty() || project.is_empty() {
             return;
         }
@@ -185,11 +201,13 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
         spawn(async move {
             let scope = ScopeInput {
                 project_id: project,
-                environment_id: None,
+                // An empty picker value means "every environment".
+                environment_id: (!environment.is_empty()).then_some(environment),
+                environment: None,
                 capability: capability.peek().clone(),
             };
             match create_policy(
-                None,
+                org(),
                 NewPolicy {
                     name: label,
                     issuer: issuer.peek().trim().to_string(),
@@ -275,9 +293,25 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
                             select {
                                 class: "select select-bordered",
                                 value: "{project_id}",
-                                onchange: move |e| project_id.set(e.value()),
+                                onchange: move |e| {
+                                    project_id.set(e.value());
+                                    environment_id.set(String::new());
+                                },
                                 for project in projects.clone() {
                                     option { value: "{project.id}", "{project.name}" }
+                                }
+                            }
+                        }
+                        label { class: "form-control",
+                            span { class: "label-text mb-1", {crate::i18n::tr("Environment")} }
+                            select {
+                                class: "select select-bordered",
+                                value: "{environment_id}",
+                                disabled: !environments_ready,
+                                onchange: move |e| environment_id.set(e.value()),
+                                option { value: "", if environments_ready { "All environments" } else { "Loading environments…" } }
+                                for environment in env_list.clone() {
+                                    option { value: "{environment.id}", "{environment.name}" }
                                 }
                             }
                         }
@@ -297,14 +331,20 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
                     div { class: "flex justify-end mt-3",
                         button {
                             class: "btn btn-primary",
-                            disabled: creating(),
+                            disabled: creating() || !environments_ready,
                             r#type: "submit",
                             if creating() { {crate::i18n::tr("Creating…")} } else { {crate::i18n::tr("Add policy")} }
                         }
                     }
 
                     p { class: "text-xs text-base-content/60 mt-2",
-                        {crate::i18n::tr("A subject may end in `:*` to cover every branch of one repository. It may not end in a bare `*` — `repo:acme/api*` would also match repo:acme/api-staging.")}
+                        {crate::i18n::tr("A subject may end in `:*` to cover every branch of one repository, or every service account of one Kubernetes namespace. It may not end in a bare `*` — `repo:acme/api*` would also match repo:acme/api-staging — and the wildcard must follow an owner: `repo:*` or `system:serviceaccount:*` would admit every repository or namespace.")}
+                    }
+                    p { class: "text-xs text-base-content/60",
+                        {crate::i18n::tr("All environments includes current and future environments in this project. Choose one to keep, say, a production sync away from dev.")}
+                    }
+                    if let Some(Err(e)) = &*environments.read_unchecked() {
+                        p { role: "alert", class: "text-error", "Could not load environments: {e}" }
                     }
 
                     if let Some(message) = error() {
@@ -326,6 +366,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
                                 tr {
                                     th { {crate::i18n::tr("Name")} }
                                     th { {crate::i18n::tr("Subject")} }
+                                    th { {crate::i18n::tr("Access")} }
                                     th { {crate::i18n::tr("Lifetime")} }
                                     th { {crate::i18n::tr("Last used")} }
                                     th {}
@@ -336,6 +377,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
                                     PolicyRow {
                                         key: "{policy.id}",
                                         policy: policy.clone(),
+                                        projects: projects.clone(),
                                         on_deleted: move |_| refresh += 1,
                                     }
                                 }
@@ -351,7 +393,11 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
 }
 
 #[component]
-fn PolicyRow(policy: PolicyInfo, on_deleted: EventHandler<()>) -> Element {
+fn PolicyRow(
+    policy: PolicyInfo,
+    projects: Vec<ProjectInfo>,
+    on_deleted: EventHandler<()>,
+) -> Element {
     let org = use_context::<SelectedOrg>().0;
     let mut busy = use_signal(|| false);
     let remove = {
@@ -386,7 +432,18 @@ fn PolicyRow(policy: PolicyInfo, on_deleted: EventHandler<()>) -> Element {
                 span { class: "font-medium", "{policy.name}" }
                 div { class: "text-xs text-base-content/50 font-mono", "{policy.issuer}" }
             }
-            td { "data-label": "Subject", code { class: "font-mono text-xs", "{policy.subject}" } }
+            td { "data-label": "Subject",
+                code { class: "font-mono text-xs", "{policy.subject}" }
+                if let Some(reason) = policy.refused.clone() {
+                    // Stored before a rule tightened: say so, rather than let a
+                    // CI job stop with nothing on this page to explain it.
+                    div { role: "alert", class: "text-xs text-error mt-1",
+                        span { class: "badge badge-error badge-sm mr-1", {crate::i18n::tr("matches nothing")} }
+                        "{reason} Remove it and add a narrower one."
+                    }
+                }
+            }
+            td { "data-label": "Access", class: "text-xs", {describe_scopes(&policy.scopes, &projects)} }
             td { "data-label": "Lifetime", class: "text-xs", "{policy.ttl_seconds}s" }
             td { "data-label": "Last used", class: "text-xs",
                 match policy.last_used_at.clone() {
@@ -484,6 +541,7 @@ fn MintForm(
                 project_id: project,
                 // An empty picker value means "every environment".
                 environment_id: (!environment.is_empty()).then_some(environment),
+                environment: None,
                 capability,
             };
             match create_identity(org(), label, vec![scope], ttl, per_minute, per_hour).await {
@@ -688,7 +746,7 @@ fn IdentityRow(
         }
     };
 
-    let scopes = describe_scopes(&identity, &projects);
+    let scopes = describe_scopes(&identity.scopes, &projects);
 
     rsx! {
         tr {
@@ -731,12 +789,11 @@ fn IdentityRow(
 
 /// Render scopes with project names rather than ids — an operator deciding
 /// whether to revoke something needs to recognise what it can reach.
-fn describe_scopes(identity: &IdentityInfo, projects: &[ProjectInfo]) -> String {
-    if identity.scopes.is_empty() {
+fn describe_scopes(scopes: &[ScopeInput], projects: &[ProjectInfo]) -> String {
+    if scopes.is_empty() {
         return "none".to_string();
     }
-    identity
-        .scopes
+    scopes
         .iter()
         .map(|scope| {
             let project = projects
@@ -744,9 +801,10 @@ fn describe_scopes(identity: &IdentityInfo, projects: &[ProjectInfo]) -> String 
                 .find(|p| p.id == scope.project_id)
                 .map(|p| p.slug.clone())
                 .unwrap_or_else(|| "unknown project".to_string());
-            let environment = match &scope.environment_id {
-                Some(_) => "one environment",
-                None => "all environments",
+            let environment = match (&scope.environment_id, &scope.environment) {
+                (Some(_), Some(slug)) => slug.as_str(),
+                (Some(_), None) => "one environment",
+                (None, _) => "all environments",
             };
             format!("{} on {project}/{environment}", scope.capability)
         })
