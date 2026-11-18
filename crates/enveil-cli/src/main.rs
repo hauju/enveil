@@ -10,6 +10,7 @@ mod client;
 mod config;
 mod dotenv;
 mod keychain;
+mod kube;
 mod login;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -198,6 +199,25 @@ enum Command {
         /// The command, after `--`.
         #[arg(trailing_var_arg = true, required = true)]
         argv: Vec<String>,
+    },
+    /// Write the environment into a Kubernetes Secret, from inside a pod.
+    ///
+    /// Uses the pod's own service account and namespace. The Secret must
+    /// already exist; afterwards it holds exactly the environment's keys, so
+    /// keys the environment lacks are removed. An empty environment is refused,
+    /// and nothing is written when nothing changed. Only key names are
+    /// printed.
+    K8sSync {
+        /// Name of the Secret in the pod's namespace.
+        #[arg(long)]
+        secret: String,
+        /// Deployment to roll once for each new version of the Secret.
+        #[arg(long, value_name = "DEPLOYMENT")]
+        restart: Option<String>,
+        /// Report which keys would change, and whether the Deployment would
+        /// roll, without writing either.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Mint or revoke a machine identity for an agent or a CI job.
     ///
@@ -694,6 +714,48 @@ async fn dispatch() -> Result<()> {
                 .rollback(project, &environment, &key, version)
                 .await?;
             println!("Restored {key} in {project}/{environment} from v{version} as v{restored}.");
+        }
+
+        Command::K8sSync {
+            secret,
+            restart,
+            dry_run,
+        } => {
+            let kube = kube::Kube::in_cluster()?;
+            let values = client.export(project, &environment).await?;
+            let report = kube::sync(&kube, &secret, &values, restart.as_deref(), dry_run).await?;
+            let target = format!("{}/{secret}", kube.namespace());
+            let past = |done: &str, planned: &str| {
+                if dry_run {
+                    format!("would {planned}")
+                } else {
+                    done.to_string()
+                }
+            };
+            for (label, keys) in [
+                (past("added", "add"), &report.added),
+                (past("changed", "change"), &report.changed),
+                (past("removed", "remove"), &report.removed),
+            ] {
+                for key in keys {
+                    println!("{label} {key}");
+                }
+            }
+            if report.unchanged() {
+                println!("{target} already matches {project}/{environment}.");
+            } else {
+                println!(
+                    "{} {target} from {project}/{environment}: {} key(s).",
+                    past("Wrote", "Would write"),
+                    values.len()
+                );
+            }
+            if let (Some(deployment), true) = (&restart, report.restarted) {
+                println!(
+                    "{} deployment/{deployment}.",
+                    past("Restarted", "Would restart")
+                );
+            }
         }
 
         Command::Pull { out, force } => {
