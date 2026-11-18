@@ -82,6 +82,10 @@ identity, plain `run` switches to `--proxy` by itself and says so on stderr.
 
 `whoami` needs no `.enveil.toml`. Run it first when unsure what you may do.
 
+A key `list` shows as `linked to shared/prod:KEY` reads its value from that
+project. Change it there, not here: `set` on a linked key is refused. Linking
+(`enveil link KEY --from shared`) needs an admin's own login.
+
 `--json` prints one JSON document for `list`, `history`, `projects`,
 `environments`, `hosts KEY` and `whoami`; other commands ignore it. It never
 contains a value. Parse it instead of the text output.
@@ -238,7 +242,7 @@ status, so these codes mean enveil failed only when `run` never started it.
 The server exposes the same store at `/mcp` for a machine identity token. The
 tools are `whoami`, `list_projects`, `list_environments`, `list_secrets`,
 `get_secret`, `set_secret`, `export_environment`, `secret_history`,
-`rollback_secret`, `trust_policy_list` and `trust_policy_create` (the last two
-need a person's credential; creating needs an admin).
+`rollback_secret`, `link_secret`, `trust_policy_list` and `trust_policy_create`
+(the last three need a person's credential; creating needs an admin).
 The same rules apply: `list_secrets` and `secret_history` disclose nothing,
 while `get_secret` and `export_environment` disclose values and are recorded.

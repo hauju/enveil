@@ -31,6 +31,12 @@ pub enum AuditAction {
     /// for an agent was switched. Recorded because switching it off lets every
     /// agent with proxy access use the key unasked.
     SecretProxyApprovalChanged,
+    /// A key in one environment was linked to a value in another project, or
+    /// the link was pointed elsewhere. Recorded because a link is a standing
+    /// grant: whoever may read the environment now reads the source's value.
+    SecretLinked,
+    /// A link was removed. The source value is untouched.
+    SecretUnlinked,
     /// An agent asked to use a secret that needs approval, and a request now
     /// waits for a person.
     ProxyApprovalRequested,
@@ -72,6 +78,8 @@ impl AuditAction {
             Self::SecretProxyHostsChanged => "secret_proxy_hosts_changed",
             Self::SecretExpiryChanged => "secret_expiry_changed",
             Self::SecretProxyApprovalChanged => "secret_proxy_approval_changed",
+            Self::SecretLinked => "secret_linked",
+            Self::SecretUnlinked => "secret_unlinked",
             Self::ProxyApprovalRequested => "proxy_approval_requested",
             Self::ProxyApprovalGranted => "proxy_approval_granted",
             Self::ProxyApprovalDenied => "proxy_approval_denied",
@@ -101,6 +109,8 @@ impl AuditAction {
             "secret_proxy_hosts_changed" => Self::SecretProxyHostsChanged,
             "secret_expiry_changed" => Self::SecretExpiryChanged,
             "secret_proxy_approval_changed" => Self::SecretProxyApprovalChanged,
+            "secret_linked" => Self::SecretLinked,
+            "secret_unlinked" => Self::SecretUnlinked,
             "proxy_approval_requested" => Self::ProxyApprovalRequested,
             "proxy_approval_granted" => Self::ProxyApprovalGranted,
             "proxy_approval_denied" => Self::ProxyApprovalDenied,
@@ -166,6 +176,8 @@ mod tests {
             AuditAction::SecretProxyHostsChanged,
             AuditAction::SecretExpiryChanged,
             AuditAction::SecretProxyApprovalChanged,
+            AuditAction::SecretLinked,
+            AuditAction::SecretUnlinked,
             AuditAction::ProxyApprovalRequested,
             AuditAction::ProxyApprovalGranted,
             AuditAction::ProxyApprovalDenied,

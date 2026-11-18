@@ -64,6 +64,10 @@ pub struct Secret {
     /// Absent from servers that predate expiry.
     #[serde(default)]
     pub expires_at: Option<DateTime<Utc>>,
+    /// Set when the key is a link here: `project/environment:KEY`, where its
+    /// value is read from. Absent from servers that predate links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -575,6 +579,34 @@ impl Client {
         Ok(())
     }
 
+    /// Make `key` a link to a value in `source_project`; the environment and
+    /// key there default, on the server, to this environment and key.
+    pub async fn link(
+        &self,
+        project: &str,
+        environment: &str,
+        key: &str,
+        source_project: &str,
+        source_environment: Option<&str>,
+        source_key: Option<&str>,
+    ) -> Result<()> {
+        let response = self
+            .send(
+                self.http
+                    .put(self.url(&format!(
+                        "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/link"
+                    )))
+                    .json(&serde_json::json!({
+                        "project": source_project,
+                        "environment": source_environment,
+                        "key": source_key,
+                    })),
+            )
+            .await?;
+        Self::check(response, &format!("linking {key}")).await?;
+        Ok(())
+    }
+
     pub async fn delete(&self, project: &str, environment: &str, key: &str) -> Result<()> {
         let response = self
             .send(self.http.delete(self.url(&format!(
@@ -649,6 +681,7 @@ mod tests {
             proxy_hosts: vec!["api.stripe.com".to_string()],
             proxy_approval: true,
             expires_at: Some("2027-01-01T00:00:00Z".parse().unwrap()),
+            link: None,
         };
         assert_eq!(
             serde_json::to_value(&secret).unwrap(),

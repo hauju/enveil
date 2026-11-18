@@ -226,6 +226,7 @@ pub async fn rename(
 /// Admin or above: this destroys credentials that running systems depend on.
 pub async fn delete(db: &Database, ctx: &OrgContext, project_id: Uuid) -> Result<(), AppError> {
     ctx.require_role(Role::Admin)?;
+    crate::server::secret::refuse_project_linked_to(db, ctx, project_id).await?;
     let deleted = sqlx::query!(
         "DELETE FROM projects WHERE id = $1 AND org_id = $2",
         project_id,

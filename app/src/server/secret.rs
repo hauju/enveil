@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::models::AppError;
 use crate::models::org::Role;
-use crate::server::audit::{self, Record};
+use crate::server::audit::{self, LinkedFrom, Record};
 use crate::server::db::Database;
 use crate::server::envelope::{decrypt_value, encrypt_value};
 use crate::server::org_context::OrgContext;
@@ -131,6 +131,280 @@ pub struct SecretSummary {
     pub proxy_approval: bool,
     /// When the credential lapses, if it has a known lifetime.
     pub expires_at: Option<Ts>,
+    /// Environments where the key is a link to another value instead.
+    pub links: Vec<SecretLink>,
+}
+
+/// One environment where a key is a link: reads return the source's current
+/// value. Never carries the value.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SecretLink {
+    pub environment_id: Uuid,
+    pub source_project: String,
+    pub source_environment: String,
+    pub source_key: String,
+    /// The source's: a linked key is proxied, approved and expires as its
+    /// source is, so these are not kept twice.
+    pub proxy_hosts: Vec<String>,
+    pub proxy_approval: bool,
+    pub expires_at: Option<Ts>,
+}
+
+impl SecretLink {
+    /// `project/environment:KEY`, how a source is named everywhere.
+    pub fn source(&self) -> String {
+        format!(
+            "{}/{}:{}",
+            self.source_project, self.source_environment, self.source_key
+        )
+    }
+}
+
+/// A link as stored, with what it takes to read through it.
+#[derive(sqlx::FromRow)]
+struct Link {
+    secret_id: Uuid,
+    key: String,
+    environment_id: Uuid,
+    source_project_id: Uuid,
+    source_project: String,
+    source_environment_id: Uuid,
+    source_environment: String,
+    source_key: String,
+    proxy_hosts: Vec<String>,
+    proxy_approval: bool,
+    expires_at: Option<Ts>,
+    /// `None` only if the source value is gone, which the foreign key rules
+    /// out; still an error rather than an empty value if it ever happens.
+    ciphertext: Option<String>,
+    version: Option<i32>,
+}
+
+impl Link {
+    fn summary(&self) -> SecretLink {
+        SecretLink {
+            environment_id: self.environment_id,
+            source_project: self.source_project.clone(),
+            source_environment: self.source_environment.clone(),
+            source_key: self.source_key.clone(),
+            proxy_hosts: self.proxy_hosts.clone(),
+            proxy_approval: self.proxy_approval,
+            expires_at: self.expires_at,
+        }
+    }
+
+    fn audit(&self) -> LinkedFrom {
+        LinkedFrom {
+            key: self.key.clone(),
+            project_id: self.source_project_id,
+            environment_id: self.source_environment_id,
+            source_key: self.source_key.clone(),
+        }
+    }
+
+    /// The source's current value and its version.
+    async fn decrypt(
+        &self,
+        db: &Database,
+        ctx: &OrgContext,
+        master: &[u8; 32],
+    ) -> Result<(String, i32), AppError> {
+        let (Some(ciphertext), Some(version)) = (&self.ciphertext, self.version) else {
+            return Err(AppError::Conflict(format!(
+                "{} is a link to {}, which has no value",
+                self.key,
+                self.summary().source()
+            )));
+        };
+        let dek = project::data_key(db, ctx, self.source_project_id, master).await?;
+        let value = decrypt_value(
+            ciphertext,
+            &dek,
+            self.source_environment_id,
+            &self.source_key,
+        )?;
+        Ok((value, version))
+    }
+}
+
+/// The links of a project, in one environment or all, of one key or all.
+async fn links(
+    db: &Database,
+    ctx: &OrgContext,
+    project_id: Uuid,
+    environment_id: Option<Uuid>,
+    key: Option<&str>,
+) -> Result<Vec<Link>, AppError> {
+    Ok(sqlx::query_as(
+        r#"SELECT l.secret_id, s.key, l.environment_id,
+                  ss.project_id AS source_project_id, sp.slug AS source_project,
+                  l.source_environment_id, se.slug AS source_environment,
+                  ss.key AS source_key, ss.proxy_hosts, ss.proxy_approval, ss.expires_at,
+                  v.ciphertext, v.version
+           FROM secret_links l
+           JOIN secrets s ON s.id = l.secret_id
+           JOIN projects p ON p.id = s.project_id
+           JOIN secrets ss ON ss.id = l.source_secret_id
+           -- Links never cross organizations; this holds even if one did.
+           JOIN projects sp ON sp.id = ss.project_id AND sp.org_id = p.org_id
+           JOIN environments se ON se.id = l.source_environment_id
+           LEFT JOIN secret_values v
+             ON v.secret_id = l.source_secret_id AND v.environment_id = l.source_environment_id
+           WHERE s.project_id = $1 AND p.org_id = $2
+             AND ($3::uuid IS NULL OR l.environment_id = $3)
+             AND ($4::text IS NULL OR s.key = $4)
+           ORDER BY s.key"#,
+    )
+    .bind(project_id)
+    .bind(ctx.org_id())
+    .bind(environment_id)
+    .bind(key)
+    .fetch_all(&db.pool)
+    .await?)
+}
+
+/// The link at one key and environment, if it is one.
+async fn link_at(
+    db: &Database,
+    ctx: &OrgContext,
+    project_id: Uuid,
+    environment_id: Uuid,
+    key: &str,
+) -> Result<Option<Link>, AppError> {
+    Ok(links(db, ctx, project_id, Some(environment_id), Some(key))
+        .await?
+        .pop())
+}
+
+/// Refuse to act on a key's own value where the key is a link. `hint` says
+/// what to do instead.
+async fn refuse_linked(
+    db: &Database,
+    ctx: &OrgContext,
+    project_id: Uuid,
+    environment_id: Uuid,
+    key: &str,
+    hint: &str,
+) -> Result<(), AppError> {
+    match link_at(db, ctx, project_id, environment_id, key).await? {
+        Some(link) => Err(AppError::Conflict(format!(
+            "{key} is a link to {} here; {hint}",
+            link.summary().source()
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Refuse a project-wide setting on a key that is a link wherever it is set:
+/// its proxy hosts, approval and expiry are the source's.
+async fn refuse_only_linked(db: &Database, project_id: Uuid, key: &str) -> Result<(), AppError> {
+    let only_linked: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (SELECT 1 FROM secret_links l WHERE l.secret_id = s.id)
+                  AND NOT EXISTS (SELECT 1 FROM secret_values v WHERE v.secret_id = s.id)
+           FROM secrets s WHERE s.project_id = $1 AND s.key = $2"#,
+    )
+    .bind(project_id)
+    .bind(key)
+    .fetch_optional(&db.pool)
+    .await?
+    .unwrap_or(false);
+    if only_linked {
+        return Err(AppError::Conflict(format!(
+            "{key} is a link wherever it is set; its proxy hosts, approval and expiry \
+             follow the source, so change them there"
+        )));
+    }
+    Ok(())
+}
+
+/// The links pointing at values of a project, narrowed to one environment or
+/// key: the linking project and key, and the link as `project/environment:KEY`.
+async fn links_into(
+    db: &Database,
+    ctx: &OrgContext,
+    source_project_id: Uuid,
+    source_environment_id: Option<Uuid>,
+    source_key: Option<&str>,
+) -> Result<Vec<(Uuid, String, String)>, AppError> {
+    Ok(sqlx::query_as(
+        r#"SELECT p.id, s.key, p.slug || '/' || e.slug || ':' || s.key
+           FROM secret_links l
+           JOIN secrets s ON s.id = l.secret_id
+           JOIN projects p ON p.id = s.project_id
+           JOIN environments e ON e.id = l.environment_id
+           JOIN secrets ss ON ss.id = l.source_secret_id
+           JOIN projects sp ON sp.id = ss.project_id
+           WHERE ss.project_id = $1 AND sp.org_id = $2
+             AND ($3::uuid IS NULL OR l.source_environment_id = $3)
+             AND ($4::text IS NULL OR ss.key = $4)
+           ORDER BY 3"#,
+    )
+    .bind(source_project_id)
+    .bind(ctx.org_id())
+    .bind(source_environment_id)
+    .bind(source_key)
+    .fetch_all(&db.pool)
+    .await?)
+}
+
+/// Refuse to delete values that links still point at, naming every link: the
+/// apps reading through them would otherwise lose the key.
+fn refuse_linked_to(what: &str, linking: &[String]) -> Result<(), AppError> {
+    if linking.is_empty() {
+        return Ok(());
+    }
+    Err(AppError::Conflict(format!(
+        "{what} is linked from {}; remove those links first",
+        linking.join(", ")
+    )))
+}
+
+/// Refuse to delete a project whose values other projects link to.
+pub(crate) async fn refuse_project_linked_to(
+    db: &Database,
+    ctx: &OrgContext,
+    project_id: Uuid,
+) -> Result<(), AppError> {
+    let linking: Vec<String> = links_into(db, ctx, project_id, None, None)
+        .await?
+        .into_iter()
+        .filter(|(linking_project, _, _)| *linking_project != project_id)
+        .map(|(_, _, link)| link)
+        .collect();
+    refuse_linked_to("This project", &linking)
+}
+
+/// Who may create, change or remove a link: a person, not a machine identity,
+/// who is an admin or owner and may read the source environment.
+///
+/// A link is a standing grant: whoever may read the linking environment then
+/// reads the source, without access to the source project. So it takes the
+/// same person who could hand out that access some other way.
+async fn require_link_admin(
+    db: &Database,
+    ctx: &OrgContext,
+    actor: Principal,
+    source_project_id: Uuid,
+    source_environment_id: Uuid,
+) -> Result<(), AppError> {
+    if actor.is_machine() {
+        return Err(AppError::Forbidden(
+            "Machine identities cannot create or remove links. A person has to.".to_string(),
+        ));
+    }
+    if !ctx.role().at_least(Role::Admin) {
+        return Err(AppError::Forbidden(
+            "Only an organization admin or owner can create or remove links".to_string(),
+        ));
+    }
+    require_unprotected(
+        db,
+        ctx,
+        actor,
+        source_project_id,
+        Some(source_environment_id),
+    )
+    .await
 }
 
 /// A plaintext manifest entry, retained for older CLI clients.
@@ -188,6 +462,30 @@ pub async fn set(
     )
     .fetch_one(&mut *tx)
     .await?;
+
+    // After the upsert above, which holds the key's row, so a link created
+    // concurrently cannot slip in beside the value. No write-through: the
+    // value belongs to the source.
+    let linked: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM secret_links WHERE secret_id = $1 AND environment_id = $2)",
+    )
+    .bind(secret_id)
+    .bind(environment_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if linked {
+        drop(tx);
+        refuse_linked(
+            db,
+            ctx,
+            project_id,
+            environment_id,
+            &key,
+            "change the value there, or delete the link first",
+        )
+        .await?;
+        return Err(AppError::Conflict(format!("{key} is a link here")));
+    }
 
     // Lock the current row so two concurrent writers cannot both read version
     // N and both write N+1.
@@ -292,8 +590,23 @@ pub async fn get(
         environment_id
     )
     .fetch_optional(&db.pool)
-    .await?
-    .ok_or(AppError::NotFound)?;
+    .await?;
+    let Some(current) = current else {
+        let link = link_at(db, ctx, project_id, environment_id, key)
+            .await?
+            .ok_or(AppError::NotFound)?;
+        return get_linked(
+            db,
+            ctx,
+            actor,
+            project_id,
+            environment_id,
+            &link,
+            master,
+            source_ip,
+        )
+        .await;
+    };
 
     meter(
         db,
@@ -326,6 +639,60 @@ pub async fn get(
             secret_version: Some(current.version),
             source_ip,
         },
+    )
+    .await?;
+
+    Ok(plaintext)
+}
+
+/// [`get`] for a key that is a link: metered and recorded against the
+/// environment that was read, with the source named, and decrypted from the
+/// source. The caller's access to this environment is what is checked, not
+/// to the source; that is what a link is for.
+#[allow(clippy::too_many_arguments)]
+async fn get_linked(
+    db: &Database,
+    ctx: &OrgContext,
+    actor: Principal,
+    project_id: Uuid,
+    environment_id: Uuid,
+    link: &Link,
+    master: &[u8; 32],
+    source_ip: Option<&str>,
+) -> Result<String, AppError> {
+    let project_id = Some(project_id);
+    meter(
+        db,
+        ctx,
+        1,
+        Record {
+            org_id: ctx.org_id(),
+            actor,
+            action: AuditAction::IdentityThrottled,
+            project_id,
+            environment_id: Some(environment_id),
+            secret_key: Some(&link.key),
+            secret_version: None,
+            source_ip,
+        },
+    )
+    .await?;
+
+    let (plaintext, version) = link.decrypt(db, ctx, master).await?;
+
+    audit::record_linked_disclosure(
+        db,
+        Record {
+            org_id: ctx.org_id(),
+            actor,
+            action: AuditAction::SecretRead,
+            project_id,
+            environment_id: Some(environment_id),
+            secret_key: Some(&link.key),
+            secret_version: Some(version),
+            source_ip,
+        },
+        &link.audit(),
     )
     .await?;
 
@@ -390,6 +757,7 @@ pub async fn manifest(
     )
     .fetch_all(&db.pool)
     .await?;
+    let linked = links(db, ctx, project_id, Some(environment_id), None).await?;
 
     meter(
         db,
@@ -397,7 +765,7 @@ pub async fn manifest(
         // An export discloses as many secrets as it carries; charging it one
         // unit would make the cheapest way to drain a project the one the
         // budget barely notices.
-        rows.len().try_into().unwrap_or(i32::MAX),
+        (rows.len() + linked.len()).try_into().unwrap_or(i32::MAX),
         Record {
             org_id: ctx.org_id(),
             actor,
@@ -420,8 +788,20 @@ pub async fn manifest(
             proxy_hosts: row.proxy_hosts,
         });
     }
+    // A link that cannot be resolved fails the whole export: a `k8s-sync`
+    // that wrote a Secret without the key would remove it from the app.
+    for link in &linked {
+        let (value, _) = link.decrypt(db, ctx, master).await?;
+        out.push(ManifestEntry {
+            key: link.key.clone(),
+            value,
+            proxy_hosts: link.proxy_hosts.clone(),
+        });
+    }
+    out.sort_by(|a, b| a.key.cmp(&b.key));
 
     let keys: Vec<String> = out.iter().map(|e| e.key.clone()).collect();
+    let linked: Vec<LinkedFrom> = linked.iter().map(Link::audit).collect();
     audit::record_export(
         db,
         Record {
@@ -435,6 +815,7 @@ pub async fn manifest(
             source_ip,
         },
         &keys,
+        &linked,
     )
     .await?;
 
@@ -457,6 +838,7 @@ pub async fn set_proxy_hosts(
     ctx.require_role(Role::Member)?;
     project::get(db, ctx, project_id).await?;
     require_unprotected(db, ctx, actor, project_id, None).await?;
+    refuse_only_linked(db, project_id, key).await?;
 
     let mut clean: Vec<String> = Vec::with_capacity(hosts.len());
     for host in hosts {
@@ -522,6 +904,7 @@ pub async fn set_proxy_approval(
     ctx.require_role(Role::Member)?;
     project::get(db, ctx, project_id).await?;
     require_unprotected(db, ctx, actor, project_id, None).await?;
+    refuse_only_linked(db, project_id, key).await?;
 
     let updated = sqlx::query!(
         r#"UPDATE secrets SET proxy_approval = $1, updated_at = NOW()
@@ -574,6 +957,7 @@ pub async fn set_expiry(
     ctx.require_role(Role::Member)?;
     project::get(db, ctx, project_id).await?;
     require_unprotected(db, ctx, actor, project_id, None).await?;
+    refuse_only_linked(db, project_id, key).await?;
 
     let updated = sqlx::query!(
         r#"UPDATE secrets
@@ -635,9 +1019,16 @@ pub async fn list(
     .fetch_all(&db.pool)
     .await?;
 
+    let links = links(db, ctx, project_id, None, None).await?;
+
     Ok(rows
         .into_iter()
         .map(|row| SecretSummary {
+            links: links
+                .iter()
+                .filter(|l| l.secret_id == row.id)
+                .map(Link::summary)
+                .collect(),
             id: row.id,
             key: row.key,
             note: row.note,
@@ -690,6 +1081,15 @@ pub async fn versions(
     .await?;
 
     if rows.is_empty() {
+        refuse_linked(
+            db,
+            ctx,
+            project_id,
+            environment_id,
+            key,
+            "its history is the source's; the link's own changes are in the audit trail",
+        )
+        .await?;
         return Err(AppError::NotFound);
     }
 
@@ -724,6 +1124,15 @@ pub async fn version_value(
     source_ip: Option<&str>,
 ) -> Result<String, AppError> {
     require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
+    refuse_linked(
+        db,
+        ctx,
+        project_id,
+        environment_id,
+        key,
+        "read its past values at the source",
+    )
+    .await?;
     let dek = project::data_key(db, ctx, project_id, master).await?;
     let ciphertext = archived_ciphertext(db, project_id, environment_id, key, version).await?;
 
@@ -788,6 +1197,15 @@ pub async fn rollback(
     ctx.require_role(Role::Member)?;
     project::get(db, ctx, project_id).await?;
     require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
+    refuse_linked(
+        db,
+        ctx,
+        project_id,
+        environment_id,
+        key,
+        "roll back the source instead",
+    )
+    .await?;
 
     let ciphertext = archived_ciphertext(db, project_id, environment_id, key, version).await?;
 
@@ -896,8 +1314,9 @@ async fn archived_ciphertext(
 }
 
 /// Delete a secret's values. With an environment, only that environment's
-/// current and archived values go, and the key itself only once no environment
-/// holds a value; without one, the key goes from every environment.
+/// current and archived values, or its link, go, and the key itself only once
+/// no environment holds a value or a link; without one, the key goes from
+/// every environment. A value that something links to is not deleted.
 ///
 /// Callers authorised for a single environment must pass it: a token allowed to
 /// write `dev` must not be able to erase `prod`.
@@ -914,15 +1333,41 @@ pub async fn delete(
     project::get(db, ctx, project_id).await?;
     require_unprotected(db, ctx, actor, project_id, environment_id).await?;
 
-    let deleted = match environment_id {
-        None => sqlx::query!(
-            "DELETE FROM secrets WHERE project_id = $1 AND key = $2",
-            project_id,
-            key
-        )
-        .execute(&db.pool)
+    // A value something links to is refused, naming the links. Deleting the
+    // key everywhere also removes its own links, so one of those pointing at
+    // another of its environments is no obstacle.
+    let linking: Vec<String> = links_into(db, ctx, project_id, environment_id, Some(key))
         .await?
-        .rows_affected(),
+        .into_iter()
+        .filter(|(p, k, _)| environment_id.is_some() || !(*p == project_id && k == key))
+        .map(|(_, _, link)| link)
+        .collect();
+    refuse_linked_to(key, &linking)?;
+    // Removing a link is a link change, with the same rule as creating one.
+    let own_links = links(db, ctx, project_id, environment_id, Some(key)).await?;
+    for link in &own_links {
+        require_link_admin(
+            db,
+            ctx,
+            actor,
+            link.source_project_id,
+            link.source_environment_id,
+        )
+        .await?;
+    }
+
+    let (deleted, values_deleted) = match environment_id {
+        None => {
+            let deleted = sqlx::query!(
+                "DELETE FROM secrets WHERE project_id = $1 AND key = $2",
+                project_id,
+                key
+            )
+            .execute(&db.pool)
+            .await?
+            .rows_affected();
+            (deleted, deleted)
+        }
         Some(environment_id) => {
             let mut tx = db.pool.begin().await?;
             let deleted = sqlx::query!(
@@ -946,17 +1391,29 @@ pub async fn delete(
             )
             .execute(&mut *tx)
             .await?;
+            let unlinked = sqlx::query(
+                r#"DELETE FROM secret_links l USING secrets s
+                   WHERE l.secret_id = s.id AND s.project_id = $1 AND s.key = $2
+                     AND l.environment_id = $3"#,
+            )
+            .bind(project_id)
+            .bind(key)
+            .bind(environment_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
             sqlx::query!(
                 r#"DELETE FROM secrets s
                    WHERE s.project_id = $1 AND s.key = $2
-                     AND NOT EXISTS (SELECT 1 FROM secret_values v WHERE v.secret_id = s.id)"#,
+                     AND NOT EXISTS (SELECT 1 FROM secret_values v WHERE v.secret_id = s.id)
+                     AND NOT EXISTS (SELECT 1 FROM secret_links l WHERE l.secret_id = s.id)"#,
                 project_id,
                 key
             )
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;
-            deleted
+            (deleted + unlinked, deleted)
         }
     };
 
@@ -964,18 +1421,174 @@ pub async fn delete(
         return Err(AppError::NotFound);
     }
 
-    audit::record(
+    for link in &own_links {
+        audit::record_link(
+            db,
+            Record {
+                org_id: ctx.org_id(),
+                actor,
+                action: AuditAction::SecretUnlinked,
+                project_id: Some(project_id),
+                environment_id: Some(link.environment_id),
+                secret_key: Some(key),
+                secret_version: None,
+                source_ip,
+            },
+            &[link.audit()],
+        )
+        .await;
+    }
+    if values_deleted > 0 {
+        audit::record(
+            db,
+            Record {
+                org_id: ctx.org_id(),
+                actor,
+                action: AuditAction::SecretDeleted,
+                project_id: Some(project_id),
+                environment_id,
+                secret_key: Some(key),
+                secret_version: None,
+                source_ip,
+            },
+        )
+        .await;
+    }
+
+    Ok(())
+}
+
+/// Link a key in one environment to a value in a project of the same
+/// organization: reads of the key return the source's current value, so a
+/// credential several apps use is stored and rotated once. Linking again
+/// points the link elsewhere.
+///
+/// Only a person who is an admin or owner and may read the source. The key
+/// must not hold a value of its own here (delete it first), and the source
+/// must be a value, not another link, so there are no chains.
+#[allow(clippy::too_many_arguments)]
+pub async fn link(
+    db: &Database,
+    ctx: &OrgContext,
+    actor: Principal,
+    project_id: Uuid,
+    environment_id: Uuid,
+    key: &str,
+    source_project_id: Uuid,
+    source_environment_id: Uuid,
+    source_key: &str,
+    source_ip: Option<&str>,
+) -> Result<(), AppError> {
+    require_link_admin(db, ctx, actor, source_project_id, source_environment_id).await?;
+    let key = validate_key(key).map_err(|e| AppError::Validation(e.to_string()))?;
+    // Both through the org filter: a project of another tenant is not found.
+    project::get(db, ctx, project_id).await?;
+    let source_project = project::get(db, ctx, source_project_id).await?;
+
+    let source: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT s.id FROM secret_values v
+           JOIN secrets s ON s.id = v.secret_id
+           WHERE s.project_id = $1 AND s.key = $2 AND v.environment_id = $3"#,
+    )
+    .bind(source_project_id)
+    .bind(source_key)
+    .bind(source_environment_id)
+    .fetch_optional(&db.pool)
+    .await?;
+    let Some(source_secret_id) = source else {
+        if let Some(chained) = link_at(
+            db,
+            ctx,
+            source_project_id,
+            source_environment_id,
+            source_key,
+        )
+        .await?
+        {
+            return Err(AppError::Validation(format!(
+                "{source_key} in {} is itself a link to {}; link to that instead",
+                source_project.slug,
+                chained.summary().source()
+            )));
+        }
+        return Err(AppError::Validation(format!(
+            "{source_key} has no value in that environment of {}",
+            source_project.slug
+        )));
+    };
+
+    let mut tx = db.pool.begin().await?;
+    let environment_ok: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM environments WHERE id = $1 AND project_id = $2")
+            .bind(environment_id)
+            .bind(project_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if environment_ok.is_none() {
+        return Err(AppError::NotFound);
+    }
+    // The same upsert `set` starts with, so the two serialize on the key.
+    let secret_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO secrets (project_id, key) VALUES ($1, $2)
+           ON CONFLICT (project_id, key) DO UPDATE SET updated_at = NOW()
+           RETURNING id"#,
+    )
+    .bind(project_id)
+    .bind(&key)
+    .fetch_one(&mut *tx)
+    .await?;
+    let has_value: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM secret_values WHERE secret_id = $1 AND environment_id = $2)",
+    )
+    .bind(secret_id)
+    .bind(environment_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if has_value {
+        return Err(AppError::Conflict(format!(
+            "{key} has its own value here; delete it first, then link"
+        )));
+    }
+    sqlx::query(
+        r#"INSERT INTO secret_links
+             (secret_id, environment_id, source_secret_id, source_environment_id,
+              created_by_kind, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT (secret_id, environment_id) DO UPDATE
+             SET source_secret_id = EXCLUDED.source_secret_id,
+                 source_environment_id = EXCLUDED.source_environment_id,
+                 created_at = NOW(),
+                 created_by_kind = EXCLUDED.created_by_kind,
+                 created_by = EXCLUDED.created_by"#,
+    )
+    .bind(secret_id)
+    .bind(environment_id)
+    .bind(source_secret_id)
+    .bind(source_environment_id)
+    .bind(actor.kind_str())
+    .bind(actor.id())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    audit::record_link(
         db,
         Record {
             org_id: ctx.org_id(),
             actor,
-            action: AuditAction::SecretDeleted,
+            action: AuditAction::SecretLinked,
             project_id: Some(project_id),
-            environment_id,
-            secret_key: Some(key),
+            environment_id: Some(environment_id),
+            secret_key: Some(&key),
             secret_version: None,
             source_ip,
         },
+        &[LinkedFrom {
+            key: key.clone(),
+            project_id: source_project_id,
+            environment_id: source_environment_id,
+            source_key: source_key.to_string(),
+        }],
     )
     .await;
 
@@ -1003,7 +1616,7 @@ pub async fn proxy_rules(
     project::get(db, ctx, project_id).await?;
     // Not shown to the caller, but used on their behalf: still a value.
     require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
-    let rows: Vec<(Uuid, String, bool, String, i32)> = sqlx::query_as(
+    let mut rows: Vec<(Uuid, String, bool, String, i32)> = sqlx::query_as(
         "SELECT s.id, s.key, s.proxy_approval, v.ciphertext, v.version FROM secrets s
          JOIN secret_values v ON v.secret_id = s.id
          WHERE s.project_id = $1 AND v.environment_id = $2 AND $3 = ANY(s.proxy_hosts)",
@@ -1013,6 +1626,21 @@ pub async fn proxy_rules(
     .bind(&metadata.host)
     .fetch_all(&db.pool)
     .await?;
+    // A link is proxied to its source's hosts, with its source's approval
+    // rule, and decrypted from the source; its ciphertext is left empty here.
+    let mut linked = Vec::new();
+    for link in links(db, ctx, project_id, Some(environment_id), None).await? {
+        if link.proxy_hosts.contains(&metadata.host) {
+            rows.push((
+                link.secret_id,
+                link.key.clone(),
+                link.proxy_approval,
+                String::new(),
+                0,
+            ));
+            linked.push(link);
+        }
+    }
     if rows.is_empty() {
         return Err(AppError::Unauthorized);
     }
@@ -1059,7 +1687,7 @@ pub async fn proxy_rules(
     }
     let mut rules = Vec::new();
     let mut dek = None;
-    for (mut rule, ciphertext, version) in used {
+    for (mut rule, ciphertext, mut version) in used {
         meter(
             db,
             ctx,
@@ -1076,30 +1704,35 @@ pub async fn proxy_rules(
             },
         )
         .await?;
-        if dek.is_none() {
-            dek = Some(project::data_key(db, ctx, project_id, master).await?);
+        let link = linked.iter().find(|l| l.key == rule.key);
+        if let Some(link) = link {
+            (rule.value, version) = link.decrypt(db, ctx, master).await?;
+        } else {
+            if dek.is_none() {
+                dek = Some(project::data_key(db, ctx, project_id, master).await?);
+            }
+            rule.value = decrypt_value(
+                &ciphertext,
+                dek.as_ref().unwrap(),
+                environment_id,
+                &rule.key,
+            )?;
         }
-        rule.value = decrypt_value(
-            &ciphertext,
-            dek.as_ref().unwrap(),
-            environment_id,
-            &rule.key,
-        )?;
         // Fail closed if usage cannot be recorded, just like plaintext reads.
-        audit::record_disclosure(
-            db,
-            Record {
-                org_id: ctx.org_id(),
-                actor,
-                action: AuditAction::SecretProxied,
-                project_id: Some(project_id),
-                environment_id: Some(environment_id),
-                secret_key: Some(&rule.key),
-                secret_version: Some(version),
-                source_ip,
-            },
-        )
-        .await?;
+        let entry = Record {
+            org_id: ctx.org_id(),
+            actor,
+            action: AuditAction::SecretProxied,
+            project_id: Some(project_id),
+            environment_id: Some(environment_id),
+            secret_key: Some(&rule.key),
+            secret_version: Some(version),
+            source_ip,
+        };
+        match link {
+            Some(link) => audit::record_linked_disclosure(db, entry, &link.audit()).await?,
+            None => audit::record_disclosure(db, entry).await?,
+        }
         rules.push(rule);
     }
     Ok(rules)
@@ -2100,5 +2733,755 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(value, "machine");
+    }
+
+    // ---- Linked secrets ----
+
+    /// An organization with an app project and a `shared` project, an owner
+    /// context, and the `prod` environment of each.
+    struct Linked {
+        ctx: OrgContext,
+        master: [u8; 32],
+        app: Uuid,
+        app_prod: Uuid,
+        shared: Uuid,
+        shared_prod: Uuid,
+    }
+
+    async fn linked_fixture(db: &Database) -> Linked {
+        let master = crypto::encryption::generate_key();
+        let owner = seed_user(db, "owner").await;
+        let team = org::create(db, owner, "Acme").await.unwrap();
+        let ctx = OrgContext::resolve(db, owner, team.id).await.unwrap();
+        let app = project::create(db, &ctx, "Smiet", None, &master)
+            .await
+            .unwrap()
+            .id;
+        let shared = project::create(db, &ctx, "Shared", None, &master)
+            .await
+            .unwrap()
+            .id;
+        let prod = |project| {
+            let ctx = &ctx;
+            async move {
+                project::environment_by_slug(db, ctx, project, "prod")
+                    .await
+                    .unwrap()
+                    .id
+            }
+        };
+        let (app_prod, shared_prod) = (prod(app).await, prod(shared).await);
+        set(
+            db,
+            &ctx,
+            Principal::User(owner),
+            shared,
+            shared_prod,
+            "SMTP_PASSWORD",
+            "first",
+            &master,
+            None,
+        )
+        .await
+        .unwrap();
+        Linked {
+            ctx,
+            master,
+            app,
+            app_prod,
+            shared,
+            shared_prod,
+        }
+    }
+
+    impl Linked {
+        fn owner(&self) -> Principal {
+            Principal::User(self.ctx.user_id())
+        }
+
+        /// Link `key` in app/prod to shared/prod:SMTP_PASSWORD.
+        async fn link(&self, db: &Database, key: &str) -> Result<(), AppError> {
+            link(
+                db,
+                &self.ctx,
+                self.owner(),
+                self.app,
+                self.app_prod,
+                key,
+                self.shared,
+                self.shared_prod,
+                "SMTP_PASSWORD",
+                None,
+            )
+            .await
+        }
+    }
+
+    #[sqlx::test]
+    async fn a_link_reads_the_source_and_follows_its_rotation(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let f = linked_fixture(&db).await;
+        // The key may differ from the source's.
+        f.link(&db, "MAIL_PASSWORD").await.unwrap();
+        set(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.app,
+            f.app_prod,
+            "OWN",
+            "mine",
+            &f.master,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let get_it = || {
+            get(
+                &db,
+                &f.ctx,
+                f.owner(),
+                f.app,
+                f.app_prod,
+                "MAIL_PASSWORD",
+                &f.master,
+                None,
+            )
+        };
+        assert_eq!(get_it().await.unwrap(), "first");
+        let exported = export(&db, &f.ctx, f.owner(), f.app, f.app_prod, &f.master, None)
+            .await
+            .unwrap();
+        assert_eq!(exported.len(), 2);
+        assert_eq!(exported["MAIL_PASSWORD"], "first");
+        assert_eq!(exported["OWN"], "mine");
+
+        // Rotated once, at the source; the app reads the new value.
+        set(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.shared,
+            f.shared_prod,
+            "SMTP_PASSWORD",
+            "second",
+            &f.master,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(get_it().await.unwrap(), "second");
+
+        // Nothing was copied into the app project.
+        let copied: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM secret_values v JOIN secrets s ON s.id = v.secret_id \
+             WHERE s.project_id = $1",
+        )
+        .bind(f.app)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(copied, 1, "only OWN holds a value in the app");
+
+        // The listing names the source and holds no value.
+        let listed = list(&db, &f.ctx, f.app).await.unwrap();
+        let linked = listed.iter().find(|s| s.key == "MAIL_PASSWORD").unwrap();
+        assert!(linked.set_in.is_empty());
+        assert_eq!(linked.links.len(), 1);
+        assert_eq!(linked.links[0].environment_id, f.app_prod);
+        assert_eq!(linked.links[0].source(), "shared/prod:SMTP_PASSWORD");
+        assert!(!format!("{listed:?}").contains("second"));
+    }
+
+    #[sqlx::test]
+    async fn an_identity_scoped_to_the_app_reads_through_the_link_but_not_the_source(pool: PgPool) {
+        use crate::server::api_auth::{Caller, MachineAuth};
+        use enveil_core::identity::{Capability, Scope};
+
+        let db = Database::from_pool(pool);
+        let f = linked_fixture(&db).await;
+        f.link(&db, "SMTP_PASSWORD").await.unwrap();
+        let minted = machine_identity::create(
+            &db,
+            &f.ctx,
+            "smiet-sync",
+            &[Scope {
+                project_id: f.app,
+                environment_id: Some(f.app_prod),
+                capability: Capability::Read,
+            }],
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let (identity, org) = machine_identity::authenticate(&db, &minted.token)
+            .await
+            .unwrap();
+        let caller = Caller::Machine(Box::new(MachineAuth { identity, org }));
+
+        // The front ends' scope check: the source project does not exist for it.
+        assert!(matches!(
+            crate::server::access::environment_for(
+                &db,
+                &caller,
+                "shared",
+                "prod",
+                Capability::Read
+            )
+            .await,
+            Err(AppError::NotFound)
+        ));
+        let (app, prod) =
+            crate::server::access::environment_for(&db, &caller, "smiet", "prod", Capability::Read)
+                .await
+                .unwrap();
+        let value = get(
+            &db,
+            caller.org(),
+            caller.principal(),
+            app.id,
+            prod.id,
+            "SMTP_PASSWORD",
+            &f.master,
+            Some("203.0.113.9"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(value, "first");
+        let exported = export(
+            &db,
+            caller.org(),
+            caller.principal(),
+            app.id,
+            prod.id,
+            &f.master,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(exported["SMTP_PASSWORD"], "first");
+
+        // Recorded against the app's environment, with the source named...
+        let (project_id, environment_id, linked_from): (Uuid, Uuid, serde_json::Value) =
+            sqlx::query_as(
+                "SELECT project_id, environment_id, linked_from FROM audit_events \
+                 WHERE action = 'secret_read'",
+            )
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!((project_id, environment_id), (f.app, f.app_prod));
+        assert_eq!(
+            linked_from,
+            serde_json::json!([{
+                "key": "SMTP_PASSWORD",
+                "project_id": f.shared,
+                "environment_id": f.shared_prod,
+                "source_key": "SMTP_PASSWORD",
+            }])
+        );
+        // ...so "who has read it" finds both reads under the source too.
+        let readers = audit::readers_of(&db, &f.ctx, f.shared, "SMTP_PASSWORD", 50)
+            .await
+            .unwrap();
+        assert_eq!(readers.len(), 2);
+        assert!(
+            readers
+                .iter()
+                .all(|r| r.actor == caller.principal() && r.project_id == Some(f.app))
+        );
+    }
+
+    #[sqlx::test]
+    async fn only_a_person_who_is_an_admin_can_link(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let f = linked_fixture(&db).await;
+
+        let member = seed_user(&db, "member").await;
+        org::add_member(&db, f.ctx.org_id(), member, Role::Member)
+            .await
+            .unwrap();
+        let member_ctx = OrgContext::resolve(&db, member, f.ctx.org_id())
+            .await
+            .unwrap();
+        // shared/dev is not protected, so this is the role alone refusing.
+        let shared_dev = project::environment_by_slug(&db, &f.ctx, f.shared, "dev")
+            .await
+            .unwrap()
+            .id;
+        set(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.shared,
+            shared_dev,
+            "SMTP_PASSWORD",
+            "dev",
+            &f.master,
+            None,
+        )
+        .await
+        .unwrap();
+        let app_dev = project::environment_by_slug(&db, &f.ctx, f.app, "dev")
+            .await
+            .unwrap()
+            .id;
+        let by_member = link(
+            &db,
+            &member_ctx,
+            Principal::User(member),
+            f.app,
+            app_dev,
+            "SMTP_PASSWORD",
+            f.shared,
+            shared_dev,
+            "SMTP_PASSWORD",
+            None,
+        )
+        .await;
+        assert!(
+            matches!(by_member, Err(AppError::Forbidden(_))),
+            "{by_member:?}"
+        );
+
+        // A machine identity minted by the owner carries the owner's context,
+        // and is still refused.
+        let agent = machine_identity::create(
+            &db,
+            &f.ctx,
+            "agent",
+            &[enveil_core::identity::Scope {
+                project_id: f.app,
+                environment_id: None,
+                capability: enveil_core::identity::Capability::Write,
+            }],
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .identity
+        .id;
+        let by_machine = link(
+            &db,
+            &f.ctx,
+            Principal::Machine(agent),
+            f.app,
+            f.app_prod,
+            "SMTP_PASSWORD",
+            f.shared,
+            f.shared_prod,
+            "SMTP_PASSWORD",
+            None,
+        )
+        .await;
+        assert!(
+            matches!(by_machine, Err(AppError::Forbidden(_))),
+            "{by_machine:?}"
+        );
+
+        let links: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM secret_links")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(links, 0);
+    }
+
+    #[sqlx::test]
+    async fn a_link_to_a_link_or_to_another_organization_is_refused(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let f = linked_fixture(&db).await;
+        f.link(&db, "SMTP_PASSWORD").await.unwrap();
+
+        // No chains: app/prod:SMTP_PASSWORD is a link, not a value.
+        let other = project::create(&db, &f.ctx, "Entitle", None, &f.master)
+            .await
+            .unwrap()
+            .id;
+        let other_prod = project::environment_by_slug(&db, &f.ctx, other, "prod")
+            .await
+            .unwrap()
+            .id;
+        let chained = link(
+            &db,
+            &f.ctx,
+            f.owner(),
+            other,
+            other_prod,
+            "SMTP_PASSWORD",
+            f.app,
+            f.app_prod,
+            "SMTP_PASSWORD",
+            None,
+        )
+        .await;
+        match chained {
+            Err(AppError::Validation(message)) => {
+                assert!(message.contains("shared/prod:SMTP_PASSWORD"), "{message}")
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+
+        // Another organization's project is not found, from either end.
+        let outsider = seed_user(&db, "outsider").await;
+        let foreign = org::create(&db, outsider, "Other").await.unwrap();
+        let foreign_ctx = OrgContext::resolve(&db, outsider, foreign.id)
+            .await
+            .unwrap();
+        let theirs = project::create(&db, &foreign_ctx, "Theirs", None, &f.master)
+            .await
+            .unwrap()
+            .id;
+        let theirs_prod = project::environment_by_slug(&db, &foreign_ctx, theirs, "prod")
+            .await
+            .unwrap()
+            .id;
+        let into_foreign = link(
+            &db,
+            &foreign_ctx,
+            Principal::User(outsider),
+            theirs,
+            theirs_prod,
+            "SMTP_PASSWORD",
+            f.shared,
+            f.shared_prod,
+            "SMTP_PASSWORD",
+            None,
+        )
+        .await;
+        assert!(
+            matches!(into_foreign, Err(AppError::NotFound)),
+            "{into_foreign:?}"
+        );
+        let from_foreign = link(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.app,
+            f.app_prod,
+            "OTHER",
+            theirs,
+            theirs_prod,
+            "SMTP_PASSWORD",
+            None,
+        )
+        .await;
+        assert!(
+            matches!(from_foreign, Err(AppError::NotFound)),
+            "{from_foreign:?}"
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_linked_key_takes_no_value_history_or_rollback_of_its_own(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let f = linked_fixture(&db).await;
+        f.link(&db, "SMTP_PASSWORD").await.unwrap();
+
+        let refused = set(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.app,
+            f.app_prod,
+            "SMTP_PASSWORD",
+            "overwrite",
+            &f.master,
+            None,
+        )
+        .await;
+        match refused {
+            Err(AppError::Conflict(message)) => {
+                assert!(message.contains("shared/prod:SMTP_PASSWORD"), "{message}")
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert!(matches!(
+            versions(&db, &f.ctx, f.app, f.app_prod, "SMTP_PASSWORD").await,
+            Err(AppError::Conflict(_))
+        ));
+        assert!(matches!(
+            rollback(
+                &db,
+                &f.ctx,
+                f.owner(),
+                f.app,
+                f.app_prod,
+                "SMTP_PASSWORD",
+                1,
+                None
+            )
+            .await,
+            Err(AppError::Conflict(_))
+        ));
+        assert!(matches!(
+            set_proxy_hosts(&db, &f.ctx, f.owner(), f.app, "SMTP_PASSWORD", &[], None).await,
+            Err(AppError::Conflict(_))
+        ));
+        // And a link is not laid over a value: delete the value first.
+        assert!(matches!(
+            link(
+                &db,
+                &f.ctx,
+                f.owner(),
+                f.shared,
+                f.shared_prod,
+                "SMTP_PASSWORD",
+                f.shared,
+                f.shared_prod,
+                "SMTP_PASSWORD",
+                None
+            )
+            .await,
+            Err(AppError::Conflict(_))
+        ));
+        // The source is untouched.
+        assert_eq!(
+            get(
+                &db,
+                &f.ctx,
+                f.owner(),
+                f.shared,
+                f.shared_prod,
+                "SMTP_PASSWORD",
+                &f.master,
+                None
+            )
+            .await
+            .unwrap(),
+            "first"
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_linked_source_cannot_be_deleted_and_unlinking_leaves_it(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let f = linked_fixture(&db).await;
+        f.link(&db, "SMTP_PASSWORD").await.unwrap();
+
+        for environment in [Some(f.shared_prod), None] {
+            match delete(
+                &db,
+                &f.ctx,
+                f.owner(),
+                f.shared,
+                environment,
+                "SMTP_PASSWORD",
+                None,
+            )
+            .await
+            {
+                Err(AppError::Conflict(message)) => {
+                    assert!(message.contains("smiet/prod:SMTP_PASSWORD"), "{message}")
+                }
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+        }
+        match project::delete(&db, &f.ctx, f.shared).await {
+            Err(AppError::Conflict(message)) => {
+                assert!(message.contains("smiet/prod:SMTP_PASSWORD"), "{message}")
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+
+        // Unlinking removes the link only.
+        delete(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.app,
+            Some(f.app_prod),
+            "SMTP_PASSWORD",
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            get(
+                &db,
+                &f.ctx,
+                f.owner(),
+                f.app,
+                f.app_prod,
+                "SMTP_PASSWORD",
+                &f.master,
+                None
+            )
+            .await,
+            Err(AppError::NotFound)
+        ));
+        assert_eq!(
+            get(
+                &db,
+                &f.ctx,
+                f.owner(),
+                f.shared,
+                f.shared_prod,
+                "SMTP_PASSWORD",
+                &f.master,
+                None
+            )
+            .await
+            .unwrap(),
+            "first"
+        );
+        assert!(list(&db, &f.ctx, f.app).await.unwrap().is_empty());
+
+        // Both ends of the standing grant are on the record, naming the source.
+        let rows: Vec<(String, Uuid, Uuid, serde_json::Value)> = sqlx::query_as(
+            "SELECT action, project_id, environment_id, linked_from FROM audit_events \
+             WHERE action IN ('secret_linked', 'secret_unlinked') ORDER BY occurred_at",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        let source = serde_json::json!([{
+            "key": "SMTP_PASSWORD",
+            "project_id": f.shared,
+            "environment_id": f.shared_prod,
+            "source_key": "SMTP_PASSWORD",
+        }]);
+        assert_eq!(
+            rows,
+            vec![
+                ("secret_linked".into(), f.app, f.app_prod, source.clone()),
+                ("secret_unlinked".into(), f.app, f.app_prod, source),
+            ]
+        );
+
+        // With the link gone, the source can go.
+        delete(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.shared,
+            None,
+            "SMTP_PASSWORD",
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[sqlx::test]
+    async fn a_dangling_link_fails_the_read_and_the_whole_export(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let f = linked_fixture(&db).await;
+        f.link(&db, "SMTP_PASSWORD").await.unwrap();
+        set(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.app,
+            f.app_prod,
+            "OWN",
+            "mine",
+            &f.master,
+            None,
+        )
+        .await
+        .unwrap();
+
+        // The foreign key keeps the source from going...
+        assert!(
+            sqlx::query("DELETE FROM secret_values WHERE environment_id = $1")
+                .bind(f.shared_prod)
+                .execute(&db.pool)
+                .await
+                .is_err()
+        );
+        // ...so take it away to see that a dangling link is an error, not an
+        // empty value or a missing key.
+        sqlx::query("ALTER TABLE secret_links DROP CONSTRAINT secret_links_source_secret_id_source_environment_id_fkey")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM secret_values WHERE environment_id = $1")
+            .bind(f.shared_prod)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+
+        let read = get(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.app,
+            f.app_prod,
+            "SMTP_PASSWORD",
+            &f.master,
+            None,
+        )
+        .await;
+        match read {
+            Err(AppError::Conflict(message)) => assert!(
+                message.contains("SMTP_PASSWORD") && message.contains("shared/prod"),
+                "{message}"
+            ),
+            other => panic!("expected an error, got {other:?}"),
+        }
+        // What `k8s-sync` reads: it must fail, not write a Secret without the key.
+        assert!(matches!(
+            export(&db, &f.ctx, f.owner(), f.app, f.app_prod, &f.master, None).await,
+            Err(AppError::Conflict(_))
+        ));
+    }
+
+    #[sqlx::test]
+    async fn the_proxy_injects_a_link_with_its_sources_hosts(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let f = linked_fixture(&db).await;
+        set_proxy_hosts(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.shared,
+            "SMTP_PASSWORD",
+            &["smtp.example.test".into()],
+            None,
+        )
+        .await
+        .unwrap();
+        f.link(&db, "SMTP_PASSWORD").await.unwrap();
+
+        let nonce = enveil_proxy::relay::nonce();
+        let placeholder = enveil_proxy::relay::placeholder("SMTP_PASSWORD", &nonce);
+        let meta = enveil_proxy::relay::Metadata {
+            host: "smtp.example.test".into(),
+            method: "GET".into(),
+            target: "/".into(),
+            nonce,
+            headers: vec![(
+                "authorization".into(),
+                format!("Bearer {placeholder}").into_bytes(),
+            )],
+        };
+        let req = meta.request().unwrap();
+        let rules = proxy_rules(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.app,
+            f.app_prod,
+            &f.master,
+            &meta,
+            &req,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].value, "first");
+        let linked_from: serde_json::Value = sqlx::query_scalar(
+            "SELECT linked_from FROM audit_events WHERE action = 'secret_proxied'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(linked_from[0]["project_id"], serde_json::json!(f.shared));
     }
 }

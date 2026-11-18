@@ -36,11 +36,25 @@ pub struct Record<'a> {
     pub source_ip: Option<&'a str>,
 }
 
+/// A key of the audited environment that is a link, and where it points.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LinkedFrom {
+    pub key: String,
+    pub project_id: Uuid,
+    pub environment_id: Uuid,
+    pub source_key: String,
+}
+
 /// Append an event. Never fails the operation it describes.
 pub async fn record(db: &Database, entry: Record<'_>) {
+    record_link(db, entry, &[]).await
+}
+
+/// [`record`] for an action on a link, naming the link it concerns.
+pub async fn record_link(db: &Database, entry: Record<'_>, linked: &[LinkedFrom]) {
     let action = entry.action.as_db_str();
     let org_id = entry.org_id;
-    if let Err(error) = insert(db, entry, None).await {
+    if let Err(error) = insert(db, entry, None, linked).await {
         tracing::error!(
             %error,
             action,
@@ -53,27 +67,40 @@ pub async fn record(db: &Database, entry: Record<'_>) {
 /// Append the event for a disclosure, or fail: the caller must not hand out
 /// the value unless this returned `Ok`.
 pub async fn record_disclosure(db: &Database, entry: Record<'_>) -> Result<(), AppError> {
-    disclose(db, entry, None).await
+    disclose(db, entry, None, &[]).await
+}
+
+/// [`record_disclosure`] for a value read through a link, naming its source so
+/// [`readers_of`] finds the read under the source too.
+pub async fn record_linked_disclosure(
+    db: &Database,
+    entry: Record<'_>,
+    linked: &LinkedFrom,
+) -> Result<(), AppError> {
+    disclose(db, entry, None, std::slice::from_ref(linked)).await
 }
 
 /// [`record_disclosure`] for a bulk export, naming every key it carried so
 /// [`readers_of`] finds the export under each of them.
+/// `linked` names the keys among them that were read through a link.
 pub async fn record_export(
     db: &Database,
     entry: Record<'_>,
     keys: &[String],
+    linked: &[LinkedFrom],
 ) -> Result<(), AppError> {
-    disclose(db, entry, Some(keys)).await
+    disclose(db, entry, Some(keys), linked).await
 }
 
 async fn disclose(
     db: &Database,
     entry: Record<'_>,
     keys: Option<&[String]>,
+    linked: &[LinkedFrom],
 ) -> Result<(), AppError> {
     let action = entry.action.as_db_str();
     let org_id = entry.org_id;
-    insert(db, entry, keys).await.map_err(|error| {
+    insert(db, entry, keys, linked).await.map_err(|error| {
         tracing::error!(
             %error,
             action,
@@ -88,12 +115,14 @@ async fn insert(
     db: &Database,
     entry: Record<'_>,
     disclosed_keys: Option<&[String]>,
+    linked: &[LinkedFrom],
 ) -> Result<(), sqlx::Error> {
+    let linked = (!linked.is_empty()).then_some(sqlx::types::Json(linked));
     sqlx::query(
         r#"INSERT INTO audit_events
              (org_id, actor_kind, actor_id, action, project_id, environment_id, secret_key,
-              secret_version, source_ip, disclosed_keys)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::TEXT::INET, $10)"#,
+              secret_version, source_ip, disclosed_keys, linked_from)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::TEXT::INET, $10, $11)"#,
     )
     .bind(entry.org_id)
     .bind(entry.actor.kind_str())
@@ -105,6 +134,7 @@ async fn insert(
     .bind(entry.secret_version)
     .bind(entry.source_ip)
     .bind(disclosed_keys)
+    .bind(linked)
     .execute(&db.pool)
     .await?;
     Ok(())
@@ -169,13 +199,18 @@ pub async fn readers_of(
                   host(a.source_ip) as "source_ip?", a.occurred_at as "occurred_at: Ts"
            FROM audit_events a
            JOIN projects p ON p.id = a.project_id
-           WHERE a.org_id = $1 AND a.project_id = $2 AND p.org_id = $1
-             AND ((a.action = 'secret_read' AND a.secret_key = $3)
-                  -- An export from before `disclosed_keys` may have carried
-                  -- it; an incident list that leaves out a possible reader
-                  -- is the worse mistake.
-                  OR (a.action = 'environment_exported'
-                      AND (a.disclosed_keys IS NULL OR $3 = ANY(a.disclosed_keys))))
+           WHERE a.org_id = $1 AND p.org_id = $1
+             AND ((a.project_id = $2
+                   AND ((a.action = 'secret_read' AND a.secret_key = $3)
+                        -- An export from before `disclosed_keys` may have
+                        -- carried it; an incident list that leaves out a
+                        -- possible reader is the worse mistake.
+                        OR (a.action = 'environment_exported'
+                            AND (a.disclosed_keys IS NULL OR $3 = ANY(a.disclosed_keys)))))
+                  -- Read in another project through a link to this key.
+                  OR (a.action IN ('secret_read', 'environment_exported')
+                      AND a.linked_from @> jsonb_build_array(
+                            jsonb_build_object('project_id', $2::uuid, 'source_key', $3::text))))
            ORDER BY a.occurred_at DESC
            LIMIT $4"#,
         ctx.org_id(),

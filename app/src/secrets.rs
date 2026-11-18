@@ -54,6 +54,16 @@ pub struct SecretInfo {
     pub proxy_approval: bool,
     /// RFC 3339, when the credential lapses.
     pub expires_at: Option<String>,
+    /// Environments where the key is a link to a value in another project.
+    pub links: Vec<LinkInfo>,
+}
+
+/// One environment where a key is a link. Never the value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkInfo {
+    pub environment_id: String,
+    /// `project/environment:KEY`, where reads take the value from.
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -290,6 +300,14 @@ pub async fn list_secrets(
             proxy_hosts: s.proxy_hosts,
             proxy_approval: s.proxy_approval,
             expires_at: s.expires_at.map(|t| t.to_rfc3339()),
+            links: s
+                .links
+                .iter()
+                .map(|l| LinkInfo {
+                    environment_id: l.environment_id.to_string(),
+                    source: l.source(),
+                })
+                .collect(),
         })
         .collect())
 }

@@ -110,9 +110,9 @@ enveil identity revoke <id>
 Agents reach the same store over MCP. Point an MCP client at `/mcp` with a
 machine identity token; the tools are `whoami`, `list_projects`,
 `list_environments`, `list_secrets`, `get_secret`, `set_secret`,
-`export_environment`, `secret_history`, `rollback_secret`,
-`trust_policy_list` and `trust_policy_create`; the last two take a person's
-credential, and creating a policy needs an admin or owner. Tool
+`export_environment`, `secret_history`, `rollback_secret`, `link_secret`,
+`trust_policy_list` and `trust_policy_create`; the last three take a person's
+credential, and creating a link or a policy needs an admin or owner. Tool
 descriptions say which calls disclose credentials and that they are attributed,
 so a model can prefer the ones that do not. A project the identity holds no
 scope for is reported as absent rather than forbidden, so an agent cannot map
@@ -279,6 +279,29 @@ exits non-zero and leaves the Secret as it was. A CronJob, its service account
 and a Role limited to that one Secret and Deployment are in
 [`deploy/kubernetes/enveil-sync.yaml`](deploy/kubernetes/enveil-sync.yaml); the
 image is built by [`crates/enveil-cli/Dockerfile`](crates/enveil-cli/Dockerfile).
+
+A value several apps use, an SMTP password or a backup bucket key, can live
+once in a project of its own (by convention one called `shared`) and be linked
+into each app's environment instead of copied:
+
+```sh
+enveil link SMTP_PASSWORD -p smiet -e prod --from shared        # shared/prod:SMTP_PASSWORD
+enveil link MAIL_PASS -p entitle -e prod --from shared/prod:SMTP_PASSWORD
+```
+
+Reads of the linked key (`get`, `pull`, `run`, `k8s-sync`, the MCP tools, the
+token API) return the source's current value, so a rotation happens once. The
+workload identity stays scoped to its own project and environment: it reads
+the value through the link, not the `shared` project. Nothing is inherited, so
+a key in `shared` that no app links to reaches no workload. `list` shows the
+link and its source, never a value. Creating a link needs an admin or owner
+with a person's login, since a link is a standing grant; it is recorded
+(`secret_linked`), as is removing it with `enveil delete` (`secret_unlinked`).
+A read through a link is recorded against the app's environment with the
+source named, and "who has read this" on the source finds it. `set` on a
+linked key is refused; change the value at the source. A source value that is
+still linked to cannot be deleted, and the refusal lists the links. A link
+points at a value, never at another link, and never across organizations.
 
 Where the CLI gets its credential, first match wins: `ENVEIL_TOKEN`, then
 `ENVEIL_OIDC_TOKEN_FILE`, then the `enveil login` keychain entry, then GitHub

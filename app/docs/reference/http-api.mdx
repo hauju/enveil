@@ -72,7 +72,7 @@ Some calls return secret values. Those are recorded in the audit trail against t
 | `GET …/versions/{version}` | yes | yes, metered |
 | `GET …/export` | yes | yes, metered per secret |
 | `GET …/manifest` | yes | yes, metered per secret |
-| `PUT` / `DELETE …/secrets/{key}`, `POST …/rollback`, `PUT …/proxy-hosts` | no | yes |
+| `PUT` / `DELETE …/secrets/{key}`, `PUT …/link`, `POST …/rollback`, `PUT …/proxy-hosts` | no | yes |
 | `POST` / `DELETE /api/v1/identities` | no | yes |
 | `GET …/secrets`, `GET …/versions`, `GET /projects`, `GET …/environments`, `GET /whoami` | no | no |
 
@@ -173,7 +173,7 @@ Paths below are under `/api/v1/projects/{project}/environments/{environment}` un
 
 ### `GET …/secrets`
 
-Key names and metadata for the secrets that have a value in this environment. No values. Needs `read`.
+Key names and metadata for the secrets that have a value, or are a link, in this environment. No values. Needs `read`. A linked key carries `link`, its source as `project/environment:KEY`, and the source's proxy hosts, approval and expiry.
 
 ```bash
 curl -H "Authorization: Bearer $ENVEIL_TOKEN" \
@@ -181,8 +181,11 @@ curl -H "Authorization: Bearer $ENVEIL_TOKEN" \
 ```
 
 ```json
-[{ "key": "STRIPE_SECRET_KEY", "note": null, "proxy_hosts": ["api.stripe.com"], "expires_at": null }]
+[{ "key": "STRIPE_SECRET_KEY", "note": null, "proxy_hosts": ["api.stripe.com"], "expires_at": null },
+ { "key": "SMTP_PASSWORD", "note": null, "proxy_hosts": [], "expires_at": null, "link": "shared/prod:SMTP_PASSWORD" }]
 ```
+
+Reads of a linked key (`export`, `manifest`, `secrets/{key}`, the proxy) return the source's current value and are recorded against this environment with the source named. A link whose source cannot be read fails the whole export rather than leaving the key out.
 
 ### `GET …/export`
 
@@ -229,9 +232,27 @@ curl -X PUT -H "Authorization: Bearer $ENVEIL_TOKEN" -H "Content-Type: applicati
 { "version": 4 }
 ```
 
+`PUT` on a linked key is refused with `409 conflict` naming the source; change the value there.
+
+### `PUT …/secrets/{key}/link`
+
+Make the key a link to a value in another project of the organization. Needs `write` here, `read` on the source, and a person's credential of an admin or owner: a link lets whoever reads this environment read the source. The key must not hold its own value here, and the source must be a value, not a link. Recorded as `secret_linked`. Returns `204`.
+
+| Field | Type | |
+| --- | --- | --- |
+| `project` | string | required, the source project's slug |
+| `environment` | string | optional, defaults to this environment's slug |
+| `key` | string | optional, defaults to this key |
+
+```bash
+curl -X PUT -H "Authorization: Bearer $ENVEIL_TOKEN" -H "Content-Type: application/json" \
+  -d '{"project": "shared"}' \
+  https://enveil.oxidt.com/api/v1/projects/smiet/environments/prod/secrets/SMTP_PASSWORD/link
+```
+
 ### `DELETE …/secrets/{key}`
 
-Remove the value in this environment only; `write` on `dev` does not reach `prod`. Needs `write` and role Member or above. Recorded. Returns `204`.
+Remove the value in this environment only; `write` on `dev` does not reach `prod`. Needs `write` and role Member or above. Recorded. Returns `204`. On a linked key, removes the link (admin or owner, recorded as `secret_unlinked`) and leaves the source alone. A value that something links to is refused with `409 conflict`, listing the links.
 
 ```bash
 curl -X DELETE -H "Authorization: Bearer $ENVEIL_TOKEN" \

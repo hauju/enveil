@@ -108,7 +108,7 @@ These fetch names and metadata only. They disclose nothing and cost no read budg
 | --- | --- |
 | `projects` | Projects this credential can reach: slug and name. Runs anywhere. |
 | `environments` | Environments of the project: slug, name, and `protected` on [protected](/docs/concepts/projects-and-environments#protected-environments) ones. |
-| `list` | Key names in the environment, with allowed hosts, note and expiry date when set. |
+| `list` | Key names in the environment, with allowed hosts, note and expiry date when set. A linked key shows its source as `linked to project/environment:KEY`. |
 | `history KEY` | Every version of `KEY`: number, time, who wrote it, which one is current. |
 | `whoami` | Who this credential is (user or machine identity), how it authenticated, organization, role, scopes, expiry and read limits. Runs anywhere; use it first when unsure what you may do. |
 
@@ -149,9 +149,23 @@ enveil set STRIPE_SECRET_KEY --hosts api.stripe.com,files.stripe.com
 - `--expires` takes RFC 3339 or a span from now: `30d`, `12w`, `1y`. Owners are emailed a week before and once it has passed. `--no-expiry` clears it. An expiry belongs to the key in every environment, so both need write access to the whole project; a token scoped to one environment is refused and the value is not written either.
 - `--hosts` (comma-separated) also replaces the hosts `run --proxy` may send the secret to.
 
+### `link KEY --from PROJECT[/ENV][:KEY]`
+
+Make `KEY` in this environment a link to a value in another project of the organization, usually one called `shared`. Reads (`get`, `pull`, `run`, `k8s-sync`) then return the source's current value, so a value several apps use is stored and rotated once. The environment and key in `--from` default to this environment and `KEY`.
+
+```sh
+enveil link SMTP_PASSWORD -p smiet -e prod --from shared             # shared/prod:SMTP_PASSWORD
+enveil link MAIL_PASS -p entitle -e prod --from shared/prod:SMTP_PASSWORD
+```
+
+- Anyone who may read this environment reads the value through the link, without access to the source project. So creating a link needs an admin or owner, with a person's login (a machine identity is refused), and is recorded as `secret_linked`.
+- `KEY` must not hold its own value here: delete it first. The source must be a value, not another link. Linking again points the link elsewhere.
+- A linked key has no value or history of its own: `set`, `history` and `rollback` on it are refused and name the source. Its proxy hosts, approval and expiry are the source's.
+- A source value that something links to cannot be deleted; the refusal lists the links. Neither can its project.
+
 ### `delete KEY`
 
-Delete the secret from this environment, together with its history there.
+Delete the secret from this environment, together with its history there. On a linked key, remove the link (an admin or owner, recorded as `secret_unlinked`); the source is not touched.
 
 ### `rollback KEY VERSION`
 

@@ -9,8 +9,8 @@ use dioxus::prelude::*;
 use dioxus_free_icons::{
     Icon,
     icons::ld_icons::{
-        LdArrowRight, LdEye, LdEyeOff, LdFolderLock, LdHistory, LdLock, LdLockOpen, LdPencil,
-        LdPlus, LdSettings,
+        LdArrowRight, LdEye, LdEyeOff, LdFolderLock, LdHistory, LdLink, LdLock, LdLockOpen,
+        LdPencil, LdPlus, LdSettings,
     },
 };
 
@@ -399,7 +399,7 @@ fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
                                         " "
                                     }
                                     span { class: "font-normal text-base-content/60",
-                                        "{list.iter().filter(|s| s.set_in.contains(&environment.id)).count()}/{list.len()}"
+                                        "{list.iter().filter(|s| s.set_in.contains(&environment.id) || s.links.iter().any(|l| l.environment_id == environment.id)).count()}/{list.len()}"
                                     }
                                 }
                             }
@@ -647,12 +647,29 @@ fn SecretRow(
                     p { class: "text-xs {tone}", "{label}" }
                 }
             }
-            for env in environments {
+            for (env, link) in environments.into_iter().map(|e| { let link = secret.links.iter().find(|l| l.environment_id == e.id).cloned(); (e, link) }) {
                 td { "data-label": "{env.name}",
                     // A revealed value flows as text, so the hide and edit buttons trail its
                     // last line instead of dropping onto a line of their own.
                     div { class: if revealed().is_some_and(|(id, _)| id == env.id) { "secret-value min-w-0 leading-6 space-x-1" } else { "flex flex-wrap items-center gap-1 min-w-0" },
-                        if env.locked() {
+                        // A link shows where its value lives; reading it reads the source,
+                        // and it is changed there, so it has no edit button here.
+                        if let Some(link) = &link {
+                            span { class: "inline-flex items-center gap-1 text-xs text-base-content/70 [overflow-wrap:anywhere]", title: "Linked: reads return the value of {link.source}",
+                                Icon { icon: LdLink, width: 12, height: 12 }
+                                "{link.source}"
+                            }
+                            if !env.locked() {
+                                if revealed().is_some_and(|(id, _)| id == env.id) {
+                                    code { class: "font-mono text-xs break-all", {revealed().map(|(_, value)| value).unwrap_or_default()} }
+                                    button { class: "btn btn-ghost btn-xs btn-square", title: "Hide", aria_label: format!("Hide {} in {}", secret.key, env.name), onclick: move |_| revealed.set(None),
+                                        Icon { icon: LdEyeOff, width: 14, height: 14 }
+                                    }
+                                } else {
+                                    RevealButton { project_id: project_id.clone(), secret_key: secret.key.clone(), environment_id: env.id.clone(), revealed }
+                                }
+                            }
+                        } else if env.locked() {
                             if secret.set_in.contains(&env.id) {
                                 span { class: "font-mono text-sm text-base-content/60", "aria-hidden": "true", "••••••" }
                             } else { span { class: "text-sm text-base-content/40", "aria-hidden": "true", "—" } }
@@ -667,7 +684,7 @@ fn SecretRow(
                                 RevealButton { project_id: project_id.clone(), secret_key: secret.key.clone(), environment_id: env.id.clone(), revealed }
                             }
                         } else { span { class: "text-sm text-base-content/40", "aria-hidden": "true", "—" } }
-                        if !env.locked() { button {
+                        if !env.locked() && link.is_none() { button {
                             class: if secret.set_in.contains(&env.id) { "btn btn-ghost btn-xs btn-square" } else { "btn btn-ghost btn-xs text-primary" },
                             title: if secret.set_in.contains(&env.id) { "Edit" } else { "Set value" },
                             aria_label: format!("{} {} in {}", if secret.set_in.contains(&env.id) { "Edit" } else { "Set" }, secret.key, env.name),
@@ -882,6 +899,7 @@ mod tests {
             proxy_hosts: vec![],
             proxy_approval: false,
             expires_at: None,
+            links: vec![],
         }];
         assert!(secret_is_set(&secrets, "DATABASE_URL", "dev"));
         assert!(!secret_is_set(&secrets, "DATABASE_URL", "prod"));

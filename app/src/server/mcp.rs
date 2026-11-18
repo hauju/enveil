@@ -138,6 +138,22 @@ pub struct SetSecretInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct LinkSecretInput {
+    /// Project slug of the app that reads the key, e.g. "smiet".
+    pub project: String,
+    /// Environment slug there, e.g. "prod".
+    pub environment: String,
+    /// The key in that project and environment, e.g. "SMTP_PASSWORD".
+    pub key: String,
+    /// Project slug holding the value, e.g. "shared".
+    pub source_project: String,
+    /// Environment slug in the source project. Defaults to `environment`.
+    pub source_environment: Option<String>,
+    /// The key in the source project. Defaults to `key`.
+    pub source_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct TrustPolicyInput {
     /// The OIDC provider's issuer URL, e.g.
     /// "https://token.actions.githubusercontent.com". Must be https.
@@ -301,7 +317,7 @@ impl McpTools {
 
     /// List secret keys without disclosing any value.
     #[tool(
-        description = "List the secret keys in a project, which environments have a value, and any allowed proxy hosts. Returns key names only, never values. A secret with allowed hosts is used through `enveil run --proxy` and never disclosed to the child process.",
+        description = "List the secret keys in a project, which environments have a value, which are links to a value in another project (shown as project/environment:KEY), and any allowed proxy hosts. Returns key names only, never values. A secret with allowed hosts is used through `enveil run --proxy` and never disclosed to the child process.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     pub async fn list_secrets(
@@ -330,8 +346,16 @@ impl McpTools {
             .map(|s| {
                 let set_in = envs
                     .iter()
-                    .filter(|e| s.set_in.contains(&e.id))
-                    .map(|e| e.slug.as_str())
+                    .filter_map(|e| {
+                        if s.set_in.contains(&e.id) {
+                            Some(e.slug.clone())
+                        } else {
+                            s.links
+                                .iter()
+                                .find(|l| l.environment_id == e.id)
+                                .map(|l| format!("{}: linked to {}", e.slug, l.source()))
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join(", ");
                 let set_in = if set_in.is_empty() {
@@ -588,6 +612,72 @@ impl McpTools {
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
+    /// Link a key to a value in another project, through the store's own path.
+    #[tool(
+        description = "Make a key in one project and environment a link to a value in another project of the organization, typically a project named shared: reading the key then returns the source's current value, so a credential several apps use is stored and rotated once. Anyone who may read the linking environment reads the value, without access to the source project. Admins and owners only, with a person's credential; recorded in the audit trail. The key must not hold its own value there, and the source must be a value, not another link. Remove a link with the CLI's `enveil delete` or the dashboard.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    pub async fn link_secret(
+        &self,
+        Extension(parts): Extension<Parts>,
+        params: Parameters<LinkSecretInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let caller = self.authenticate(&parts).await?;
+        person_only(&caller)?;
+        let input = params.0;
+        let (project, environment) = self
+            .resolve_environment(
+                &caller,
+                &input.project,
+                &input.environment,
+                Capability::Write,
+            )
+            .await?;
+        let source_environment = input
+            .source_environment
+            .as_deref()
+            .unwrap_or(&input.environment);
+        let (source_project, source_environment) = self
+            .resolve_environment(
+                &caller,
+                &input.source_project,
+                source_environment,
+                Capability::Read,
+            )
+            .await?;
+        let source_key = input.source_key.as_deref().unwrap_or(&input.key);
+
+        crate::server::secret::link(
+            &self.state.db,
+            caller.org(),
+            caller.principal(),
+            project.id,
+            environment.id,
+            &input.key,
+            source_project.id,
+            source_environment.id,
+            source_key,
+            None,
+        )
+        .await
+        .map_err(to_mcp_error)?;
+
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+            "Linked {} in {}/{} to {}/{}:{}.",
+            input.key,
+            project.slug,
+            environment.slug,
+            source_project.slug,
+            source_environment.slug,
+            source_key
+        ))]))
+    }
+
     /// List the organization's federated trust policies. Discloses no secret.
     #[tool(
         description = "List the organization's OIDC trust policies: which issuer, subject and audience may exchange a token for short-lived access, to which project and environment, with what access. A policy marked refused matches no token until it is replaced. Discloses no secret.",
@@ -744,14 +834,14 @@ impl McpTools {
 /// The organization context of a person's credential, or a refusal for a
 /// machine identity.
 ///
-/// A trust policy is managed by a person, as in the dashboard: an identity
-/// minted by an admin must not inherit that admin's role and widen its own
-/// reach by registering a policy.
+/// A trust policy or a link is managed by a person, as in the dashboard: an
+/// identity minted by an admin must not inherit that admin's role and widen
+/// its own reach by registering a policy or linking a value.
 fn person_only(caller: &Caller) -> Result<&crate::server::org_context::OrgContext, McpError> {
     match caller {
         Caller::User(auth) => Ok(&auth.org),
         Caller::Machine(_) => Err(McpError::invalid_request(
-            "Trust policies are managed with a person's credential, not a machine identity.",
+            "Trust policies and links are managed with a person's credential, not a machine identity.",
             None,
         )),
     }
@@ -953,9 +1043,14 @@ impl ServerHandler for McpTools {
                  trust_policy_list and trust_policy_create manage which CI or \
                  Kubernetes workloads may exchange an OIDC token for short-lived \
                  access; creating one needs an admin's credential.\n\n\
+                 A key can be a link to a value in another project, usually one \
+                 named shared: reads return the source's current value, and \
+                 list_secrets shows the source instead. set_secret on a linked key \
+                 is refused; change the value at the source. link_secret creates \
+                 a link and needs an admin's credential.\n\n\
                  Tools: whoami, list_projects, list_environments, list_secrets, \
                  get_secret, set_secret, export_environment, secret_history, \
-                 rollback_secret, trust_policy_list, trust_policy_create.",
+                 rollback_secret, link_secret, trust_policy_list, trust_policy_create.",
             )
     }
 }
