@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM secret_versions v USING secrets s\n                       WHERE v.secret_id = s.id AND s.project_id = $1 AND s.key = $2\n                         AND v.environment_id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6294e3ef2340bf34fc52e7cbbad857fd7f497fcff80565dbfda93010996e3e41"
+}

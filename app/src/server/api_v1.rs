@@ -68,6 +68,9 @@ struct LinkBody {
     project: String,
     environment: Option<String>,
     key: Option<String>,
+    /// Archive the key's own value here and link in one step.
+    #[serde(default)]
+    replace: bool,
 }
 
 #[derive(Deserialize)]
@@ -760,6 +763,7 @@ async fn link_secret(
         source_project.id,
         source_environment.id,
         body.key.as_deref().unwrap_or(&key),
+        body.replace,
         ip.as_deref(),
     )
     .await

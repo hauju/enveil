@@ -159,7 +159,8 @@ enveil link MAIL_PASS -p entitle -e prod --from shared/prod:SMTP_PASSWORD
 ```
 
 - Anyone who may read this environment reads the value through the link, without access to the source project. So creating a link needs an admin or owner, with a person's login (a machine identity is refused), and is recorded as `secret_linked`.
-- `KEY` must not hold its own value here: delete it first. The source must be a value, not another link. Linking again points the link elsewhere.
+- If `KEY` holds its own value here, `link` is refused unless you pass `--replace`: that archives the value and creates the link in one transaction, so a `pull` or `k8s-sync` running meanwhile sees either the old value or the source's, never a missing key. A value that other links point at cannot be replaced. The source must be a value, not another link. Linking again points the link elsewhere.
+- While linked, the replaced value's history is out of reach. `delete` removes the link and keeps that archive: `history` lists it again and `rollback KEY VERSION` makes it the value again.
 - A linked key has no value or history of its own: `set`, `history` and `rollback` on it are refused and name the source. Its proxy hosts, approval and expiry are the source's.
 - A source value that something links to cannot be deleted; the refusal lists the links. Neither can its project.
 

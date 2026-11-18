@@ -144,6 +144,10 @@ enum Command {
         /// The environment and key default to this environment and KEY.
         #[arg(long, value_name = "PROJECT[/ENV][:KEY]", value_parser = link_source_arg)]
         from: LinkSource,
+        /// If KEY holds its own value here, archive it and link in one step,
+        /// so nothing reading the environment sees the key missing.
+        #[arg(long)]
+        replace: bool,
     },
     /// Delete a secret from the environment, with its history there. For a
     /// linked key, remove the link; the source is not touched.
@@ -704,7 +708,7 @@ async fn dispatch() -> Result<()> {
             }
         }
 
-        Command::Link { key, from } => {
+        Command::Link { key, from, replace } => {
             client
                 .link(
                     project,
@@ -713,6 +717,7 @@ async fn dispatch() -> Result<()> {
                     &from.project,
                     from.environment.as_deref(),
                     from.key.as_deref(),
+                    replace,
                 )
                 .await?;
             println!(

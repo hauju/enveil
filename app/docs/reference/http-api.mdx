@@ -236,13 +236,14 @@ curl -X PUT -H "Authorization: Bearer $ENVEIL_TOKEN" -H "Content-Type: applicati
 
 ### `PUT …/secrets/{key}/link`
 
-Make the key a link to a value in another project of the organization. Needs `write` here, `read` on the source, and a person's credential of an admin or owner: a link lets whoever reads this environment read the source. The key must not hold its own value here, and the source must be a value, not a link. Recorded as `secret_linked`. Returns `204`.
+Make the key a link to a value in another project of the organization. Needs `write` here, `read` on the source, and a person's credential of an admin or owner: a link lets whoever reads this environment read the source. The source must be a value, not a link. Recorded as `secret_linked`. Returns `204`.
 
 | Field | Type | |
 | --- | --- | --- |
 | `project` | string | required, the source project's slug |
 | `environment` | string | optional, defaults to this environment's slug |
 | `key` | string | optional, defaults to this key |
+| `replace` | boolean | optional, default `false`. If the key holds its own value here, archive it and link in one transaction instead of refusing with `409`. The `secret_linked` event then carries the replaced version. Removing the link keeps that archive, and `rollback` can restore it. |
 
 ```bash
 curl -X PUT -H "Authorization: Bearer $ENVEIL_TOKEN" -H "Content-Type: application/json" \

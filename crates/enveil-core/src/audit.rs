@@ -34,6 +34,8 @@ pub enum AuditAction {
     /// A key in one environment was linked to a value in another project, or
     /// the link was pointed elsewhere. Recorded because a link is a standing
     /// grant: whoever may read the environment now reads the source's value.
+    /// When the link replaced the key's own value, the event's version is
+    /// that value's, now archived.
     SecretLinked,
     /// A link was removed. The source value is untouched.
     SecretUnlinked,

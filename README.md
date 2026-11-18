@@ -287,7 +287,12 @@ into each app's environment instead of copied:
 ```sh
 enveil link SMTP_PASSWORD -p smiet -e prod --from shared        # shared/prod:SMTP_PASSWORD
 enveil link MAIL_PASS -p entitle -e prod --from shared/prod:SMTP_PASSWORD
+enveil link SMTP_PASSWORD -p oxidt-mail -e prod --from shared --replace  # had a copy
 ```
+
+`--replace` archives a copy the app already held and links in one
+transaction, so a `k8s-sync` running meanwhile never writes the Secret without
+the key; removing the link later keeps that archive for `rollback`.
 
 Reads of the linked key (`get`, `pull`, `run`, `k8s-sync`, the MCP tools, the
 token API) return the source's current value, so a rotation happens once. The

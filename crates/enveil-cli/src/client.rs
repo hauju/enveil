@@ -581,6 +581,7 @@ impl Client {
 
     /// Make `key` a link to a value in `source_project`; the environment and
     /// key there default, on the server, to this environment and key.
+    #[allow(clippy::too_many_arguments)]
     pub async fn link(
         &self,
         project: &str,
@@ -589,6 +590,7 @@ impl Client {
         source_project: &str,
         source_environment: Option<&str>,
         source_key: Option<&str>,
+        replace: bool,
     ) -> Result<()> {
         let response = self
             .send(
@@ -600,6 +602,7 @@ impl Client {
                         "project": source_project,
                         "environment": source_environment,
                         "key": source_key,
+                        "replace": replace,
                     })),
             )
             .await?;

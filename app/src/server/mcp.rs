@@ -151,6 +151,9 @@ pub struct LinkSecretInput {
     pub source_environment: Option<String>,
     /// The key in the source project. Defaults to `key`.
     pub source_key: Option<String>,
+    /// If the key holds its own value there, archive it and link in one step
+    /// instead of refusing. Defaults to false.
+    pub replace: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -614,7 +617,7 @@ impl McpTools {
 
     /// Link a key to a value in another project, through the store's own path.
     #[tool(
-        description = "Make a key in one project and environment a link to a value in another project of the organization, typically a project named shared: reading the key then returns the source's current value, so a credential several apps use is stored and rotated once. Anyone who may read the linking environment reads the value, without access to the source project. Admins and owners only, with a person's credential; recorded in the audit trail. The key must not hold its own value there, and the source must be a value, not another link. Remove a link with the CLI's `enveil delete` or the dashboard.",
+        description = "Make a key in one project and environment a link to a value in another project of the organization, typically a project named shared: reading the key then returns the source's current value, so a credential several apps use is stored and rotated once. Anyone who may read the linking environment reads the value, without access to the source project. Admins and owners only, with a person's credential; recorded in the audit trail. The source must be a value, not another link. If the key holds its own value there, the call is refused unless replace is true, which archives that value and links in one step. Remove a link with the CLI's `enveil delete` or the dashboard.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -662,6 +665,7 @@ impl McpTools {
             source_project.id,
             source_environment.id,
             source_key,
+            input.replace.unwrap_or(false),
             None,
         )
         .await

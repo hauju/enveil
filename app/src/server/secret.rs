@@ -522,7 +522,10 @@ pub async fn set(
             .await?;
             (previous.version + 1, AuditAction::SecretUpdated)
         }
-        None => (1, AuditAction::SecretCreated),
+        None => (
+            next_version(&mut tx, secret_id, environment_id).await?,
+            AuditAction::SecretCreated,
+        ),
     };
 
     sqlx::query!(
@@ -1053,6 +1056,17 @@ pub async fn versions(
     key: &str,
 ) -> Result<Vec<SecretVersion>, AppError> {
     project::get(db, ctx, project_id).await?;
+    // Checked first: a link that replaced a value keeps that value's archive,
+    // which comes back once the link is removed.
+    refuse_linked(
+        db,
+        ctx,
+        project_id,
+        environment_id,
+        key,
+        "its history is the source's; the link's own changes are in the audit trail",
+    )
+    .await?;
 
     // The live row and the archive are one history with two homes; the UNION is
     // what makes "version 4 is current, 3 and 2 are behind it" a single answer.
@@ -1081,15 +1095,6 @@ pub async fn versions(
     .await?;
 
     if rows.is_empty() {
-        refuse_linked(
-            db,
-            ctx,
-            project_id,
-            environment_id,
-            key,
-            "its history is the source's; the link's own changes are in the audit trail",
-        )
-        .await?;
         return Err(AppError::NotFound);
     }
 
@@ -1222,46 +1227,88 @@ pub async fn rollback(
         environment_id
     )
     .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(AppError::NotFound)?;
-
-    if current.version == version {
-        return Err(AppError::Validation(format!(
-            "Version {version} is already the current value"
-        )));
-    }
-
-    // Archive what is being replaced, exactly as an ordinary write does.
-    sqlx::query!(
-        r#"INSERT INTO secret_versions
-             (secret_id, environment_id, ciphertext, version, created_at,
-              created_by_kind, created_by)
-           SELECT secret_id, environment_id, ciphertext, version, updated_at,
-                  updated_by_kind, updated_by
-           FROM secret_values
-           WHERE secret_id = $1 AND environment_id = $2
-           ON CONFLICT (secret_id, environment_id, version) DO NOTHING"#,
-        current.secret_id,
-        environment_id,
-    )
-    .execute(&mut *tx)
     .await?;
 
-    let restored = current.version + 1;
-    sqlx::query!(
-        r#"UPDATE secret_values
-           SET ciphertext = $1, version = $2, updated_at = NOW(),
-               updated_by_kind = $3, updated_by = $4
-           WHERE secret_id = $5 AND environment_id = $6"#,
-        ciphertext,
-        restored,
-        actor.kind_str(),
-        actor.id(),
-        current.secret_id,
-        environment_id,
-    )
-    .execute(&mut *tx)
-    .await?;
+    let restored = match current {
+        Some(current) => {
+            if current.version == version {
+                return Err(AppError::Validation(format!(
+                    "Version {version} is already the current value"
+                )));
+            }
+
+            // Archive what is being replaced, exactly as an ordinary write does.
+            sqlx::query!(
+                r#"INSERT INTO secret_versions
+                     (secret_id, environment_id, ciphertext, version, created_at,
+                      created_by_kind, created_by)
+                   SELECT secret_id, environment_id, ciphertext, version, updated_at,
+                          updated_by_kind, updated_by
+                   FROM secret_values
+                   WHERE secret_id = $1 AND environment_id = $2
+                   ON CONFLICT (secret_id, environment_id, version) DO NOTHING"#,
+                current.secret_id,
+                environment_id,
+            )
+            .execute(&mut *tx)
+            .await?;
+
+            let restored = current.version + 1;
+            sqlx::query!(
+                r#"UPDATE secret_values
+                   SET ciphertext = $1, version = $2, updated_at = NOW(),
+                       updated_by_kind = $3, updated_by = $4
+                   WHERE secret_id = $5 AND environment_id = $6"#,
+                ciphertext,
+                restored,
+                actor.kind_str(),
+                actor.id(),
+                current.secret_id,
+                environment_id,
+            )
+            .execute(&mut *tx)
+            .await?;
+            restored
+        }
+        // No current value, only the archive: a link replaced the value and
+        // was removed since. The restored version becomes the value again,
+        // numbered after the archive.
+        None => {
+            let secret_id: Uuid = sqlx::query_scalar(
+                "SELECT id FROM secrets WHERE project_id = $1 AND key = $2 FOR UPDATE",
+            )
+            .bind(project_id)
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
+            let linked: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM secret_links WHERE secret_id = $1 AND environment_id = $2)",
+            )
+            .bind(secret_id)
+            .bind(environment_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if linked {
+                return Err(AppError::Conflict(format!("{key} is a link here")));
+            }
+            let restored = next_version(&mut tx, secret_id, environment_id).await?;
+            sqlx::query(
+                r#"INSERT INTO secret_values
+                     (secret_id, environment_id, ciphertext, version, updated_by_kind, updated_by)
+                   VALUES ($1, $2, $3, $4, $5, $6)"#,
+            )
+            .bind(secret_id)
+            .bind(environment_id)
+            .bind(&ciphertext)
+            .bind(restored)
+            .bind(actor.kind_str())
+            .bind(actor.id())
+            .execute(&mut *tx)
+            .await?;
+            restored
+        }
+    };
 
     tx.commit().await?;
 
@@ -1281,6 +1328,24 @@ pub async fn rollback(
     .await;
 
     Ok(restored)
+}
+
+/// The version a first value in an environment gets: 1, or the one after its
+/// archive when a link replaced the value and was removed since. Numbering
+/// from 1 again would collide with the archive and lose the next rotation.
+async fn next_version(
+    tx: &mut sqlx::PgConnection,
+    secret_id: Uuid,
+    environment_id: Uuid,
+) -> Result<i32, AppError> {
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(MAX(version), 0) + 1 FROM secret_versions \
+         WHERE secret_id = $1 AND environment_id = $2",
+    )
+    .bind(secret_id)
+    .bind(environment_id)
+    .fetch_one(tx)
+    .await?)
 }
 
 /// The ciphertext of one version, whether it is the live value or archived.
@@ -1370,27 +1435,6 @@ pub async fn delete(
         }
         Some(environment_id) => {
             let mut tx = db.pool.begin().await?;
-            let deleted = sqlx::query!(
-                r#"DELETE FROM secret_values v USING secrets s
-                   WHERE v.secret_id = s.id AND s.project_id = $1 AND s.key = $2
-                     AND v.environment_id = $3"#,
-                project_id,
-                key,
-                environment_id
-            )
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-            sqlx::query!(
-                r#"DELETE FROM secret_versions v USING secrets s
-                   WHERE v.secret_id = s.id AND s.project_id = $1 AND s.key = $2
-                     AND v.environment_id = $3"#,
-                project_id,
-                key,
-                environment_id
-            )
-            .execute(&mut *tx)
-            .await?;
             let unlinked = sqlx::query(
                 r#"DELETE FROM secret_links l USING secrets s
                    WHERE l.secret_id = s.id AND s.project_id = $1 AND s.key = $2
@@ -1402,18 +1446,48 @@ pub async fn delete(
             .execute(&mut *tx)
             .await?
             .rows_affected();
+            let deleted = sqlx::query!(
+                r#"DELETE FROM secret_values v USING secrets s
+                   WHERE v.secret_id = s.id AND s.project_id = $1 AND s.key = $2
+                     AND v.environment_id = $3"#,
+                project_id,
+                key,
+                environment_id
+            )
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            // Removing a link keeps the archive of a value it replaced, so
+            // that value can still be rolled back to; deleting a value (or
+            // what is left of one) takes its history.
+            let archived = if unlinked == 0 {
+                sqlx::query!(
+                    r#"DELETE FROM secret_versions v USING secrets s
+                       WHERE v.secret_id = s.id AND s.project_id = $1 AND s.key = $2
+                         AND v.environment_id = $3"#,
+                    project_id,
+                    key,
+                    environment_id
+                )
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+            } else {
+                0
+            };
             sqlx::query!(
                 r#"DELETE FROM secrets s
                    WHERE s.project_id = $1 AND s.key = $2
                      AND NOT EXISTS (SELECT 1 FROM secret_values v WHERE v.secret_id = s.id)
-                     AND NOT EXISTS (SELECT 1 FROM secret_links l WHERE l.secret_id = s.id)"#,
+                     AND NOT EXISTS (SELECT 1 FROM secret_links l WHERE l.secret_id = s.id)
+                     AND NOT EXISTS (SELECT 1 FROM secret_versions a WHERE a.secret_id = s.id)"#,
                 project_id,
                 key
             )
             .execute(&mut *tx)
             .await?;
             tx.commit().await?;
-            (deleted + unlinked, deleted)
+            (deleted + unlinked + archived, deleted + archived)
         }
     };
 
@@ -1463,9 +1537,12 @@ pub async fn delete(
 /// credential several apps use is stored and rotated once. Linking again
 /// points the link elsewhere.
 ///
-/// Only a person who is an admin or owner and may read the source. The key
-/// must not hold a value of its own here (delete it first), and the source
-/// must be a value, not another link, so there are no chains.
+/// Only a person who is an admin or owner and may read the source. The source
+/// must be a value, not another link, so there are no chains. A key that holds
+/// its own value here is refused unless `replace`: then, in one transaction,
+/// the value is archived as `set` archives a replaced one and the link takes
+/// its place, so no reader sees the key missing. Removing the link later
+/// keeps that archive, and rolling back to it makes it the value again.
 #[allow(clippy::too_many_arguments)]
 pub async fn link(
     db: &Database,
@@ -1477,6 +1554,7 @@ pub async fn link(
     source_project_id: Uuid,
     source_environment_id: Uuid,
     source_key: &str,
+    replace: bool,
     source_ip: Option<&str>,
 ) -> Result<(), AppError> {
     require_link_admin(db, ctx, actor, source_project_id, source_environment_id).await?;
@@ -1517,6 +1595,18 @@ pub async fn link(
         )));
     };
 
+    if replace {
+        // The value being replaced must not be a source itself, or the link
+        // would make a chain. The foreign key refuses it too, unreadably.
+        let linking: Vec<String> =
+            links_into(db, ctx, project_id, Some(environment_id), Some(&key))
+                .await?
+                .into_iter()
+                .map(|(_, _, link)| link)
+                .collect();
+        refuse_linked_to(&key, &linking)?;
+    }
+
     let mut tx = db.pool.begin().await?;
     let environment_ok: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM environments WHERE id = $1 AND project_id = $2")
@@ -1537,17 +1627,40 @@ pub async fn link(
     .bind(&key)
     .fetch_one(&mut *tx)
     .await?;
-    let has_value: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM secret_values WHERE secret_id = $1 AND environment_id = $2)",
+    let replaced: Option<i32> = sqlx::query_scalar(
+        "SELECT version FROM secret_values WHERE secret_id = $1 AND environment_id = $2 FOR UPDATE",
     )
     .bind(secret_id)
     .bind(environment_id)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
-    if has_value {
-        return Err(AppError::Conflict(format!(
-            "{key} has its own value here; delete it first, then link"
-        )));
+    if replaced.is_some() {
+        if !replace {
+            return Err(AppError::Conflict(format!(
+                "{key} has its own value here; pass --replace (replace: true) to archive \
+                 it and link in one step"
+            )));
+        }
+        // Archived exactly as `set` archives a value it replaces.
+        sqlx::query(
+            r#"INSERT INTO secret_versions
+                 (secret_id, environment_id, ciphertext, version, created_at,
+                  created_by_kind, created_by)
+               SELECT secret_id, environment_id, ciphertext, version, updated_at,
+                      updated_by_kind, updated_by
+               FROM secret_values
+               WHERE secret_id = $1 AND environment_id = $2
+               ON CONFLICT (secret_id, environment_id, version) DO NOTHING"#,
+        )
+        .bind(secret_id)
+        .bind(environment_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM secret_values WHERE secret_id = $1 AND environment_id = $2")
+            .bind(secret_id)
+            .bind(environment_id)
+            .execute(&mut *tx)
+            .await?;
     }
     sqlx::query(
         r#"INSERT INTO secret_links
@@ -1580,7 +1693,8 @@ pub async fn link(
             project_id: Some(project_id),
             environment_id: Some(environment_id),
             secret_key: Some(&key),
-            secret_version: None,
+            // The value the link replaced, now in the archive.
+            secret_version: replaced,
             source_ip,
         },
         &[LinkedFrom {
@@ -2811,6 +2925,7 @@ mod tests {
                 self.shared,
                 self.shared_prod,
                 "SMTP_PASSWORD",
+                false,
                 None,
             )
             .await
@@ -3039,6 +3154,7 @@ mod tests {
             f.shared,
             shared_dev,
             "SMTP_PASSWORD",
+            false,
             None,
         )
         .await;
@@ -3076,6 +3192,7 @@ mod tests {
             f.shared,
             f.shared_prod,
             "SMTP_PASSWORD",
+            false,
             None,
         )
         .await;
@@ -3116,6 +3233,7 @@ mod tests {
             f.app,
             f.app_prod,
             "SMTP_PASSWORD",
+            false,
             None,
         )
         .await;
@@ -3150,6 +3268,7 @@ mod tests {
             f.shared,
             f.shared_prod,
             "SMTP_PASSWORD",
+            false,
             None,
         )
         .await;
@@ -3167,6 +3286,7 @@ mod tests {
             theirs,
             theirs_prod,
             "SMTP_PASSWORD",
+            false,
             None,
         )
         .await;
@@ -3234,6 +3354,7 @@ mod tests {
                 f.shared,
                 f.shared_prod,
                 "SMTP_PASSWORD",
+                false,
                 None
             )
             .await,
@@ -3483,5 +3604,230 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(linked_from[0]["project_id"], serde_json::json!(f.shared));
+    }
+
+    #[sqlx::test]
+    async fn replacing_a_value_with_a_link_never_leaves_the_key_missing(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let f = linked_fixture(&db).await;
+        for value in ["older", "copied"] {
+            set(
+                &db,
+                &f.ctx,
+                f.owner(),
+                f.app,
+                f.app_prod,
+                "SMTP_PASSWORD",
+                value,
+                &f.master,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        let read = || {
+            get(
+                &db,
+                &f.ctx,
+                f.owner(),
+                f.app,
+                f.app_prod,
+                "SMTP_PASSWORD",
+                &f.master,
+                None,
+            )
+        };
+        let exported = || export(&db, &f.ctx, f.owner(), f.app, f.app_prod, &f.master, None);
+
+        // Without the flag: refused, naming it, and nothing changed.
+        match f.link(&db, "SMTP_PASSWORD").await {
+            Err(AppError::Conflict(message)) => assert!(message.contains("--replace"), "{message}"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert_eq!(read().await.unwrap(), "copied");
+        assert_eq!(exported().await.unwrap()["SMTP_PASSWORD"], "copied");
+
+        // With it, readers racing the swap see the old value or the source's,
+        // never an error or a missing key.
+        let replace = link(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.app,
+            f.app_prod,
+            "SMTP_PASSWORD",
+            f.shared,
+            f.shared_prod,
+            "SMTP_PASSWORD",
+            true,
+            None,
+        );
+        let readers = async {
+            let mut seen = Vec::new();
+            for _ in 0..40 {
+                let value = exported().await.unwrap().remove("SMTP_PASSWORD");
+                seen.push(value.expect("the key went missing during the swap"));
+            }
+            seen
+        };
+        let (linked, seen) = tokio::join!(replace, readers);
+        linked.unwrap();
+        assert!(
+            seen.iter().all(|v| v == "copied" || v == "first"),
+            "{seen:?}"
+        );
+        assert_eq!(read().await.unwrap(), "first");
+        assert_eq!(exported().await.unwrap()["SMTP_PASSWORD"], "first");
+
+        // The record says which value the link replaced.
+        let (version, linked_from): (Option<i32>, serde_json::Value) = sqlx::query_as(
+            "SELECT secret_version, linked_from FROM audit_events WHERE action = 'secret_linked'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(version, Some(2));
+        assert_eq!(linked_from[0]["project_id"], serde_json::json!(f.shared));
+
+        // While linked, the archive is out of reach...
+        assert!(matches!(
+            versions(&db, &f.ctx, f.app, f.app_prod, "SMTP_PASSWORD").await,
+            Err(AppError::Conflict(_))
+        ));
+        // ...and unlinking keeps it, so the replaced value can be restored.
+        delete(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.app,
+            Some(f.app_prod),
+            "SMTP_PASSWORD",
+            None,
+        )
+        .await
+        .unwrap();
+        let history = versions(&db, &f.ctx, f.app, f.app_prod, "SMTP_PASSWORD")
+            .await
+            .unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .map(|v| (v.version, v.is_current))
+                .collect::<Vec<_>>(),
+            [(2, false), (1, false)]
+        );
+        assert!(matches!(read().await, Err(AppError::NotFound)));
+        assert_eq!(
+            rollback(
+                &db,
+                &f.ctx,
+                f.owner(),
+                f.app,
+                f.app_prod,
+                "SMTP_PASSWORD",
+                2,
+                None
+            )
+            .await
+            .unwrap(),
+            3
+        );
+        assert_eq!(read().await.unwrap(), "copied");
+        // And numbering carries on from the archive rather than colliding.
+        assert_eq!(
+            set(
+                &db,
+                &f.ctx,
+                f.owner(),
+                f.app,
+                f.app_prod,
+                "SMTP_PASSWORD",
+                "newer",
+                &f.master,
+                None
+            )
+            .await
+            .unwrap(),
+            4
+        );
+    }
+
+    #[sqlx::test]
+    async fn a_value_others_link_to_cannot_be_replaced_by_a_link(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let f = linked_fixture(&db).await;
+        set(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.app,
+            f.app_prod,
+            "SMTP_PASSWORD",
+            "copied",
+            &f.master,
+            None,
+        )
+        .await
+        .unwrap();
+        // Another app links to the app's own value.
+        let other = project::create(&db, &f.ctx, "Entitle", None, &f.master)
+            .await
+            .unwrap()
+            .id;
+        let other_prod = project::environment_by_slug(&db, &f.ctx, other, "prod")
+            .await
+            .unwrap()
+            .id;
+        link(
+            &db,
+            &f.ctx,
+            f.owner(),
+            other,
+            other_prod,
+            "SMTP_PASSWORD",
+            f.app,
+            f.app_prod,
+            "SMTP_PASSWORD",
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let replaced = link(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.app,
+            f.app_prod,
+            "SMTP_PASSWORD",
+            f.shared,
+            f.shared_prod,
+            "SMTP_PASSWORD",
+            true,
+            None,
+        )
+        .await;
+        match replaced {
+            Err(AppError::Conflict(message)) => {
+                assert!(message.contains("entitle/prod:SMTP_PASSWORD"), "{message}")
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert_eq!(
+            get(
+                &db,
+                &f.ctx,
+                f.owner(),
+                other,
+                other_prod,
+                "SMTP_PASSWORD",
+                &f.master,
+                None
+            )
+            .await
+            .unwrap(),
+            "copied"
+        );
     }
 }
