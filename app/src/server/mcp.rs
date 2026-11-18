@@ -157,9 +157,10 @@ impl McpTools {
             .map_err(|e| McpError::internal_error(format!("failed to read org: {e}"), None))?;
 
         let mut text = format!(
-            "Authenticated as {}, acting in organization {} ({}).",
+            "Authenticated as {}, acting in organization {} (slug {}, id {}).",
             caller.label(),
             org.name,
+            org.slug,
             org.id,
         );
 

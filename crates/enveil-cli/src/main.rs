@@ -1273,6 +1273,9 @@ fn render_whoami(whoami: &client::Whoami) -> String {
     }
     out.push('\n');
     out.push_str(&format!("org: {} ({})\n", whoami.org.name, whoami.org.id));
+    if let Some(slug) = &whoami.org.slug {
+        out.push_str(&format!("org slug: {slug}\n"));
+    }
     if let Some(role) = &whoami.role {
         out.push_str(&format!("role: {role}\n"));
     }
@@ -1562,7 +1565,7 @@ mod tests {
         let whoami: Whoami = serde_json::from_value(serde_json::json!({
             "kind": "user", "id": "u1", "email": "dev@example.test", "name": null,
             "via": "oauth", "oauth_client": "oc_abc", "role": "Owner",
-            "org": { "id": "o1", "name": "Acme" },
+            "org": { "id": "o1", "name": "Acme", "slug": "acme" },
             "scopes": null, "expires_at": null, "read_limits": null
         }))
         .unwrap();
@@ -1571,6 +1574,7 @@ mod tests {
             "user dev@example.test (u1)\n\
              via: oauth (client oc_abc)\n\
              org: Acme (o1)\n\
+             org slug: acme\n\
              role: Owner\n"
         );
     }

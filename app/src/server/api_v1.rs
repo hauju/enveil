@@ -177,6 +177,8 @@ struct WhoamiBody {
 struct OrgBody {
     id: String,
     name: String,
+    /// What `ENVEIL_ORG` takes.
+    slug: String,
 }
 
 #[derive(Serialize)]
@@ -517,6 +519,7 @@ async fn whoami_body(state: &AppState, caller: &Caller) -> Result<WhoamiBody, Ap
     let org = OrgBody {
         id: org.id.to_string(),
         name: org.name,
+        slug: org.slug,
     };
     let limits = |limits: ReadLimits| ReadLimitsBody {
         per_minute: limits.per_minute,

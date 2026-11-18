@@ -110,6 +110,9 @@ pub struct Whoami {
 pub struct Org {
     pub id: String,
     pub name: String,
+    /// What `ENVEIL_ORG` takes. Absent from servers older than this field.
+    #[serde(default)]
+    pub slug: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -707,7 +710,7 @@ mod tests {
             "via": "machine_identity",
             "oauth_client": null,
             "role": null,
-            "org": { "id": "o1", "name": "Acme" },
+            "org": { "id": "o1", "name": "Acme", "slug": "acme" },
             "scopes": [{ "project": "acme", "environment": null, "capability": "proxy" }],
             "expires_at": null,
             "read_limits": { "per_minute": 600, "per_hour": 5000 }
