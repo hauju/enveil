@@ -166,28 +166,49 @@ pub async fn get_by_slug(db: &Database, ctx: &OrgContext, slug: &str) -> Result<
     })
 }
 
-/// Change a project's display name.
+/// Change a project's display name and, when `slug` is given, its slug.
 ///
-/// The slug stays as it is: API paths, `.enveil.toml` files and the MCP tools
-/// address a project by slug, so a rename must not move it.
+/// API paths, `.enveil.toml` files and the MCP tools address a project by
+/// slug, so a new slug breaks whatever still uses the old one. That is why it
+/// is opt-in and takes an Admin, while the name alone takes a Member.
 pub async fn rename(
     db: &Database,
     ctx: &OrgContext,
     project_id: Uuid,
     name: &str,
+    slug: Option<&str>,
 ) -> Result<Project, AppError> {
-    ctx.require_role(Role::Member)?;
+    ctx.require_role(if slug.is_some() {
+        Role::Admin
+    } else {
+        Role::Member
+    })?;
     let name = validate_name(name).map_err(|e| AppError::Validation(e.to_string()))?;
+    if let Some(slug) = slug
+        && (slug.is_empty() || slugify(slug) != slug)
+    {
+        return Err(AppError::Validation(
+            "Slug must be lowercase letters, digits and single hyphens, up to 48 characters"
+                .to_string(),
+        ));
+    }
     let row = sqlx::query!(
-        r#"UPDATE projects SET name = $1, updated_at = NOW()
-           WHERE id = $2 AND org_id = $3
+        r#"UPDATE projects SET name = $1, slug = COALESCE($2, slug), updated_at = NOW()
+           WHERE id = $3 AND org_id = $4
            RETURNING id, org_id, name, slug, description, created_at as "created_at: Ts""#,
         name,
+        slug,
         project_id,
         ctx.org_id()
     )
     .fetch_optional(&db.pool)
-    .await?
+    .await
+    .map_err(|e| match AppError::from(e) {
+        AppError::Conflict(_) => {
+            AppError::Conflict("Another project already uses that slug.".to_string())
+        }
+        other => other,
+    })?
     .ok_or(AppError::NotFound)?;
 
     Ok(Project {
@@ -401,20 +422,69 @@ mod tests {
             .await
             .unwrap();
 
-        let renamed = rename(&db, &ctx, project.id, "  Billing  ").await.unwrap();
+        let renamed = rename(&db, &ctx, project.id, "  Billing  ", None)
+            .await
+            .unwrap();
         assert_eq!(renamed.name, "Billing");
         assert_eq!(renamed.slug, "acme-api");
         assert_eq!(get(&db, &ctx, project.id).await.unwrap().name, "Billing");
 
         assert!(matches!(
-            rename(&db, &ctx, project.id, "   ").await,
+            rename(&db, &ctx, project.id, "   ", None).await,
             Err(AppError::Validation(_))
         ));
         // Another organization cannot rename it by guessing the id.
         assert!(matches!(
-            rename(&db, &other_ctx, project.id, "Mine").await,
+            rename(&db, &other_ctx, project.id, "Mine", None).await,
             Err(AppError::NotFound)
         ));
+    }
+
+    #[sqlx::test]
+    async fn a_slug_changes_only_when_asked_and_stays_unique(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let owner = seed_user(&db, "owner").await;
+        let member = seed_user(&db, "member").await;
+        let team = org::create(&db, owner, "Acme").await.unwrap();
+        org::add_member(&db, team.id, member, Role::Member)
+            .await
+            .unwrap();
+        let ctx = OrgContext::resolve(&db, owner, team.id).await.unwrap();
+        let member_ctx = OrgContext::resolve(&db, member, team.id).await.unwrap();
+        let project = create(&db, &ctx, "Acme API", None, &[7u8; 32])
+            .await
+            .unwrap();
+        create(&db, &ctx, "Billing", None, &[7u8; 32])
+            .await
+            .unwrap();
+
+        let moved = rename(&db, &ctx, project.id, "Acme API", Some("acme"))
+            .await
+            .unwrap();
+        assert_eq!(moved.slug, "acme");
+        assert!(get_by_slug(&db, &ctx, "acme-api").await.is_err());
+
+        for bad in ["", "Acme", "a b", "-a", "a--b"] {
+            assert!(matches!(
+                rename(&db, &ctx, project.id, "Acme API", Some(bad)).await,
+                Err(AppError::Validation(_))
+            ));
+        }
+        assert!(matches!(
+            rename(&db, &ctx, project.id, "Acme API", Some("billing")).await,
+            Err(AppError::Conflict(_))
+        ));
+        // A Member may rename, but moving the slug breaks running clients.
+        assert!(
+            rename(&db, &member_ctx, project.id, "Acme", None)
+                .await
+                .is_ok()
+        );
+        assert!(
+            rename(&db, &member_ctx, project.id, "Acme", Some("other"))
+                .await
+                .is_err()
+        );
     }
 
     #[sqlx::test]

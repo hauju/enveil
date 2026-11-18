@@ -181,10 +181,12 @@ pub async fn rename_project(
     org_id: Option<String>,
     project_id: String,
     name: String,
+    slug: Option<String>,
 ) -> Result<ProjectInfo, ServerFnError> {
     let (state, ctx) = caller_org(session, org_id).await?;
     let project_id = parse_id("project id", &project_id)?;
-    let project = crate::server::project::rename(&state.db, &ctx, project_id, &name).await?;
+    let project =
+        crate::server::project::rename(&state.db, &ctx, project_id, &name, slug.as_deref()).await?;
 
     crate::server::audit::record(
         &state.db,

@@ -155,17 +155,15 @@ fn ProjectCard(project: ProjectInfo) -> Element {
 #[component]
 pub fn ProjectDetail(slug: String) -> Element {
     let org = use_context::<SelectedOrg>().0;
-    let slug_for_lookup = slug.clone();
-    let mut lookup = use_resource(move || {
-        let slug = slug_for_lookup.clone();
-        async move {
-            let projects = list_projects(org()).await?;
-            projects
-                .into_iter()
-                .find(|p| p.slug == slug)
-                .ok_or_else(|| ServerFnError::new("Project not found"))
-        }
-    });
+    // Reactive on the slug: changing a project's slug moves this page to a new
+    // URL without remounting it.
+    let mut lookup = use_resource(use_reactive!(|slug| async move {
+        let projects = list_projects(org()).await?;
+        projects
+            .into_iter()
+            .find(|p| p.slug == slug)
+            .ok_or_else(|| ServerFnError::new("Project not found"))
+    }));
 
     rsx! {
         div { class: "max-w-5xl",
@@ -182,13 +180,16 @@ pub fn ProjectDetail(slug: String) -> Element {
     }
 }
 
-/// The project name as a heading that turns into a field. Only the name
-/// changes: the slug is what the CLI, the API and agents address.
+/// The project name as a heading that turns into a form for the name and the
+/// slug. The slug is what the CLI, the API and agents address, so changing it
+/// is a separate field with a warning.
 #[component]
 fn ProjectTitle(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
     let org = use_context::<SelectedOrg>().0;
+    let nav = use_navigator();
     let mut editing = use_signal(|| false);
     let mut name = use_signal(|| project.name.clone());
+    let mut slug = use_signal(|| project.slug.clone());
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     use_effect(move || {
@@ -199,14 +200,16 @@ fn ProjectTitle(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
 
     let save = {
         let id = project.id.clone();
-        let current = project.name.clone();
+        let current_name = project.name.clone();
+        let current_slug = project.slug.clone();
         move |event: FormEvent| {
             event.prevent_default();
             if busy() {
                 return;
             }
             let wanted = name().trim().to_string();
-            if wanted == current {
+            let new_slug = Some(slug().trim().to_string()).filter(|s| *s != current_slug);
+            if wanted == current_name && new_slug.is_none() {
                 editing.set(false);
                 return;
             }
@@ -214,11 +217,16 @@ fn ProjectTitle(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
             busy.set(true);
             error.set(None);
             spawn(async move {
-                match rename_project(org(), id, wanted).await {
+                let moved = new_slug.is_some();
+                match rename_project(org(), id, wanted, new_slug).await {
                     Ok(project) => {
                         editing.set(false);
-                        show_toast(format!("Renamed to {}", project.name), ToastLevel::Success);
-                        on_renamed.call(());
+                        show_toast(format!("Saved {}", project.name), ToastLevel::Success);
+                        if moved {
+                            nav.replace(Route::ProjectDetail { slug: project.slug });
+                        } else {
+                            on_renamed.call(());
+                        }
                     }
                     Err(e) => error.set(Some(e.to_string())),
                 }
@@ -230,34 +238,58 @@ fn ProjectTitle(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
     rsx! {
         div { class: "min-w-0",
             if editing() {
-                form { class: "flex flex-wrap items-center gap-2", onsubmit: save,
+                form { class: "flex flex-col gap-3 w-full sm:w-96", onsubmit: save,
                     onkeydown: move |e| { if e.key() == Key::Escape { e.stop_propagation(); editing.set(false); error.set(None); } },
-                    input {
-                        id: "project-name", r#type: "text", required: true, maxlength: 64,
-                        class: "input text-lg font-semibold w-full sm:w-80", aria_label: "Project name", disabled: busy(),
-                        value: "{name}", oninput: move |e| name.set(e.value()),
+                    label { class: "form-control",
+                        span { class: "label-text", "Project name" }
+                        input {
+                            id: "project-name", r#type: "text", required: true, maxlength: 64,
+                            class: "input", disabled: busy(),
+                            value: "{name}", oninput: move |e| name.set(e.value()),
+                        }
                     }
-                    button { r#type: "submit", class: "btn btn-primary", disabled: busy(),
-                        if busy() { "Saving…" } else { "Save" }
+                    label { class: "form-control",
+                        span { class: "label-text", "Slug" }
+                        input {
+                            id: "project-slug", r#type: "text", required: true, maxlength: 48,
+                            pattern: "[a-z0-9]+(-[a-z0-9]+)*", title: "Lowercase letters, digits and single hyphens",
+                            class: "input font-mono", disabled: busy(),
+                            value: "{slug}", oninput: move |e| slug.set(e.value()),
+                        }
                     }
-                    button { r#type: "button", class: "btn btn-ghost", disabled: busy(),
-                        onclick: move |_| { editing.set(false); error.set(None); }, "Cancel"
+                    if slug().trim() != project.slug {
+                        p { class: "text-sm text-warning",
+                            "Changing the slug breaks .enveil.toml files, commands and agents that still use "
+                            code { class: "font-mono", "{project.slug}" }
+                            ". Only admins can change it."
+                        }
                     }
+                    div { class: "flex gap-2",
+                        button { r#type: "submit", class: "btn btn-primary", disabled: busy(),
+                            if busy() { "Saving…" } else { "Save" }
+                        }
+                        button { r#type: "button", class: "btn btn-ghost", disabled: busy(),
+                            onclick: move |_| { editing.set(false); error.set(None); }, "Cancel"
+                        }
+                    }
+                    if let Some(message) = error() { p { role: "alert", class: "text-error text-sm", "{message}" } }
                 }
-                if let Some(message) = error() { p { role: "alert", class: "text-error text-sm mt-1", "{message}" } }
             } else {
                 div { class: "flex items-center gap-1 min-w-0",
                     h1 { class: "text-3xl font-bold break-all", "{project.name}" }
                     button {
                         r#type: "button", class: "btn btn-ghost btn-sm btn-square text-base-content/60",
                         title: "Rename project", aria_label: "Rename project",
-                        onclick: { let current = project.name.clone(); move |_| { name.set(current.clone()); editing.set(true); } },
+                        onclick: {
+                            let (current_name, current_slug) = (project.name.clone(), project.slug.clone());
+                            move |_| { name.set(current_name.clone()); slug.set(current_slug.clone()); editing.set(true); }
+                        },
                         Icon { icon: LdPencil, width: 14, height: 14 }
                     }
                 }
-            }
-            if project.slug != project.name {
-                code { class: "text-sm text-base-content/60", "{project.slug}" }
+                if project.slug != project.name {
+                    code { class: "text-sm text-base-content/60", "{project.slug}" }
+                }
             }
         }
     }
