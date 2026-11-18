@@ -169,6 +169,8 @@ pub(crate) fn humanize(action: &str) -> String {
         "identity_created" => "created identity",
         "identity_revoked" => "revoked identity",
         "identity_throttled" => "throttled — over read budget",
+        "trust_policy_created" => "created trust policy",
+        "trust_policy_deleted" => "deleted trust policy",
         other => other,
     }
     .to_string()

@@ -35,7 +35,7 @@ use crate::models::AppError;
 use crate::server::api_auth::{self, Caller};
 use crate::server::security::{IpRateLimiter, ip_rate_limit};
 use crate::server::state::AppState;
-use enveil_core::identity::Capability;
+use enveil_core::identity::{Capability, Scope};
 
 /// The MCP server: holds app state and the generated tool router.
 #[derive(Clone)]
@@ -135,6 +135,28 @@ pub struct SetSecretInput {
     /// to, in every environment, e.g. ["api.stripe.com"]. An empty list stops
     /// proxying it. Needs write access to the whole project.
     pub proxy_hosts: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TrustPolicyInput {
+    /// The OIDC provider's issuer URL, e.g.
+    /// "https://token.actions.githubusercontent.com". Must be https.
+    pub issuer: String,
+    /// The token subject to accept, e.g. "repo:acme/api:ref:refs/heads/main"
+    /// or "system:serviceaccount:smiet:enveil-sync". A trailing `:*` admits
+    /// everything under an owner ("repo:acme/api:*"); one that names no owner,
+    /// such as "repo:*", is refused.
+    pub subject: String,
+    /// The audience the token must be minted for, e.g. "https://enveil.example".
+    pub audience: String,
+    /// Project slug the policy grants access to.
+    pub project: String,
+    /// Optional environment slug. Omit to grant every environment of the project.
+    pub environment: Option<String>,
+    /// "proxy", "read" or "write". Defaults to "read".
+    pub access: Option<String>,
+    /// Optional name shown in the dashboard. Defaults to the subject.
+    pub name: Option<String>,
 }
 
 #[tool_router]
@@ -565,6 +587,182 @@ impl McpTools {
             .join("\n");
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
+
+    /// List the organization's federated trust policies. Discloses no secret.
+    #[tool(
+        description = "List the organization's OIDC trust policies: which issuer, subject and audience may exchange a token for short-lived access, to which project and environment, with what access. A policy marked refused matches no token until it is replaced. Discloses no secret.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    pub async fn trust_policy_list(
+        &self,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<CallToolResult, McpError> {
+        let caller = self.authenticate(&parts).await?;
+        let ctx = person_only(&caller)?;
+        let policies = crate::server::oidc::list_policies(&self.state.db, ctx)
+            .await
+            .map_err(to_mcp_error)?;
+        if policies.is_empty() {
+            return Ok(CallToolResult::success(vec![ContentBlock::text(
+                "No trust policies in this organization.".to_string(),
+            )]));
+        }
+
+        // Scopes hold ids; a caller knows projects and environments by slug.
+        let projects = crate::server::project::list(&self.state.db, ctx)
+            .await
+            .map_err(to_mcp_error)?;
+        let mut text = Vec::with_capacity(policies.len());
+        for policy in policies {
+            let mut lines = vec![
+                policy.name,
+                format!("  issuer: {}", policy.issuer),
+                format!("  subject: {}", policy.subject),
+                format!("  audience: {}", policy.audience),
+            ];
+            for scope in &policy.scopes {
+                let project = projects
+                    .iter()
+                    .find(|p| p.id == scope.project_id)
+                    .map_or_else(|| scope.project_id.to_string(), |p| p.slug.clone());
+                let environment = match scope.environment_id {
+                    None => "*".to_string(),
+                    Some(id) => {
+                        crate::server::project::environments(&self.state.db, ctx, scope.project_id)
+                            .await
+                            .map_err(to_mcp_error)?
+                            .into_iter()
+                            .find(|e| e.id == id)
+                            .map_or_else(|| id.to_string(), |e| e.slug)
+                    }
+                };
+                lines.push(format!(
+                    "  access: {} on {project}/{environment}",
+                    capability_name(scope.capability)
+                ));
+            }
+            lines.push(match policy.refused {
+                Some(reason) => format!("  refused: {reason}"),
+                None => "  refused: no".to_string(),
+            });
+            text.push(lines.join("\n"));
+        }
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            text.join("\n\n"),
+        )]))
+    }
+
+    /// Register a federated trust policy, through the dashboard's own path.
+    #[tool(
+        description = "Create an OIDC trust policy: a workflow whose token has this issuer, subject and audience may exchange it for short-lived access to one project, optionally one environment. Admins and owners only, with a person's credential. Recorded in the audit trail. The issuer must be an https URL, and only a public one is ever fetched; a subject wildcard must name an owner.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    pub async fn trust_policy_create(
+        &self,
+        Extension(parts): Extension<Parts>,
+        params: Parameters<TrustPolicyInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let caller = self.authenticate(&parts).await?;
+        let ctx = person_only(&caller)?;
+        let input = params.0;
+        let capability = match input.access.as_deref().unwrap_or("read") {
+            "proxy" => Capability::Proxy,
+            "read" => Capability::Read,
+            "write" => Capability::Write,
+            other => {
+                return Err(McpError::invalid_params(
+                    format!("Unknown access '{other}'; expected proxy, read or write."),
+                    None,
+                ));
+            }
+        };
+        let project = self.resolve_project(&caller, &input.project).await?;
+        let environment_id = match &input.environment {
+            None => None,
+            Some(slug) => Some(
+                crate::server::project::environments(&self.state.db, ctx, project.id)
+                    .await
+                    .map_err(to_mcp_error)?
+                    .into_iter()
+                    .find(|e| e.slug == *slug)
+                    .ok_or_else(|| {
+                        McpError::invalid_request(
+                            format!(
+                                "Project '{}' has no environment '{slug}'. Use list_environments to see them.",
+                                project.slug
+                            ),
+                            None,
+                        )
+                    })?
+                    .id,
+            ),
+        };
+        let name = input
+            .name
+            .unwrap_or_else(|| input.subject.trim().chars().take(64).collect());
+
+        let policy = crate::server::oidc::create_policy(
+            &self.state.db,
+            ctx,
+            &name,
+            &input.issuer,
+            &input.subject,
+            &input.audience,
+            &[Scope {
+                project_id: project.id,
+                environment_id,
+                capability,
+            }],
+            None,
+        )
+        .await
+        .map_err(|e| match e {
+            AppError::Unauthorized => McpError::invalid_request(
+                "Only an organization admin or owner can create a trust policy.",
+                None,
+            ),
+            other => to_mcp_error(other),
+        })?;
+
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+            "Created trust policy '{}': {} on {}/{} for subject {} from {}.",
+            policy.name,
+            capability_name(capability),
+            project.slug,
+            input.environment.as_deref().unwrap_or("*"),
+            policy.subject.as_str(),
+            policy.issuer,
+        ))]))
+    }
+}
+
+/// The organization context of a person's credential, or a refusal for a
+/// machine identity.
+///
+/// A trust policy is managed by a person, as in the dashboard: an identity
+/// minted by an admin must not inherit that admin's role and widen its own
+/// reach by registering a policy.
+fn person_only(caller: &Caller) -> Result<&crate::server::org_context::OrgContext, McpError> {
+    match caller {
+        Caller::User(auth) => Ok(&auth.org),
+        Caller::Machine(_) => Err(McpError::invalid_request(
+            "Trust policies are managed with a person's credential, not a machine identity.",
+            None,
+        )),
+    }
+}
+
+fn capability_name(capability: Capability) -> &'static str {
+    match capability {
+        Capability::Proxy => "proxy",
+        Capability::Read => "read",
+        Capability::Write => "write",
+    }
 }
 
 /// Refusal text for a scope the caller does not hold.
@@ -752,9 +950,12 @@ impl ServerHandler for McpTools {
                  A tool error includes a stable reason and retryable flag. For \
                  read_budget_exceeded or rate_limit_exceeded, wait for the budget \
                  window to reset; do not retry in a loop. Conflicts require changed input.\n\n\
+                 trust_policy_list and trust_policy_create manage which CI or \
+                 Kubernetes workloads may exchange an OIDC token for short-lived \
+                 access; creating one needs an admin's credential.\n\n\
                  Tools: whoami, list_projects, list_environments, list_secrets, \
                  get_secret, set_secret, export_environment, secret_history, \
-                 rollback_secret.",
+                 rollback_secret, trust_policy_list, trust_policy_create.",
             )
     }
 }

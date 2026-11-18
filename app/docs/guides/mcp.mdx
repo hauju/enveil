@@ -48,10 +48,14 @@ Projects and environments are addressed by slug, as in the CLI. Every tool has `
 | `set_secret` | Create or replace a value in one environment; optionally set `proxy_hosts` | No, the value is not echoed | `secret_created` or `secret_updated`; `secret_proxy_hosts_changed` | `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false` |
 | `secret_history` | Versions of a key: number, time, who changed it | No | No | `readOnlyHint: true` |
 | `rollback_secret` | Restore an earlier version as current, without returning it | No | `secret_updated` | `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: true` |
+| `trust_policy_list` | OIDC trust policies: issuer, subject, audience, project, environment, access, and whether the subject is now refused | No | No | `readOnlyHint: true` |
+| `trust_policy_create` | Register a trust policy for one project, optionally one environment; access defaults to `read` | No | `trust_policy_created` | `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false` |
 
 `get_secret` and `export_environment` deliberately do not claim to be read-only: clients decide what to auto-approve from these hints, and a call that hands out a credential should not be approved like a listing.
 
 Scopes apply per call. `get_secret`, `export_environment` and `secret_history` need `read` on the environment; `set_secret` and `rollback_secret` need `write`. Setting `proxy_hosts` needs write on the whole project, since hosts apply in every environment; it is checked before the value is written, so a refusal leaves nothing half-applied. A `proxy`-only identity can list, but every value-returning tool refuses it.
+
+The trust policy tools refuse a machine identity: a policy is managed by a person, as in the dashboard. Creating one needs an admin or owner and runs the dashboard's own checks: an https issuer, a subject wildcard that names an owner, and a project and environment in the credential's organization.
 
 ## Errors
 

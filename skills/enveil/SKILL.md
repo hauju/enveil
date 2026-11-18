@@ -237,7 +237,8 @@ status, so these codes mean enveil failed only when `run` never started it.
 
 The server exposes the same store at `/mcp` for a machine identity token. The
 tools are `whoami`, `list_projects`, `list_environments`, `list_secrets`,
-`get_secret`, `set_secret`, `export_environment`, `secret_history` and
-`rollback_secret`.
+`get_secret`, `set_secret`, `export_environment`, `secret_history`,
+`rollback_secret`, `trust_policy_list` and `trust_policy_create` (the last two
+need a person's credential; creating needs an admin).
 The same rules apply: `list_secrets` and `secret_history` disclose nothing,
 while `get_secret` and `export_environment` disclose values and are recorded.

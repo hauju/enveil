@@ -16,7 +16,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use enveil_core::identity::{Capability, Scope};
+use enveil_core::audit::AuditAction;
+use enveil_core::identity::{Capability, Principal, Scope};
 use enveil_core::netguard::is_forbidden;
 use enveil_core::oidc::{SubjectPattern, TrustPolicy, clamp_ttl};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, jwk::JwkSet};
@@ -25,6 +26,7 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use crate::models::AppError;
+use crate::server::audit;
 use crate::server::db::Database;
 use crate::server::machine_identity::{self, NewMachineIdentity};
 use crate::server::org_context::OrgContext;
@@ -572,6 +574,7 @@ pub async fn create_policy(
     }
 
     tx.commit().await?;
+    record(db, ctx, AuditAction::TrustPolicyCreated).await;
 
     Ok(TrustPolicy {
         id: row.id,
@@ -695,9 +698,29 @@ pub async fn delete_policy(
         return Err(AppError::NotFound);
     }
     tx.commit().await?;
+    record(db, ctx, AuditAction::TrustPolicyDeleted).await;
 
     tracing::info!(policy = %policy_id, revoked, "deleted a trust policy and revoked what it issued");
     Ok(())
+}
+
+/// Written here rather than by each caller, so the dashboard and MCP cannot
+/// change a trust policy unrecorded.
+async fn record(db: &Database, ctx: &OrgContext, action: AuditAction) {
+    audit::record(
+        db,
+        audit::Record {
+            org_id: ctx.org_id(),
+            actor: Principal::User(ctx.user_id()),
+            action,
+            project_id: None,
+            environment_id: None,
+            secret_key: None,
+            secret_version: None,
+            source_ip: None,
+        },
+    )
+    .await;
 }
 
 fn truncate(value: &str, max: usize) -> String {
@@ -1319,6 +1342,114 @@ mod tests {
         assert!(call("prod").await.is_ok());
         let refused = call("dev").await.unwrap_err();
         assert!(!format!("{refused:?}").contains("dev-only-value"));
+    }
+
+    #[sqlx::test]
+    async fn mcp_registers_a_policy_through_the_dashboards_path(pool: PgPool) {
+        use crate::models::org::Role;
+        use crate::server::api_key;
+        use crate::server::mcp::{McpTools, TrustPolicyInput};
+        use crate::server::test_support::{TEST_MASTER_KEY, test_state};
+        use rmcp::handler::server::tool::Extension;
+        use rmcp::handler::server::wrapper::Parameters;
+
+        let db = Database::from_pool(pool);
+        let owner = seed_user(&db, "owner").await;
+        let member = seed_user(&db, "member").await;
+        // The owner's personal organization exists too, so a policy landing
+        // there instead of in the team the key was minted for is caught.
+        let personal = org::create_personal(&db, owner, "owner@example.test")
+            .await
+            .unwrap();
+        let team = org::create(&db, owner, "Acme").await.unwrap();
+        org::add_member(&db, team.id, member, Role::Member)
+            .await
+            .unwrap();
+        let owner_ctx = OrgContext::resolve(&db, owner, team.id).await.unwrap();
+        let member_ctx = OrgContext::resolve(&db, member, team.id).await.unwrap();
+        let project = project::create(&db, &owner_ctx, "Smiet", None, &TEST_MASTER_KEY)
+            .await
+            .unwrap();
+        let prod = project::environments(&db, &owner_ctx, project.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|e| e.slug == "prod")
+            .unwrap()
+            .id;
+        let (owner_key, _) = api_key::create(&db, &owner_ctx, "agent").await.unwrap();
+        let (member_key, _) = api_key::create(&db, &member_ctx, "agent").await.unwrap();
+
+        let tools = McpTools::new(test_state(db.clone()));
+        let parts = |token: &str| {
+            axum::http::Request::builder()
+                .header("authorization", format!("Bearer {token}"))
+                .body(())
+                .unwrap()
+                .into_parts()
+                .0
+        };
+        let create = |token: &str, subject: &str| {
+            tools.trust_policy_create(
+                Extension(parts(token)),
+                Parameters(TrustPolicyInput {
+                    issuer: "https://k8s.example".to_string(),
+                    subject: subject.to_string(),
+                    audience: "https://enveil.example".to_string(),
+                    project: project.slug.clone(),
+                    environment: Some("prod".to_string()),
+                    access: None,
+                    name: None,
+                }),
+            )
+        };
+
+        // A member may not register one: it is a standing grant.
+        let refused = create(&member_key, "system:serviceaccount:smiet:enveil-sync")
+            .await
+            .unwrap_err();
+        assert!(format!("{refused:?}").contains("admin"), "{refused:?}");
+        // Nor may an owner register a wildcard that names no owner.
+        assert!(create(&owner_key, "system:serviceaccount:*").await.is_err());
+        assert!(list_policies(&db, &owner_ctx).await.unwrap().is_empty());
+
+        create(&owner_key, "system:serviceaccount:smiet:enveil-sync")
+            .await
+            .unwrap();
+        let listed = list_policies(&db, &owner_ctx).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            listed[0].scopes,
+            [Scope {
+                project_id: project.id,
+                environment_id: Some(prod),
+                capability: Capability::Read,
+            }]
+        );
+        let personal_ctx = OrgContext::resolve(&db, owner, personal.id).await.unwrap();
+        assert!(list_policies(&db, &personal_ctx).await.unwrap().is_empty());
+
+        // Recorded in the team's trail, once: refusals write nothing.
+        let recorded: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE org_id = $1 AND action = 'trust_policy_created'",
+        )
+        .bind(team.id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(recorded, 1);
+
+        // Any member can see it, with the environment by slug.
+        let shown = tools
+            .trust_policy_list(Extension(parts(&member_key)))
+            .await
+            .unwrap();
+        let shown = serde_json::to_string(&shown).unwrap();
+        assert!(
+            shown.contains(&format!("read on {}/prod", project.slug)),
+            "{shown}"
+        );
+        assert!(shown.contains("refused: no"), "{shown}");
     }
 
     #[sqlx::test]

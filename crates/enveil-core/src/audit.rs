@@ -54,6 +54,10 @@ pub enum AuditAction {
     IdentityRevoked,
     /// An identity was refused a read because it was over its budget.
     IdentityThrottled,
+    /// A federated trust policy was registered or withdrawn. Recorded because
+    /// a policy is a standing grant to whoever controls a matching workflow.
+    TrustPolicyCreated,
+    TrustPolicyDeleted,
 }
 
 impl AuditAction {
@@ -82,6 +86,8 @@ impl AuditAction {
             Self::IdentityCreated => "identity_created",
             Self::IdentityRevoked => "identity_revoked",
             Self::IdentityThrottled => "identity_throttled",
+            Self::TrustPolicyCreated => "trust_policy_created",
+            Self::TrustPolicyDeleted => "trust_policy_deleted",
         }
     }
 
@@ -109,6 +115,8 @@ impl AuditAction {
             "identity_created" => Self::IdentityCreated,
             "identity_revoked" => Self::IdentityRevoked,
             "identity_throttled" => Self::IdentityThrottled,
+            "trust_policy_created" => Self::TrustPolicyCreated,
+            "trust_policy_deleted" => Self::TrustPolicyDeleted,
             _ => return None,
         })
     }
@@ -172,6 +180,8 @@ mod tests {
             AuditAction::IdentityCreated,
             AuditAction::IdentityRevoked,
             AuditAction::IdentityThrottled,
+            AuditAction::TrustPolicyCreated,
+            AuditAction::TrustPolicyDeleted,
         ] {
             assert_eq!(AuditAction::from_db_str(action.as_db_str()), Some(action));
         }

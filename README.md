@@ -110,7 +110,9 @@ enveil identity revoke <id>
 Agents reach the same store over MCP. Point an MCP client at `/mcp` with a
 machine identity token; the tools are `whoami`, `list_projects`,
 `list_environments`, `list_secrets`, `get_secret`, `set_secret`,
-`export_environment`, `secret_history` and `rollback_secret`. Tool
+`export_environment`, `secret_history`, `rollback_secret`,
+`trust_policy_list` and `trust_policy_create`; the last two take a person's
+credential, and creating a policy needs an admin or owner. Tool
 descriptions say which calls disclose credentials and that they are attributed,
 so a model can prefer the ones that do not. A project the identity holds no
 scope for is reported as absent rather than forbidden, so an agent cannot map
