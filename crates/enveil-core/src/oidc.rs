@@ -88,12 +88,26 @@ impl SubjectPattern {
         }
         // `*` and `:*` accept everything the issuer can mint, which is every
         // repository on the provider.
-        if literal.trim_matches(':').is_empty() {
+        let prefix = literal.trim_end_matches(':');
+        if prefix.trim_matches(':').is_empty() {
             return Err(Error::Validation(
                 "A wildcard needs a prefix; matching every subject an issuer can mint is not a \
                  trust policy"
                     .into(),
             ));
+        }
+        // `repo:*` is the same thing with a word in front: the prefix names
+        // what kind of subject it is, not whose, so it still admits every
+        // repository on the provider, or every namespace of a cluster.
+        if let Some(kind) = SUBJECT_KINDS
+            .iter()
+            .find(|kind| **kind == prefix || kind.starts_with(&format!("{prefix}:")))
+        {
+            return Err(Error::Validation(format!(
+                "`{pattern}` names only the kind of subject (`{kind}`), not whose it is, so it \
+                 would admit every one the issuer can mint. Add the owner before the wildcard, \
+                 e.g. `repo:acme/api:*` or `system:serviceaccount:<namespace>:*`."
+            )));
         }
 
         Ok(Self(pattern.to_string()))
@@ -113,6 +127,20 @@ impl SubjectPattern {
         &self.0
     }
 }
+
+/// Subject prefixes that say what kind of subject follows rather than whose
+/// it is: GitHub (`repo:<owner>/<name>:…`), GitLab (`project_path:<group>/…`),
+/// Buildkite and Terraform Cloud (`organization:<org>:…`) and Kubernetes
+/// (`system:serviceaccount:<namespace>:<name>`). A wildcard has to come after
+/// at least one segment past these, because only that segment names an owner.
+/// Purely syntactic rules cannot tell `system:serviceaccount:*` (every
+/// namespace) from `repo:acme/api:*` (one repository), hence the list.
+pub const SUBJECT_KINDS: &[&str] = &[
+    "repo",
+    "project_path",
+    "organization",
+    "system:serviceaccount",
+];
 
 /// A registered trust relationship: tokens from `issuer` whose subject matches
 /// `subject` may be exchanged for an identity holding `scopes`.
@@ -197,6 +225,37 @@ mod tests {
                 "{pattern} accepts every subject the issuer can mint"
             );
         }
+    }
+
+    #[test]
+    fn a_wildcard_that_names_only_the_kind_of_subject_is_refused() {
+        for pattern in [
+            "repo:*",
+            "repo::*",
+            "project_path:*",
+            "organization:*",
+            "system:*",
+            "system:serviceaccount:*",
+        ] {
+            let err = SubjectPattern::parse(pattern).unwrap_err();
+            assert!(
+                err.to_string().contains("kind of subject"),
+                "{pattern}: {err}"
+            );
+        }
+        // One owner past the kind is a deliberate decision, and stays allowed.
+        for pattern in [
+            "repo:acme/api:*",
+            "project_path:acme/api:*",
+            "organization:acme:*",
+            "system:serviceaccount:smiet:*",
+            // Exact subjects are never broad.
+            "repo:acme/api:ref:refs/heads/main",
+        ] {
+            assert!(SubjectPattern::parse(pattern).is_ok(), "{pattern}");
+        }
+        // Another provider's first segment may well be the owner.
+        assert!(SubjectPattern::parse("acme:*").is_ok());
     }
 
     #[test]
