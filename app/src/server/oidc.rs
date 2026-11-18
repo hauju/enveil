@@ -1024,6 +1024,135 @@ mod tests {
         );
     }
 
+    impl FakeProvider {
+        /// Signs whatever claims it is given.
+        fn sign(&self, claims: &serde_json::Value) -> String {
+            let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+            header.kid = Some(self.kid.clone());
+            jsonwebtoken::encode(&header, claims, &self.encoding).expect("sign")
+        }
+    }
+
+    /// A projected service account token as a k3s API server mints it: `aud`
+    /// is a list, `nbf` is set, and a `kubernetes.io` object names the pod.
+    fn service_account_claims(
+        issuer: &str,
+        subject: &str,
+        audiences: &[&str],
+        not_before: i64,
+    ) -> serde_json::Value {
+        let now = chrono::Utc::now().timestamp();
+        serde_json::json!({
+            "iss": issuer,
+            "sub": subject,
+            "aud": audiences,
+            "exp": now + 600,
+            "iat": now,
+            "nbf": now + not_before,
+            "jti": Uuid::new_v4().to_string(),
+            "kubernetes.io": {
+                "namespace": "smiet",
+                "node": {"name": "worker-1", "uid": Uuid::new_v4().to_string()},
+                "pod": {"name": "enveil-sync-29000000-abcde", "uid": Uuid::new_v4().to_string()},
+                "serviceaccount": {"name": "enveil-sync", "uid": Uuid::new_v4().to_string()},
+            },
+        })
+    }
+
+    #[sqlx::test]
+    async fn a_kubernetes_service_account_token_is_exchanged(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let provider = provider("k8s-key").await;
+        let subject = "system:serviceaccount:smiet:enveil-sync";
+        let audience = "https://enveil.example";
+        let (_, _, org) = policy_for(&db, &provider.issuer, subject, audience).await;
+        let jwks = JwksCache::unguarded();
+
+        // `aud` is a list that names enveil among others.
+        let token = provider.sign(&service_account_claims(
+            &provider.issuer,
+            subject,
+            &["https://kubernetes.default.svc.cluster.local", audience],
+            0,
+        ));
+        let minted = exchange(&db, &jwks, &org, &token).await.unwrap();
+        assert_eq!(minted.identity.name, subject);
+        assert!(minted.identity.expires_at.is_some());
+
+        // The same file read again by a second process is a replay.
+        assert!(matches!(
+            exchange(&db, &jwks, &org, &token).await,
+            Err(AppError::Unauthorized)
+        ));
+
+        let refused = [
+            // Minted for the API server only.
+            service_account_claims(
+                &provider.issuer,
+                subject,
+                &["https://kubernetes.default.svc.cluster.local"],
+                0,
+            ),
+            // Not valid yet, beyond the clock-skew leeway.
+            service_account_claims(&provider.issuer, subject, &[audience], 600),
+            // Another service account in the same namespace.
+            service_account_claims(
+                &provider.issuer,
+                "system:serviceaccount:smiet:default",
+                &[audience],
+                0,
+            ),
+        ];
+        for claims in refused {
+            assert!(
+                matches!(
+                    exchange(&db, &jwks, &org, &provider.sign(&claims)).await,
+                    Err(AppError::Unauthorized)
+                ),
+                "{claims} must be refused"
+            );
+        }
+    }
+
+    #[sqlx::test]
+    async fn a_namespace_wildcard_admits_only_that_namespace(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let provider = provider("k8s-key").await;
+        let audience = "https://enveil.example";
+        let (_, _, org) = policy_for(
+            &db,
+            &provider.issuer,
+            "system:serviceaccount:smiet:*",
+            audience,
+        )
+        .await;
+        let jwks = JwksCache::unguarded();
+
+        let inside = service_account_claims(
+            &provider.issuer,
+            "system:serviceaccount:smiet:enveil-sync",
+            &[audience],
+            0,
+        );
+        assert!(
+            exchange(&db, &jwks, &org, &provider.sign(&inside))
+                .await
+                .is_ok()
+        );
+
+        // A namespace whose name merely starts the same way.
+        let neighbour = service_account_claims(
+            &provider.issuer,
+            "system:serviceaccount:smiet-staging:enveil-sync",
+            &[audience],
+            0,
+        );
+        assert!(matches!(
+            exchange(&db, &jwks, &org, &provider.sign(&neighbour)).await,
+            Err(AppError::Unauthorized)
+        ));
+    }
+
     #[sqlx::test]
     async fn withdrawing_trust_revokes_what_it_issued(pool: PgPool) {
         let db = Database::from_pool(pool);

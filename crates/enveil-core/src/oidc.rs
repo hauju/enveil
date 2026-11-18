@@ -169,6 +169,19 @@ mod tests {
     }
 
     #[test]
+    fn kubernetes_service_account_subjects_match_by_namespace_and_name() {
+        let exact = SubjectPattern::parse("system:serviceaccount:smiet:enveil-sync").unwrap();
+        assert!(exact.matches("system:serviceaccount:smiet:enveil-sync"));
+        assert!(!exact.matches("system:serviceaccount:smiet:default"));
+        assert!(!exact.matches("system:serviceaccount:smiet-staging:enveil-sync"));
+
+        let namespace = SubjectPattern::parse("system:serviceaccount:smiet:*").unwrap();
+        assert!(namespace.matches("system:serviceaccount:smiet:enveil-sync"));
+        assert!(!namespace.matches("system:serviceaccount:smiet-staging:enveil-sync"));
+        assert!(SubjectPattern::parse("system:serviceaccount:smiet*").is_err());
+    }
+
+    #[test]
     fn an_unanchored_wildcard_is_refused() {
         // This is the pattern someone reaches for first, and it is the one
         // that quietly admits `repo:acme/api-staging`.
