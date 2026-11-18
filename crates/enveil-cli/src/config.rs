@@ -1,10 +1,11 @@
 //! Project configuration: `.enveil.toml`, plus the token.
 //!
 //! The file is committed; it names a project and a default environment, which
-//! are not secrets. The token comes from `ENVEIL_TOKEN` or the keychain and is
-//! never written to the file — a credential in a repository is the problem this tool exists to
+//! are not secrets. The token comes from the environment, an OIDC exchange or
+//! the keychain (see [`token`]) and is never written to the file — a credential in a repository is the problem this tool exists to
 //! solve.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -118,13 +119,23 @@ pub fn resolve(
 
 /// Resolve the API token.
 ///
-/// `ENVEIL_TOKEN` wins when it is set, so an agent or script given a machine
-/// identity uses that rather than the person's login. Next is the token
-/// `enveil login` stored in the keychain. Otherwise, inside a CI run that can mint
-/// an OIDC token, one is fetched and exchanged for a short-lived identity —
-/// which is the point: a workflow then needs no stored credential at all, and
-/// the thing this tool manages stops having to be managed by hand in someone
-/// else's secret store. Only the keychain login can renew itself.
+/// In order, first match wins:
+///
+/// 1. `ENVEIL_TOKEN`, so an agent or script given a machine identity uses that
+///    rather than the person's login.
+/// 2. `ENVEIL_OIDC_TOKEN_FILE`: an OIDC token in a file, such as a Kubernetes
+///    projected service account token, exchanged for a short-lived identity.
+///    Before the keychain because naming a file is as explicit as setting
+///    `ENVEIL_TOKEN`, and because a container often has no usable keychain at
+///    all; a keychain error there would otherwise end the command before the
+///    file is read.
+/// 3. The token `enveil login` stored in the keychain.
+/// 4. Inside a CI run that can mint an OIDC token, one is fetched and
+///    exchanged — which is the point: a workflow then needs no stored
+///    credential at all, and the thing this tool manages stops having to be
+///    managed by hand in someone else's secret store.
+///
+/// Only the keychain login can renew itself.
 ///
 /// `file_org` is the `org` of the `.enveil.toml` that applies, if any.
 pub async fn token(server: &str, file_org: Option<&str>) -> Result<Credential> {
@@ -132,6 +143,13 @@ pub async fn token(server: &str, file_org: Option<&str>) -> Result<Credential> {
         && !token.trim().is_empty()
     {
         return Ok(Credential::bare(token.trim().to_string()));
+    }
+
+    if let Ok(path) = std::env::var("ENVEIL_OIDC_TOKEN_FILE")
+        && !path.trim().is_empty()
+    {
+        let token = oidc_token_file(server, org(file_org), Path::new(path.trim())).await?;
+        return Ok(Credential::bare(token));
     }
 
     if let Some(credential) = crate::login::stored_token(server)? {
@@ -143,8 +161,9 @@ pub async fn token(server: &str, file_org: Option<&str>) -> Result<Credential> {
     }
 
     Err(crate::login::LoginNeeded(
-        "No credential. Run `enveil login`, set ENVEIL_TOKEN to a machine identity, or run \
-         inside a workflow with `permissions: id-token: write` and register a trust policy for it."
+        "No credential. Run `enveil login`, set ENVEIL_TOKEN to a machine identity, set \
+         ENVEIL_OIDC_TOKEN_FILE to an OIDC token file, or run inside a workflow with \
+         `permissions: id-token: write` and register a trust policy for it."
             .to_string(),
     )
     .into())
@@ -168,6 +187,125 @@ fn org(file_org: Option<&str>) -> Option<String> {
         .filter(|org| !org.is_empty())
 }
 
+fn require_org(org: Option<String>, whose: &str) -> Result<String> {
+    org.with_context(|| {
+        format!(
+            "Set ENVEIL_ORG, or `org` in {FILE_NAME}, to the organization whose trust policy \
+             {whose} should use."
+        )
+    })
+}
+
+/// Identities this process already exchanged a token file for, by server and
+/// token.
+///
+/// The server consumes a token's `jti`, and a kubelet rewrites a projected
+/// token file only now and then, so the same file is often read twice. Within
+/// one process the identity from the first exchange is reused; a second
+/// process holding the same token is refused by the server, which is the
+/// replay protection doing its job.
+static EXCHANGED: tokio::sync::Mutex<BTreeMap<(String, String), String>> =
+    tokio::sync::Mutex::const_new(BTreeMap::new());
+
+/// Exchange the OIDC token in `path`, at most once per process.
+async fn oidc_token_file(server: &str, org: Option<String>, path: &Path) -> Result<String> {
+    let org = require_org(org, "this token")?;
+    let id_token = std::fs::read_to_string(path)
+        .with_context(|| format!("reading the OIDC token in {}", path.display()))?;
+    let id_token = id_token.trim();
+    if id_token.is_empty() {
+        bail!("{} is empty; it should hold an OIDC token.", path.display());
+    }
+
+    // Held across the exchange, so two callers in one process cannot both
+    // spend the token.
+    let mut exchanged = EXCHANGED.lock().await;
+    let key = (server.to_string(), id_token.to_string());
+    if let Some(token) = exchanged.get(&key) {
+        return Ok(token.clone());
+    }
+    let token = exchange(&reqwest::Client::new(), server, &org, id_token)
+        .await
+        .map_err(|refused| {
+            refused.context(format!(
+                "{}\n\
+                 A trust policy of {org} must name this issuer, a subject pattern matching it, \
+                 and one of these audiences (by convention {}). A token is exchanged only once: \
+                 if another process already used this file, wait for the kubelet to rotate it, \
+                 or run each command in a fresh pod.",
+                describe(id_token),
+                audience(server),
+            ))
+        })?;
+    exchanged.insert(key, token.clone());
+    Ok(token)
+}
+
+/// The token's `iss`, `sub` and `aud`, read unverified, for an error message.
+/// They name who the token is for, not anything secret.
+fn describe(id_token: &str) -> String {
+    use base64::Engine as _;
+    let claims = id_token
+        .split('.')
+        .nth(1)
+        .and_then(|payload| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(payload.trim_end_matches('='))
+                .ok()
+        })
+        .and_then(|json| serde_json::from_slice::<serde_json::Value>(&json).ok());
+    let Some(claims) = claims else {
+        return "The file does not hold a JWT.".to_string();
+    };
+    let field = |name: &str| match &claims[name] {
+        serde_json::Value::Null => "(none)".to_string(),
+        serde_json::Value::String(value) => value.clone(),
+        other => other.to_string(),
+    };
+    format!(
+        "The token has issuer {}, subject {}, audience {}.",
+        field("iss"),
+        field("sub"),
+        field("aud")
+    )
+}
+
+/// Trade an OIDC token for a short-lived identity. The error is the server's
+/// answer, for the caller to explain.
+async fn exchange(
+    http: &reqwest::Client,
+    server: &str,
+    org: &str,
+    id_token: &str,
+) -> Result<String> {
+    #[derive(serde::Deserialize)]
+    struct Exchanged {
+        token: String,
+    }
+
+    let response = http
+        .post(format!(
+            "{}/api/v1/oidc/token",
+            server.trim_end_matches('/')
+        ))
+        .json(&serde_json::json!({ "token": id_token, "org": org }))
+        .send()
+        .await
+        .context("exchanging the OIDC token")?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        bail!("The server would not exchange the OIDC token ({status}): {body}");
+    }
+
+    let exchanged: Exchanged = response
+        .json()
+        .await
+        .context("the exchange returned an unexpected response")?;
+    Ok(exchanged.token)
+}
+
 /// Mint a GitHub Actions OIDC token and exchange it, when running there.
 ///
 /// Returns `Ok(None)` outside Actions, or when the workflow did not grant
@@ -185,17 +323,8 @@ async fn github_actions_token(server: &str, file_org: Option<&str>) -> Result<Op
     struct IdToken {
         value: String,
     }
-    #[derive(serde::Deserialize)]
-    struct Exchanged {
-        token: String,
-    }
 
-    let Some(org) = org(file_org) else {
-        bail!(
-            "Set ENVEIL_ORG, or `org` in {FILE_NAME}, to the organization whose trust policy \
-             this workflow should use."
-        );
-    };
+    let org = require_org(org(file_org), "this workflow")?;
     let audience = audience(server);
     let http = reqwest::Client::new();
 
@@ -211,31 +340,15 @@ async fn github_actions_token(server: &str, file_org: Option<&str>) -> Result<Op
         .await
         .context("GitHub Actions returned an unexpected OIDC response")?;
 
-    let response = http
-        .post(format!(
-            "{}/api/v1/oidc/token",
-            server.trim_end_matches('/')
-        ))
-        .json(&serde_json::json!({ "token": id_token.value, "org": org }))
-        .send()
+    let token = exchange(&http, server, &org, &id_token.value)
         .await
-        .context("exchanging the OIDC token")?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        bail!(
-            "The server would not exchange this workflow's OIDC token ({status}): {body}\n\
-             Check that {org} has a trust policy for this repository and that its audience is \
-             {audience}."
-        );
-    }
-
-    let exchanged: Exchanged = response
-        .json()
-        .await
-        .context("the exchange returned an unexpected response")?;
-    Ok(Some(exchanged.token))
+        .map_err(|refused| {
+            refused.context(format!(
+                "Check that {org} has a trust policy for this repository and that its audience \
+                 is {audience}."
+            ))
+        })?;
+    Ok(Some(token))
 }
 
 /// Percent-encode the few characters an audience URL can contain.
@@ -254,6 +367,7 @@ fn urlencode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn audiences_survive_being_put_in_a_query_string() {
@@ -262,6 +376,115 @@ mod tests {
             "https%3A%2F%2Fenveil.example%2F"
         );
         assert_eq!(urlencode("plain-value_1.0~"), "plain-value_1.0~");
+    }
+
+    /// A fake exchange that counts the tokens it is handed, accepting only
+    /// `good` and only once, as the server does.
+    async fn exchange_server(good: String) -> (String, Arc<Mutex<Vec<String>>>) {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let state = seen.clone();
+        let router = axum::Router::new().route(
+            "/api/v1/oidc/token",
+            axum::routing::post(
+                move |axum::Json(body): axum::Json<serde_json::Value>| async move {
+                    let good = good.clone();
+                    let token = body["token"].as_str().unwrap().to_string();
+                    let mut seen = state.lock().unwrap();
+                    let replay = seen.contains(&token);
+                    seen.push(token.clone());
+                    if token != good || replay || body["org"] != "acme" {
+                        return (
+                            axum::http::StatusCode::UNAUTHORIZED,
+                            axum::Json(serde_json::json!({
+                                "error": "No trust policy accepts this token."
+                            })),
+                        );
+                    }
+                    (
+                        axum::http::StatusCode::OK,
+                        axum::Json(serde_json::json!({ "token": "evl_minted" })),
+                    )
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (server, seen)
+    }
+
+    /// A Kubernetes-shaped, unsigned JWT: only its claims are read here.
+    fn jwt(subject: &str) -> String {
+        use base64::Engine as _;
+        let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let claims = serde_json::json!({
+            "iss": "https://k8s.example", "sub": subject,
+            "aud": ["https://enveil.example"], "jti": subject,
+        });
+        format!(
+            "{}.{}.sig",
+            engine.encode(r#"{"alg":"RS256"}"#),
+            engine.encode(claims.to_string())
+        )
+    }
+
+    fn token_file(name: &str, contents: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("enveil-oidc-{}-{name}", std::process::id()));
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn a_token_file_is_exchanged_once_per_process() {
+        let good = jwt("system:serviceaccount:smiet:enveil-sync");
+        let (server, seen) = exchange_server(good.clone()).await;
+        // The kubelet writes the token with a trailing newline at most.
+        let path = token_file("once", &format!("{good}\n"));
+
+        for _ in 0..3 {
+            let token = oidc_token_file(&server, Some("acme".into()), &path)
+                .await
+                .unwrap();
+            assert_eq!(token, "evl_minted");
+        }
+        // One exchange: the second command in this process does not spend the
+        // token again and get refused for replaying it.
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refused_token_file_says_who_the_token_is_for() {
+        let (server, _) = exchange_server("something else".into()).await;
+        let path = token_file("refused", &jwt("system:serviceaccount:smiet:default"));
+        let error = oidc_token_file(&server, Some("acme".into()), &path)
+            .await
+            .unwrap_err();
+        let text = format!("{error:#}");
+        for expected in [
+            "system:serviceaccount:smiet:default",
+            "https://k8s.example",
+            "https://enveil.example",
+            "401",
+            "exchanged only once",
+        ] {
+            assert!(text.contains(expected), "{expected} missing from: {text}");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_token_file_needs_an_org_and_a_token() {
+        let path = token_file("empty", "  \n");
+        let error = oidc_token_file("http://unused.invalid", None, &path)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("ENVEIL_ORG"), "{error}");
+        let error = oidc_token_file("http://unused.invalid", Some("acme".into()), &path)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("is empty"), "{error}");
+        std::fs::remove_file(path).unwrap();
     }
 
     fn file() -> ProjectConfig {
