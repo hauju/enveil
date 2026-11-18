@@ -245,6 +245,65 @@ curl -H "Authorization: Bearer $ENVEIL_TOKEN" \
   https://enveil.example/api/v1/projects/acme-api/environments/prod/export > .env
 ```
 
+### Kubernetes without a stored token
+
+A pod proves who it is the same way: its service account token is an OIDC JWT,
+issued by the cluster with `sub` = `system:serviceaccount:<namespace>:<name>`.
+Point the CLI at a token file instead of letting it mint one:
+
+```sh
+ENVEIL_SERVER=https://enveil.example ENVEIL_ORG=acme \
+ENVEIL_OIDC_TOKEN_FILE=/var/run/secrets/enveil/token \
+  enveil k8s-sync -p smiet -e prod --secret smiet-env --restart smiet
+```
+
+`k8s-sync` exports the environment and writes it into the named Secret in the
+pod's own namespace, with the pod's own service account. Afterwards the Secret
+holds exactly the environment's keys: keys the environment lacks are removed.
+It refuses an empty environment, writes nothing when nothing changed, and only
+ever prints key names. The Secret must already exist (`kubectl create secret
+generic smiet-env`), because a Role can limit `get` and `update` to one Secret
+but not `create`. With `--restart`, the Deployment's pod template gets an
+`enveil/<secret>` annotation holding the Secret's `resourceVersion`, so it
+rolls once per new version, and a restart that failed is retried by the next
+run instead of being forgotten. `--dry-run` lists what would change. Any failure
+exits non-zero and leaves the Secret as it was. A CronJob, its service account
+and a Role limited to that one Secret and Deployment are in
+[`deploy/kubernetes/enveil-sync.yaml`](deploy/kubernetes/enveil-sync.yaml); the
+image is built by [`crates/enveil-cli/Dockerfile`](crates/enveil-cli/Dockerfile).
+
+Where the CLI gets its credential, first match wins: `ENVEIL_TOKEN`, then
+`ENVEIL_OIDC_TOKEN_FILE`, then the `enveil login` keychain entry, then GitHub
+Actions. The file comes before the keychain because naming it is explicit, and
+a container usually has no keychain to ask.
+
+Register the trust policy (Identities → Federated trust):
+
+| Field | Value |
+|---|---|
+| Issuer | the cluster's `--service-account-issuer`, exactly, no trailing `/` |
+| Subject | `system:serviceaccount:smiet:enveil-sync`, or `system:serviceaccount:smiet:*` for every account in the namespace |
+| Audience | the enveil server URL, e.g. `https://enveil.example`; the projected token's `audience` must be the same string |
+| Capability | Read |
+
+The cluster has to be an issuer the server can reach: it fetches
+`<issuer>/.well-known/openid-configuration` and the `jwks_uri` named there,
+anonymously, over https, without following redirects, and refuses private
+addresses (including 100.64.0.0/10). A default k3s issuer,
+`https://kubernetes.default.svc.cluster.local`, is not one. Set
+`--service-account-issuer` to a public https URL (keep the old value as a second
+`--service-account-issuer` so existing tokens stay valid),
+`--service-account-jwks-uri` to `<issuer>/openid/v1/jwks`, and serve both paths
+publicly, e.g. through the ingress to the API server with the
+`system:service-account-issuer-discovery` ClusterRole bound to
+`system:unauthenticated`. Both documents hold public keys only.
+
+A token is exchanged once. Within one `enveil` process the identity from the
+first exchange is reused, but a second process presenting the same file is
+refused until the kubelet rotates it (after 80% of `expirationSeconds`). So
+run one `enveil` command per pod, as the CronJob does, and keep
+`restartPolicy: Never`: a Job's retry is then a new pod with a new token.
+
 ## Layout
 
 | Path | What it is |
@@ -253,6 +312,7 @@ curl -H "Authorization: Bearer $ENVEIL_TOKEN" \
 | `crates/enveil-core/` | Domain types and rules — scopes, capabilities, audit actions. No database, no HTTP |
 | `crates/enveil-cli/` | The `enveil` binary |
 | `crates/enveil-proxy/` | The credential-injecting HTTPS proxy behind `enveil run --proxy`. No enveil client or server types |
+| `deploy/kubernetes/` | Example CronJob and RBAC for `enveil k8s-sync` |
 
 Auth, crypto and SMTP come from [oxidt-kit](https://github.com/oxidt/oxidt-kit) by
 pinned tag, so a fix lands once rather than once per app.
