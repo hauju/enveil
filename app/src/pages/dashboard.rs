@@ -99,9 +99,9 @@ fn Stats() -> Element {
                         for project in list.iter().take(6) {
                             Link {
                                 to: Route::ProjectDetail { slug: project.slug.clone() },
-                                class: "flex items-center justify-between gap-3 rounded-lg border border-base-300 bg-base-200 p-4 hover:border-primary",
+                                class: "card link-card group flex-row items-center justify-between gap-3 p-4",
                                 span { class: "font-medium break-all", "{project.name}" }
-                                span { class: "text-primary text-sm shrink-0", "Open →" }
+                                span { class: "link-card-arrow text-sm shrink-0", "→" }
                             }
                         }
                     }
@@ -157,10 +157,10 @@ fn StatCard(
     rsx! {
         Link {
             to,
-            class: "card bg-base-200 border border-base-300 hover:border-primary transition-colors",
-            div { class: "card-body p-4",
-                div { class: "text-sm text-base-content/60", {crate::i18n::tr(title)} }
-                div { class: "text-2xl font-bold mt-1",
+            class: "card link-card group",
+            div { class: "card-body p-5",
+                div { class: "eyebrow", {crate::i18n::tr(title)} }
+                div { class: "stat-value mt-2",
                     match value {
                         Some(value) => rsx! { {crate::i18n::number(value)} },
                         None if failed => rsx! { span { class: "text-sm text-error", "Unavailable" } },

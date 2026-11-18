@@ -176,6 +176,40 @@ pub async fn create_project(
     })
 }
 
+#[post("/api/projects/rename", session: auth::UserSession)]
+pub async fn rename_project(
+    org_id: Option<String>,
+    project_id: String,
+    name: String,
+) -> Result<ProjectInfo, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    let project = crate::server::project::rename(&state.db, &ctx, project_id, &name).await?;
+
+    crate::server::audit::record(
+        &state.db,
+        crate::server::audit::Record {
+            org_id: ctx.org_id(),
+            actor: actor(&ctx),
+            action: enveil_core::audit::AuditAction::ProjectRenamed,
+            project_id: Some(project.id),
+            environment_id: None,
+            secret_key: None,
+            secret_version: None,
+            source_ip: None,
+        },
+    )
+    .await;
+
+    Ok(ProjectInfo {
+        id: project.id.to_string(),
+        slug: project.slug,
+        name: project.name,
+        description: project.description,
+        created_at: project.created_at.to_rfc3339(),
+    })
+}
+
 #[post("/api/projects/delete", session: auth::UserSession)]
 pub async fn delete_project(
     org_id: Option<String>,

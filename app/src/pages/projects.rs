@@ -9,7 +9,8 @@ use dioxus::prelude::*;
 use dioxus_free_icons::{
     Icon,
     icons::ld_icons::{
-        LdEye, LdEyeOff, LdHistory, LdLock, LdLockOpen, LdPencil, LdPlus, LdSettings,
+        LdArrowRight, LdEye, LdEyeOff, LdFolderLock, LdHistory, LdLock, LdLockOpen, LdPencil,
+        LdPlus, LdSettings,
     },
 };
 
@@ -20,8 +21,8 @@ use crate::components::toast::{ToastLevel, show_toast};
 use crate::routes::Route;
 use crate::secrets::{
     EnvironmentInfo, ProjectInfo, SecretInfo, create_project, delete_secret, list_environments,
-    list_projects, list_secrets, reveal_secret, set_environment_protected, set_proxy_approval,
-    set_proxy_hosts, set_secret, set_secret_expiry,
+    list_projects, list_secrets, rename_project, reveal_secret, set_environment_protected,
+    set_proxy_approval, set_proxy_hosts, set_secret, set_secret_expiry,
 };
 
 #[component]
@@ -108,7 +109,7 @@ pub fn Projects() -> Element {
 
             match &*projects.read_unchecked() {
                 Some(Ok(list)) if list.is_empty() => rsx! {
-                    div { class: "text-base-content/60 py-8 text-center",
+                    div { class: "empty-state text-base-content/60 py-10 text-center",
                         {crate::i18n::tr("No projects yet. Create one above.")}
                     }
                 },
@@ -135,13 +136,17 @@ fn ProjectCard(project: ProjectInfo) -> Element {
     rsx! {
         Link {
             to: Route::ProjectDetail { slug: project.slug.clone() },
-            class: "card bg-base-200 border border-base-300 hover:border-primary transition-colors",
-            div { class: "card-body",
-                h2 { class: "card-title text-lg", "{project.name}" }
-                if project.slug != project.name { code { class: "text-xs text-base-content/60", "{project.slug}" } }
-                if let Some(description) = project.description.clone() {
-                    p { class: "text-sm text-base-content/70 mt-2", "{description}" }
+            class: "card link-card group",
+            div { class: "card-body flex-row items-center gap-4",
+                span { class: "icon-tile", Icon { icon: LdFolderLock, width: 18, height: 18 } }
+                div { class: "min-w-0 flex-1",
+                    h2 { class: "font-medium truncate", "{project.name}" }
+                    if project.slug != project.name { code { class: "text-xs text-base-content/60", "{project.slug}" } }
+                    if let Some(description) = project.description.clone() {
+                        p { class: "text-sm text-base-content/70 mt-1", "{description}" }
+                    }
                 }
+                Icon { icon: LdArrowRight, width: 16, height: 16, class: "link-card-arrow" }
             }
         }
     }
@@ -151,7 +156,7 @@ fn ProjectCard(project: ProjectInfo) -> Element {
 pub fn ProjectDetail(slug: String) -> Element {
     let org = use_context::<SelectedOrg>().0;
     let slug_for_lookup = slug.clone();
-    let project = use_resource(move || {
+    let mut lookup = use_resource(move || {
         let slug = slug_for_lookup.clone();
         async move {
             let projects = list_projects(org()).await?;
@@ -164,14 +169,95 @@ pub fn ProjectDetail(slug: String) -> Element {
 
     rsx! {
         div { class: "max-w-5xl",
-            match &*project.read_unchecked() {
+            match &*lookup.read_unchecked() {
                 Some(Ok(project)) => rsx! {
-                    SecretGrid { key: "{project.id}", project: project.clone() }
+                    SecretGrid { key: "{project.id}", project: project.clone(), on_renamed: move |_| lookup.restart() }
                 },
                 Some(Err(e)) => rsx! {
                     div { class: "alert alert-error", span { "{e}" } }
                 },
                 None => rsx! { div { class: "loading loading-spinner" } },
+            }
+        }
+    }
+}
+
+/// The project name as a heading that turns into a field. Only the name
+/// changes: the slug is what the CLI, the API and agents address.
+#[component]
+fn ProjectTitle(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
+    let org = use_context::<SelectedOrg>().0;
+    let mut editing = use_signal(|| false);
+    let mut name = use_signal(|| project.name.clone());
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    use_effect(move || {
+        if editing() {
+            document::eval("document.getElementById('project-name')?.select();");
+        }
+    });
+
+    let save = {
+        let id = project.id.clone();
+        let current = project.name.clone();
+        move |event: FormEvent| {
+            event.prevent_default();
+            if busy() {
+                return;
+            }
+            let wanted = name().trim().to_string();
+            if wanted == current {
+                editing.set(false);
+                return;
+            }
+            let id = id.clone();
+            busy.set(true);
+            error.set(None);
+            spawn(async move {
+                match rename_project(org(), id, wanted).await {
+                    Ok(project) => {
+                        editing.set(false);
+                        show_toast(format!("Renamed to {}", project.name), ToastLevel::Success);
+                        on_renamed.call(());
+                    }
+                    Err(e) => error.set(Some(e.to_string())),
+                }
+                busy.set(false);
+            });
+        }
+    };
+
+    rsx! {
+        div { class: "min-w-0",
+            if editing() {
+                form { class: "flex flex-wrap items-center gap-2", onsubmit: save,
+                    onkeydown: move |e| { if e.key() == Key::Escape { e.stop_propagation(); editing.set(false); error.set(None); } },
+                    input {
+                        id: "project-name", r#type: "text", required: true, maxlength: 64,
+                        class: "input text-lg font-semibold w-full sm:w-80", aria_label: "Project name", disabled: busy(),
+                        value: "{name}", oninput: move |e| name.set(e.value()),
+                    }
+                    button { r#type: "submit", class: "btn btn-primary", disabled: busy(),
+                        if busy() { "Saving…" } else { "Save" }
+                    }
+                    button { r#type: "button", class: "btn btn-ghost", disabled: busy(),
+                        onclick: move |_| { editing.set(false); error.set(None); }, "Cancel"
+                    }
+                }
+                if let Some(message) = error() { p { role: "alert", class: "text-error text-sm mt-1", "{message}" } }
+            } else {
+                div { class: "flex items-center gap-1 min-w-0",
+                    h1 { class: "text-3xl font-bold break-all", "{project.name}" }
+                    button {
+                        r#type: "button", class: "btn btn-ghost btn-sm btn-square text-base-content/60",
+                        title: "Rename project", aria_label: "Rename project",
+                        onclick: { let current = project.name.clone(); move |_| { name.set(current.clone()); editing.set(true); } },
+                        Icon { icon: LdPencil, width: 14, height: 14 }
+                    }
+                }
+            }
+            if project.slug != project.name {
+                code { class: "text-sm text-base-content/60", "{project.slug}" }
             }
         }
     }
@@ -185,7 +271,7 @@ struct SecretTarget {
 }
 
 #[component]
-fn SecretGrid(project: ProjectInfo) -> Element {
+fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
     let org = use_context::<SelectedOrg>().0;
     let mut refresh = use_signal(|| 0u32);
     let mut adding = use_signal(|| false);
@@ -226,12 +312,7 @@ fn SecretGrid(project: ProjectInfo) -> Element {
     rsx! {
         Link { to: Route::Projects {}, class: "link link-hover text-sm", "← Projects" }
         div { class: "flex flex-wrap items-center justify-between gap-4 mt-2 mb-6",
-            div {
-                h1 { class: "text-3xl font-bold break-all", "{project.name}" }
-                if project.slug != project.name {
-                    code { class: "text-sm text-base-content/60", "{project.slug}" }
-                }
-            }
+            ProjectTitle { project: project.clone(), on_renamed }
             if loaded && !show_editor {
                 button { class: "btn btn-primary", onclick: move |_| { settings.set(None); adding.set(true); }, "Add secret" }
             }

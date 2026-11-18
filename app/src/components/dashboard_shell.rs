@@ -87,10 +87,9 @@ pub fn DashboardShell() -> Element {
                         }
 
                         // Page content
-                        main { id: "dashboard-main", tabindex: -1, class: "flex-1 min-w-0 p-4 lg:p-8",
-                            Outlet::<Route> {}
+                        main { id: "dashboard-main", tabindex: -1, class: "flex-1 min-w-0 px-4 py-6 lg:px-10 lg:py-10",
+                            div { class: "page-frame", Outlet::<Route> {} }
                         }
-                        crate::components::legal_footer::LegalFooter {}
                     }
 
                     // Sidebar
@@ -100,52 +99,54 @@ pub fn DashboardShell() -> Element {
                             aria_label: "Close navigation", tabindex: -1,
                             onclick: move |_| drawer_open.set(false),
                         }
-                        aside { class: "border-r border-base-300 w-64 min-h-full flex flex-col",
+                        aside { class: "border-r border-base-300 w-60 min-h-full flex flex-col",
                             button {
                                 r#type: "button", class: "btn btn-ghost self-end m-2 lg:hidden",
                                 onclick: move |_| drawer_open.set(false),
                                 "Close navigation"
                             }
                             // Logo / brand
-                            div { class: "p-4 border-b border-base-300",
+                            div { class: "px-5 pt-5 pb-1",
                                 Link {
                                     to: Route::Home {},
-                                    class: "inline-flex items-center gap-2 text-xl font-semibold tracking-tight",
-                                    crate::components::brand_logo::BrandLogo { size: 28 }
+                                    class: "inline-flex items-center gap-2 text-base font-semibold tracking-tight",
+                                    crate::components::brand_logo::BrandLogo { size: 24 }
                                     "enveil"
                                 }
                             }
 
                             // Navigation
-                            nav { id: "dashboard-navigation", aria_label: "Dashboard", class: "flex-1 flex flex-col gap-1 p-4",
+                            nav { id: "dashboard-navigation", aria_label: "Dashboard", class: "flex-1 flex flex-col gap-0.5 px-3 py-4",
                                 NavItem {
                                     to: Route::Dashboard {},
-                                    icon: rsx! { Icon { icon: LdLayoutDashboard, width: 18, height: 18 } },
+                                    icon: rsx! { Icon { icon: LdLayoutDashboard, width: 16, height: 16 } },
                                     label: "Dashboard",
                                 }
                                 NavItem {
                                     to: Route::Projects {},
-                                    icon: rsx! { Icon { icon: LdFolderLock, width: 18, height: 18 } },
+                                    icon: rsx! { Icon { icon: LdFolderLock, width: 16, height: 16 } },
                                     label: "Projects",
                                 }
+                                p { class: "nav-section", "Access" }
                                 NavItem {
                                     to: Route::Identities {},
-                                    icon: rsx! { Icon { icon: LdBot, width: 18, height: 18 } },
+                                    icon: rsx! { Icon { icon: LdBot, width: 16, height: 16 } },
                                     label: "Identities",
                                 }
                                 NavItem {
                                     to: Route::Approvals {},
-                                    icon: rsx! { Icon { icon: LdShieldCheck, width: 18, height: 18 } },
+                                    icon: rsx! { Icon { icon: LdShieldCheck, width: 16, height: 16 } },
                                     label: "Approvals",
                                 }
                                 NavItem {
                                     to: Route::Audit { secret_key: String::new(), project: String::new() },
-                                    icon: rsx! { Icon { icon: LdScrollText, width: 18, height: 18 } },
+                                    icon: rsx! { Icon { icon: LdScrollText, width: 16, height: 16 } },
                                     label: "Audit",
                                 }
+                                div { class: "flex-1" }
                                 NavItem {
                                     to: Route::Settings {},
-                                    icon: rsx! { Icon { icon: LdSettings, width: 18, height: 18 } },
+                                    icon: rsx! { Icon { icon: LdSettings, width: 16, height: 16 } },
                                     label: "Settings",
                                 }
                             }
@@ -153,6 +154,7 @@ pub fn DashboardShell() -> Element {
                             // User menu at bottom
                             div { class: "p-3 border-t border-base-300",
                                 UserMenu { username, email, avatar_url }
+                                crate::components::legal_links::LegalLinks {}
                             }
                         }
                     }

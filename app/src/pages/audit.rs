@@ -161,6 +161,7 @@ pub(crate) fn humanize(action: &str) -> String {
         "proxy_grant_revoked" => "revoked proxy approval",
         "environment_exported" => "exported environment",
         "project_created" => "created project",
+        "project_renamed" => "renamed project",
         "project_deleted" => "deleted project",
         "environment_created" => "created environment",
         "environment_deleted" => "deleted environment",

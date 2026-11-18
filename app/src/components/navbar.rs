@@ -69,6 +69,6 @@ pub fn Navbar() -> Element {
             Outlet::<Route> {}
         }
 
-        crate::components::legal_footer::LegalFooter {}
+        div { class: "bg-base-100 pb-6", crate::components::legal_links::LegalLinks {} }
     }
 }

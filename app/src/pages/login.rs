@@ -53,15 +53,19 @@ pub fn LoginPage(redirect_url: String) -> Element {
     // server and the client, or hydration desynchronises.
     if use_site_flags().local_login {
         return rsx! {
-            auth::LocalLoginPage {
-                redirect_url: redirect_url.clone(),
-                on_success,
-                captcha_config,
-                logo_src: crate::BRAND_LOGO.to_string(),
-                app_name: "enveil".to_string(),
+            div { class: "login-local",
+                auth::LocalLoginPage {
+                    redirect_url: redirect_url.clone(),
+                    on_success,
+                    captcha_config,
+                    logo_src: crate::BRAND_LOGO.to_string(),
+                    app_name: "enveil".to_string(),
+                }
+                div { class: "px-4 pb-3",
+                    div { class: "mx-auto w-full max-w-md", DevLoginButton {} }
+                    crate::components::legal_links::LegalLinks {}
+                }
             }
-            crate::components::legal_footer::LegalFooter {}
-            div { class: "fixed bottom-4 right-4 z-20", DevLoginButton {} }
         };
     }
 
@@ -127,9 +131,9 @@ pub fn LoginPage(redirect_url: String) -> Element {
                         }
                     }
                 }
+                div { class: "mt-4", crate::components::legal_links::LegalLinks {} }
             }
         }
-        crate::components::legal_footer::LegalFooter {}
     }
 }
 

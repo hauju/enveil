@@ -166,6 +166,40 @@ pub async fn get_by_slug(db: &Database, ctx: &OrgContext, slug: &str) -> Result<
     })
 }
 
+/// Change a project's display name.
+///
+/// The slug stays as it is: API paths, `.enveil.toml` files and the MCP tools
+/// address a project by slug, so a rename must not move it.
+pub async fn rename(
+    db: &Database,
+    ctx: &OrgContext,
+    project_id: Uuid,
+    name: &str,
+) -> Result<Project, AppError> {
+    ctx.require_role(Role::Member)?;
+    let name = validate_name(name).map_err(|e| AppError::Validation(e.to_string()))?;
+    let row = sqlx::query!(
+        r#"UPDATE projects SET name = $1, updated_at = NOW()
+           WHERE id = $2 AND org_id = $3
+           RETURNING id, org_id, name, slug, description, created_at as "created_at: Ts""#,
+        name,
+        project_id,
+        ctx.org_id()
+    )
+    .fetch_optional(&db.pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+
+    Ok(Project {
+        id: row.id,
+        org_id: row.org_id,
+        name: row.name,
+        slug: row.slug,
+        description: row.description,
+        created_at: row.created_at,
+    })
+}
+
 /// Delete a project, and with it every secret it held.
 ///
 /// Admin or above: this destroys credentials that running systems depend on.
@@ -348,6 +382,39 @@ mod tests {
                 ("prod".to_string(), true)
             ]
         );
+    }
+
+    #[sqlx::test]
+    async fn renaming_changes_the_name_and_keeps_the_slug(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let owner = seed_user(&db, "owner").await;
+        let outsider = seed_user(&db, "outsider").await;
+        let personal = org::create_personal(&db, owner, "owner@example.test")
+            .await
+            .unwrap();
+        let other = org::create_personal(&db, outsider, "outsider@example.test")
+            .await
+            .unwrap();
+        let ctx = OrgContext::resolve(&db, owner, personal.id).await.unwrap();
+        let other_ctx = OrgContext::resolve(&db, outsider, other.id).await.unwrap();
+        let project = create(&db, &ctx, "Acme API", None, &[7u8; 32])
+            .await
+            .unwrap();
+
+        let renamed = rename(&db, &ctx, project.id, "  Billing  ").await.unwrap();
+        assert_eq!(renamed.name, "Billing");
+        assert_eq!(renamed.slug, "acme-api");
+        assert_eq!(get(&db, &ctx, project.id).await.unwrap().name, "Billing");
+
+        assert!(matches!(
+            rename(&db, &ctx, project.id, "   ").await,
+            Err(AppError::Validation(_))
+        ));
+        // Another organization cannot rename it by guessing the id.
+        assert!(matches!(
+            rename(&db, &other_ctx, project.id, "Mine").await,
+            Err(AppError::NotFound)
+        ));
     }
 
     #[sqlx::test]

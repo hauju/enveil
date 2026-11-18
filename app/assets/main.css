@@ -31,20 +31,11 @@ body {
     min-height: 100vh;
     background:
         radial-gradient(
-            1200px 600px at 10% -10%,
-            color-mix(in srgb, var(--color-primary) 16%, transparent),
-            transparent 60%
+            1000px 420px at 60% -180px,
+            color-mix(in srgb, var(--color-primary) 10%, transparent),
+            transparent 70%
         ),
-        radial-gradient(
-            900px 500px at 110% 0%,
-            color-mix(in srgb, var(--color-secondary) 12%, transparent),
-            transparent 55%
-        ),
-        linear-gradient(
-            180deg,
-            color-mix(in srgb, var(--color-base-100) 92%, black 8%),
-            var(--color-base-100)
-        );
+        var(--color-base-100);
 }
 
 .admin-shell .drawer-content {
@@ -105,36 +96,211 @@ body {
 }
 
 .admin-shell .drawer-side > aside {
-    background: color-mix(in srgb, var(--color-base-200) 95%, transparent);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+    background: color-mix(in srgb, var(--color-base-100) 82%, transparent);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+}
+
+/* Below lg the sidebar slides over page content, so it must be opaque. */
+@media (max-width: 1023px) {
+    .admin-shell .drawer-side > aside {
+        background: var(--color-base-100);
+    }
 }
 
 /* ── Nav links ── */
 
 .nav-link {
-    border-radius: 0.75rem;
-    padding: 0.6rem 0.75rem;
-    gap: 0.6rem;
+    position: relative;
+    border-radius: 0.5rem;
+    padding: 0.45rem 0.625rem;
+    gap: 0.625rem;
     transition:
         background 0.15s ease,
         color 0.15s ease;
 }
 
 .nav-link:hover {
-    background: color-mix(in srgb, var(--color-base-300) 60%, transparent);
+    background: color-mix(in srgb, var(--color-base-content) 6%, transparent);
+    color: var(--color-base-content);
 }
 
 .nav-link.active {
-    background: color-mix(
-        in srgb,
-        var(--color-base-300) 78%,
-        var(--color-primary) 22%
-    );
-    box-shadow: inset 0 0 0 1px
-        color-mix(in srgb, var(--color-primary) 35%, transparent);
+    background: color-mix(in srgb, var(--color-primary) 12%, transparent);
     color: var(--color-base-content);
+}
+
+.nav-link.active svg {
+    color: var(--color-primary);
+}
+
+.nav-link.active::before {
+    content: "";
+    position: absolute;
+    left: -0.75rem;
+    top: 20%;
+    bottom: 20%;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--color-primary);
+}
+
+.nav-section,
+.eyebrow {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: color-mix(in srgb, var(--color-base-content) 62%, transparent);
+}
+
+.nav-section {
+    padding: 1.25rem 0.625rem 0.375rem;
+}
+
+/* The legally required links, kept out of the way. */
+.legal-links {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.25rem 1rem;
+    padding-top: 0.5rem;
+    font-size: 0.75rem;
+    color: color-mix(in srgb, var(--color-base-content) 62%, transparent);
+}
+
+.legal-links a:hover {
+    color: var(--color-base-content);
+    text-decoration: underline;
+}
+
+/* ── Dashboard pages ──
+   Shared look for everything inside the shell, so the pages stay plain
+   DaisyUI markup. Unlayered, so these win over Tailwind's utility layer. */
+
+.page-frame {
+    width: 100%;
+    max-width: 64rem;
+    margin-inline: auto;
+    animation: page-in 0.25s ease-out;
+}
+
+@keyframes page-in {
+    from { opacity: 0; transform: translateY(6px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .page-frame { animation: none; }
+}
+
+.page-frame h1 {
+    font-size: 1.5rem;
+    line-height: 2rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+}
+
+.page-frame h2:not(.card-title) {
+    font-size: 0.9375rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+}
+
+/* An intro under a section heading must not outsize the heading. */
+.page-frame h2:not(.card-title) + p {
+    font-size: 0.875rem;
+}
+
+.page-frame .card {
+    background: color-mix(in srgb, var(--color-base-200) 70%, transparent);
+    border: 1px solid color-mix(in srgb, var(--color-base-content) 10%, transparent);
+    border-radius: 0.875rem;
+    box-shadow: inset 0 1px 0 color-mix(in srgb, white 4%, transparent);
+}
+
+.page-frame .card-title {
+    font-size: 1rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+}
+
+.page-frame .link-card {
+    transition:
+        border-color 0.2s ease,
+        background 0.2s ease,
+        transform 0.2s ease;
+}
+
+.page-frame .link-card:hover {
+    border-color: color-mix(in srgb, var(--color-primary) 55%, transparent);
+    background: color-mix(in srgb, var(--color-primary) 6%, var(--color-base-200));
+    transform: translateY(-1px);
+}
+
+.link-card-arrow {
+    flex-shrink: 0;
+    color: color-mix(in srgb, var(--color-base-content) 40%, transparent);
+    transition:
+        transform 0.2s ease,
+        color 0.2s ease;
+}
+
+.link-card:hover .link-card-arrow {
+    color: var(--color-primary);
+    transform: translateX(3px);
+}
+
+.icon-tile {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: 0.625rem;
+    color: var(--color-primary);
+    background: color-mix(in srgb, var(--color-primary) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--color-primary) 22%, transparent);
+}
+
+.stat-value {
+    font-size: 2rem;
+    line-height: 1;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Tables sit in one bordered surface with quiet mono column heads. */
+.page-frame .overflow-x-auto:has(> .table) {
+    border: 1px solid color-mix(in srgb, var(--color-base-content) 10%, transparent);
+    border-radius: 0.875rem;
+    background: color-mix(in srgb, var(--color-base-200) 55%, transparent);
+}
+
+.page-frame .table thead th {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: color-mix(in srgb, var(--color-base-content) 66%, transparent);
+    background: color-mix(in srgb, var(--color-base-content) 3%, transparent);
+}
+
+.page-frame .table :where(thead tr, tbody tr:not(:last-child)) {
+    border-bottom: 1px solid color-mix(in srgb, var(--color-base-content) 8%, transparent);
+}
+
+.page-frame .table tbody tr {
+    transition: background 0.15s ease;
+}
+
+.page-frame .table tbody tr:hover {
+    background: color-mix(in srgb, var(--color-base-content) 4%, transparent);
+}
+
+.page-frame .alert {
+    border-radius: 0.75rem;
 }
 
 /* ── Cards ──
@@ -262,11 +428,27 @@ body {
 /* The crate's page renders fine without these; they give it the same
    gradient backdrop and glass card as the rest of the template. */
 
-.auth-bg {
+.auth-bg,
+.login-local {
     background:
         radial-gradient(28rem 28rem at 85% 15%, color-mix(in oklab, var(--color-primary) 8%, transparent), transparent 70%),
         radial-gradient(20rem 20rem at 10% 85%, color-mix(in oklab, var(--color-secondary) 8%, transparent), transparent 70%),
         var(--color-base-100);
+}
+
+/* Local login: the legal line and dev login follow the card in the flow, at
+   the bottom of the screen when there is room, below the card when not. */
+.login-local {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+}
+
+/* The wrapper carries the backdrop, so it runs on behind the footer. */
+.login-local > .auth-bg {
+    flex: 1;
+    min-height: 0;
+    background: none;
 }
 
 .auth-card {
@@ -286,9 +468,15 @@ body {
     :is(.secret-table, .record-table),
     :is(.secret-table, .record-table) :is(caption, tbody, tr, td) { display: block; width: 100%; }
     :is(.secret-table, .record-table) thead { display: none; }
+    .page-frame .overflow-x-auto:has(> :is(.secret-table, .record-table)) { border: 0; background: none; }
     :is(.secret-table, .record-table) tr { border: 1px solid var(--color-base-300); border-radius: 0.75rem; margin-bottom: 1rem; padding: 0.5rem; }
     :is(.secret-table, .record-table) td[data-label] { display: flex; justify-content: space-between; gap: 1rem; border-top: 1px solid var(--color-base-300); overflow-wrap: anywhere; }
     :is(.secret-table, .record-table) td[data-label]::before { content: attr(data-label); font-weight: 500; flex-shrink: 0; }
+    /* Keep a cell's own parts together on the right, drop the line under the
+       record's top edge, and skip cells that render nothing. */
+    :is(.secret-table, .record-table) td[data-label] > :first-child { margin-left: auto; }
+    :is(.secret-table, .record-table) tr > td[data-label]:first-child { border-top: 0; }
+    :is(.secret-table, .record-table) td:empty { display: none; }
     .secret-table td[data-label]::before { padding-top: 0.5rem; }
     .secret-table td[data-label] > div { max-width: 60%; }
 }

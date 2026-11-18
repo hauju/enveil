@@ -214,7 +214,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
     };
 
     rsx! {
-        div { class: "mt-12",
+        div { class: "mt-4",
             h2 { class: "text-2xl font-bold mb-2", {crate::i18n::tr("Federated trust")} }
             p { class: "text-base-content/70 mb-6",
                 {crate::i18n::tr("Let CI workflows request short-lived credentials without storing a token. In GitHub Actions, set permissions: id-token: write.")}
