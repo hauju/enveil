@@ -26,6 +26,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::keychain;
 
@@ -56,7 +57,7 @@ impl std::error::Error for LoginNeeded {}
 /// `ENVEIL_TOKEN` and OIDC tokens are [`Credential::bare`] and never renew.
 ///
 /// Stored in the keychain as JSON. No `Debug`, so a token cannot end up in an
-/// error message by formatting this.
+/// error message by formatting this. Token strings are zeroed on drop.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Credential {
     pub access: String,
@@ -67,6 +68,15 @@ pub struct Credential {
     pub client_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<DateTime<Utc>>,
+}
+
+impl Drop for Credential {
+    fn drop(&mut self) {
+        self.access.zeroize();
+        if let Some(refresh) = &mut self.refresh {
+            refresh.zeroize();
+        }
+    }
 }
 
 impl Credential {
@@ -103,17 +113,16 @@ fn account(server: &str) -> &str {
 
 /// The credential stored for this server, if any.
 pub fn stored_token(server: &str) -> Result<Option<Credential>> {
-    let raw = keychain::get(KEYCHAIN_SERVICE, account(server)).context("reading the keychain")?;
-    Ok(raw.map(|raw| parse_entry(&raw)))
+    let raw = keychain::get(KEYCHAIN_SERVICE, account(server))
+        .context("reading the keychain")?
+        .map(Zeroizing::new);
+    Ok(raw.as_deref().map(|raw| parse_entry(raw)))
 }
 
 fn store(server: &str, credential: &Credential) -> Result<()> {
-    keychain::set(
-        KEYCHAIN_SERVICE,
-        account(server),
-        &serde_json::to_string(credential)?,
-    )
-    .context("saving the token to the keychain")
+    let encoded = Zeroizing::new(serde_json::to_string(credential)?);
+    keychain::set(KEYCHAIN_SERVICE, account(server), &encoded)
+        .context("saving the token to the keychain")
 }
 
 /// The `/oauth/token` response.
@@ -259,18 +268,16 @@ pub async fn renew(http: &reqwest::Client, server: &str, held: &Credential) -> R
 pub async fn logout(server: &str) -> Result<bool> {
     let server = server.trim_end_matches('/');
     let _lock = lock().await?;
-    if let Ok(Some(Credential {
-        refresh: Some(refresh),
-        client_id: Some(client_id),
-        ..
-    })) = stored_token(server)
+    if let Ok(Some(stored)) = stored_token(server)
+        && let (Some(refresh), Some(client_id)) =
+            (stored.refresh.as_deref(), stored.client_id.as_deref())
     {
         let response = reqwest::Client::new()
             .post(format!("{server}/oauth/revoke"))
             .form(&[
-                ("token", refresh.as_str()),
+                ("token", refresh),
                 ("token_type_hint", "refresh_token"),
-                ("client_id", client_id.as_str()),
+                ("client_id", client_id),
             ])
             .timeout(std::time::Duration::from_secs(10))
             .send()

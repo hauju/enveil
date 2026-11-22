@@ -68,9 +68,13 @@ All take `-e <env>`, `-p <project>` and `--server <url>` to override the
 ```sh
 enveil list                         # key names and expiry dates, no values
 enveil run -- cargo test            # secrets in the child's env; nothing on disk
+enveil run --only DATABASE_URL -- cargo test          # pass only the keys needed
+enveil run --for 10m -- ./deploy.sh                   # stop command & subprocesses after 10m
 enveil run -e staging -- ./deploy.sh
 enveil history DATABASE_URL         # versions, no values
 enveil rollback DATABASE_URL 3      # restore version 3 without printing it
+enveil deleted                      # recently deleted secrets (kept 30 days), no values
+enveil undelete DATABASE_URL        # restore a deleted secret without printing it
 enveil projects                     # projects this credential can reach
 enveil environments                 # environments of the configured project
 enveil whoami                       # who this credential is: scopes, expiry, read limits
@@ -231,13 +235,16 @@ status, so these codes mean enveil failed only when `run` never started it.
 | 4 | 429 / read budget exceeded | Reading too fast. Stop and tell the user; don't retry in a loop |
 | 3 | 401 / 403 | The credential lacks the scope for that environment. Check `enveil whoami` |
 | 3 | `… is protected` | A member's login can't read or change values in a protected environment (production by default). Ask an admin, or use a machine identity scoped to it. Don't work around it |
+| 124 | `time is up (…)` | `enveil run --for` reached its time limit and stopped the command and its process group |
+| 127 | `no such executable` | The command passed to `enveil run` was not found |
 | 1 | anything else | Read the message |
 
 ## Agents over MCP
 
 The server exposes the same store at `/mcp` for a machine identity token. The
 tools are `whoami`, `list_projects`, `list_environments`, `list_secrets`,
-`get_secret`, `set_secret`, `export_environment`, `secret_history` and
-`rollback_secret`.
-The same rules apply: `list_secrets` and `secret_history` disclose nothing,
+`list_deleted_secrets`, `get_secret`, `set_secret`, `export_environment`,
+`secret_history`, `rollback_secret` and `undelete_secret`.
+The same rules apply: `list_secrets`, `list_deleted_secrets`, `secret_history`,
+`rollback_secret` and `undelete_secret` disclose nothing,
 while `get_secret` and `export_environment` disclose values and are recorded.

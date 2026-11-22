@@ -42,6 +42,9 @@ rpassword = "7"
 etcetera = "0.8"
 # `enveil completions <shell>`.
 clap_complete = "4.5"
+# Atomic private file writes (`.env` pulls) and wiping secrets on drop.
+tempfile = "3"
+zeroize = "1"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 # `enveil login` keeps its token in the OS keychain rather than a file. macOS

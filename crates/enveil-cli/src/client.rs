@@ -80,6 +80,16 @@ pub struct Version {
     pub is_current: bool,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct DeletedSecret {
+    pub key: String,
+    pub version: i32,
+    pub deleted_at: DateTime<Utc>,
+    pub purge_at: DateTime<Utc>,
+    pub actor_kind: Option<String>,
+    pub actor_id: Option<String>,
+}
+
 /// The token exists only in this response.
 #[derive(Deserialize)]
 pub struct NewIdentity {
@@ -226,7 +236,7 @@ impl Client {
                     Some(std::time::Instant::now());
             }
         }
-        Ok(self.credential().access)
+        Ok(self.credential().access.clone())
     }
 
     /// Whether an early renewal may be tried: not again within
@@ -580,6 +590,35 @@ impl Client {
             .await?;
         Self::check(response, &format!("deleting {key}")).await?;
         Ok(())
+    }
+
+    pub async fn deleted(&self, project: &str, environment: &str) -> Result<Vec<DeletedSecret>> {
+        let response = self
+            .send(self.http.get(self.url(&format!(
+                "/api/v1/projects/{project}/environments/{environment}/deleted"
+            ))))
+            .await?;
+        Ok(Self::check(response, "listing deleted secrets")
+            .await?
+            .json()
+            .await?)
+    }
+
+    pub async fn undelete(&self, project: &str, environment: &str, key: &str) -> Result<i32> {
+        #[derive(Deserialize)]
+        struct Restored {
+            version: i32,
+        }
+        let response = self
+            .send(self.http.post(self.url(&format!(
+                "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/undelete"
+            ))))
+            .await?;
+        let restored: Restored = Self::check(response, &format!("restoring {key}"))
+            .await?
+            .json()
+            .await?;
+        Ok(restored.version)
     }
 }
 

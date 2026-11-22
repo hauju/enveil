@@ -21,7 +21,8 @@
         "concepts/proxy-mode",
         "concepts/versions-and-rollback",
         "concepts/audit-and-budgets",
-        "concepts/encryption"
+        "concepts/encryption",
+        "concepts/threat-model"
       ]
     },
     {

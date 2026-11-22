@@ -11,13 +11,16 @@ mod config;
 mod dotenv;
 mod keychain;
 mod login;
+mod run;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use clap::{CommandFactory, Parser, Subcommand};
+use zeroize::Zeroizing;
 
 use crate::client::Client;
 use crate::config::ProjectConfig;
@@ -25,12 +28,14 @@ use crate::config::ProjectConfig;
 /// Printed under `--help`, so a script knows what it can branch on.
 const EXIT_CODES: &str = "\
 Exit codes:
-  0  success; `run` exits with the command's own status
-  1  any other failure
-  2  no credential, or the session expired: run `enveil login`
-  3  refused: the credential lacks the scope for this
-  4  read budget or rate limit exceeded: wait, do not retry in a loop
-  5  project, environment or secret not found";
+  0    success; `run` exits with the command's own status
+  1    any other failure
+  2    no credential, or the session expired: run `enveil login`
+  3    refused: the credential lacks the scope for this
+  4    read budget or rate limit exceeded: wait, do not retry in a loop
+  5    project, environment or secret not found
+  124  `run --for` time limit reached; the command and its process group were stopped
+  127  `run` executable was not found";
 
 #[derive(Parser)]
 #[command(
@@ -52,8 +57,8 @@ struct Cli {
     #[arg(long, global = true)]
     server: Option<String>,
 
-    /// Print one JSON document instead of text (list, history, projects,
-    /// environments, hosts, whoami). Values are never included.
+    /// Print one JSON document instead of text (list, deleted, history,
+    /// projects, environments, hosts, whoami). Values are never included.
     #[arg(long, global = true)]
     json: bool,
 
@@ -131,8 +136,12 @@ enum Command {
         #[arg(long, value_name = "on|off", value_parser = clap::builder::BoolishValueParser::new())]
         approval: Option<bool>,
     },
-    /// Delete a secret from the environment, with its history there.
+    /// Delete a secret from the environment (recoverable for 30 days via `undelete`).
     Delete { key: String },
+    /// List recently deleted secrets in the environment. Values are not fetched.
+    Deleted,
+    /// Restore a recently deleted secret without seeing its value.
+    Undelete { key: String },
     /// Show a secret's version history. Values are not fetched.
     History { key: String },
     /// Restore a previous version as the current value.
@@ -195,6 +204,12 @@ enum Command {
         /// Hand proxied secrets to the command as placeholders.
         #[arg(long)]
         proxy: bool,
+        /// Pass only these secret keys to the command (comma-separated or repeated).
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        /// Stop the command and its process group after a limit (e.g. 30s, 10m, 1h).
+        #[arg(long = "for", value_name = "DURATION", value_parser = run::parse_duration)]
+        timeout: Option<Duration>,
         /// The command, after `--`.
         #[arg(trailing_var_arg = true, required = true)]
         argv: Vec<String>,
@@ -593,7 +608,8 @@ async fn dispatch() -> Result<()> {
         Command::Get { key } => {
             // Bare value with no trailing decoration, so `$(enveil get X)`
             // yields exactly the secret.
-            print!("{}", client.get(project, &environment, &key).await?);
+            let value = Zeroizing::new(client.get(project, &environment, &key).await?);
+            print!("{}", value.as_str());
         }
 
         Command::Set {
@@ -604,7 +620,7 @@ async fn dispatch() -> Result<()> {
             no_expiry,
         } => {
             let value = match value {
-                Some(value) => value,
+                Some(value) => Zeroizing::new(value),
                 None => read_value(&key)?,
             };
             let expires_at = if no_expiry {
@@ -669,7 +685,35 @@ async fn dispatch() -> Result<()> {
 
         Command::Delete { key } => {
             client.delete(project, &environment, &key).await?;
-            println!("Deleted {key} from {project}/{environment}.");
+            println!(
+                "Deleted {key} from {project}/{environment} (recoverable for 30 days via `enveil undelete {key}`)."
+            );
+        }
+
+        Command::Deleted => {
+            let deleted = client.deleted(project, &environment).await?;
+            if cli.json {
+                return print_json(&deleted);
+            }
+            if deleted.is_empty() {
+                println!("No recently deleted secrets in {project}/{environment}.");
+            }
+            let now = Utc::now();
+            for entry in deleted {
+                let days = (entry.purge_at - now).num_days().max(0);
+                println!(
+                    "{}\tv{}\tdeleted {}\t{}d left",
+                    entry.key,
+                    entry.version,
+                    entry.deleted_at.format("%Y-%m-%d"),
+                    days
+                );
+            }
+        }
+
+        Command::Undelete { key } => {
+            let version = client.undelete(project, &environment, &key).await?;
+            println!("Restored {key} in {project}/{environment} (v{version}).");
         }
 
         Command::History { key } => {
@@ -818,24 +862,44 @@ async fn dispatch() -> Result<()> {
             }
         }
 
-        Command::Run { proxy: true, argv } => {
-            let status = run_proxied(&client, project, &environment, &argv).await?;
+        Command::Run {
+            proxy: true,
+            only,
+            timeout,
+            argv,
+        } => {
+            let status = run_proxied(&client, project, &environment, &argv, &only, timeout).await?;
             std::process::exit(status);
         }
 
-        Command::Run { proxy: false, argv } => {
+        Command::Run {
+            proxy: false,
+            only,
+            timeout,
+            argv,
+        } => {
             let values = match client.export(project, &environment).await {
                 Ok(values) => values,
                 Err(error) if proxy_only(&client, &error, project, &environment).await => {
                     eprintln!(
                         "enveil: this identity may only use {project}/{environment} through the proxy; running with --proxy"
                     );
-                    let status = run_proxied(&client, project, &environment, &argv).await?;
+                    let status =
+                        run_proxied(&client, project, &environment, &argv, &only, timeout).await?;
                     std::process::exit(status);
                 }
                 Err(error) => return Err(error),
             };
-            let status = run_with(&argv, &values).await?;
+            let values: BTreeMap<String, Zeroizing<String>> = values
+                .into_iter()
+                .map(|(k, v)| (k, Zeroizing::new(v)))
+                .collect();
+            let values = if only.is_empty() {
+                values
+            } else {
+                run::filter_keys(values, &only, &format!("{project}/{environment}"))?
+            };
+            let status = run_with(&argv, values, timeout).await?;
             // Propagate the child's exit code so this is transparent in a
             // pipeline: `enveil run -- cargo test` must fail when the tests do.
             std::process::exit(status);
@@ -939,38 +1003,36 @@ fn is_template(file_name: &str) -> bool {
         .is_some_and(|suffix| matches!(suffix, "example" | "sample" | "template" | "dist"))
 }
 
-/// Replace this process with the command, so signals reach it directly, its
-/// exit status (a signal included) is the one the caller sees, and killing
-/// `enveil` cannot orphan a child that holds the secrets.
-#[cfg(unix)]
-async fn run_with(argv: &[String], values: &BTreeMap<String, String>) -> Result<i32> {
-    use std::os::unix::process::CommandExt;
+/// Run the command with `values` in its environment.
+///
+/// Without `--for` on Unix, replaces this process via `exec` so signals and
+/// TTY job control reach the child directly. With `--for` (or on non-Unix),
+/// runs the command supervised in its own process group, drops `values` from
+/// memory right after `spawn()`, and tears down the group on exit or timeout.
+async fn run_with(
+    argv: &[String],
+    values: BTreeMap<String, Zeroizing<String>>,
+    timeout: Option<Duration>,
+) -> Result<i32> {
     let (program, args) = argv.split_first().expect("clap requires at least one");
-    let error = std::process::Command::new(program)
-        .args(args)
-        .envs(values)
-        .env_remove("ENVEIL_TOKEN")
-        .exec();
-    Err(error).with_context(|| format!("running {program}"))
-}
-
-#[cfg(not(unix))]
-async fn run_with(argv: &[String], values: &BTreeMap<String, String>) -> Result<i32> {
-    let (program, args) = argv.split_first().expect("clap requires at least one");
-    let mut command = tokio::process::Command::new(program);
+    let mut command = std::process::Command::new(program);
     command.args(args).env_remove("ENVEIL_TOKEN");
-    for (key, value) in values {
-        command.env(key, value);
+    for (key, value) in &values {
+        command.env(key, value.as_str());
+    }
+    #[cfg(unix)]
+    if timeout.is_none() {
+        use std::os::unix::process::CommandExt;
+        let error = command.exec();
+        drop(values);
+        if error.kind() == std::io::ErrorKind::NotFound {
+            eprintln!("enveil run: {program:?}: no such executable");
+            return Ok(127);
+        }
+        return Err(error).with_context(|| format!("running {program}"));
     }
 
-    let status = command
-        .status()
-        .await
-        .with_context(|| format!("running {program}"))?;
-
-    Ok(status
-        .code()
-        .unwrap_or(if status.success() { 0 } else { 1 }))
+    run::run_supervised(command, program.clone(), timeout, move || drop(values)).await
 }
 
 /// Whether a refused export means an `ENVEIL_TOKEN` identity holds only proxy
@@ -1017,8 +1079,23 @@ async fn run_proxied(
     project: &str,
     environment: &str,
     argv: &[String],
+    only: &[String],
+    timeout: Option<Duration>,
 ) -> Result<i32> {
     let secrets = client.proxy_secrets(project, environment).await?;
+    let secrets = if only.is_empty() {
+        secrets
+    } else {
+        let by_key: BTreeMap<String, client::Secret> =
+            secrets.into_iter().map(|s| (s.key.clone(), s)).collect();
+        run::filter_keys(
+            by_key,
+            only,
+            &format!("proxied secrets of {project}/{environment}"),
+        )?
+        .into_values()
+        .collect()
+    };
     // The relay asks the client for a token per request, renewing as `send`
     // does, so a child that outlives the access token keeps working.
     let remote = client.remote_proxy(project, environment)?;
@@ -1059,7 +1136,7 @@ async fn run_proxied(
 
     let (program, args) = argv.split_first().expect("clap requires at least one");
     let proxy_url = format!("http://{addr}");
-    let mut command = tokio::process::Command::new(program);
+    let mut command = std::process::Command::new(program);
     command.args(args).envs(&env).env_remove("ENVEIL_TOKEN");
     for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
         command.env(name, &proxy_url);
@@ -1092,65 +1169,9 @@ async fn run_proxied(
         command.env(name, &bundle);
     }
 
-    let result = async {
-        let mut child = command
-            .spawn()
-            .with_context(|| format!("running {program}"))?;
-        let status = wait_forwarding_signals(&mut child).await?;
-        Ok(exit_code(status))
-    }
-    .await;
+    let result = run::run_supervised(command, program.clone(), timeout, || {}).await;
     proxy.abort();
     result
-}
-
-/// Wait for the child. This process can no longer `exec` into the command, so
-/// it has to stay alive through signals meant for the command.
-///
-/// Ctrl-C reaches the child already: the terminal sends SIGINT to the whole
-/// foreground process group, and forwarding it would deliver a second one,
-/// which some programs treat as "quit now". So SIGINT is only survived here.
-/// SIGTERM is sent to one pid, so that one is passed on.
-#[cfg(unix)]
-async fn wait_forwarding_signals(
-    child: &mut tokio::process::Child,
-) -> Result<std::process::ExitStatus> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    loop {
-        tokio::select! {
-            status = child.wait() => return Ok(status?),
-            _ = interrupt.recv() => {}
-            _ = terminate.recv() => {
-                if let Some(pid) = child.id() {
-                    // SAFETY: kill(2) with a pid we spawned and have not reaped.
-                    unsafe {
-                        libc::kill(pid as libc::pid_t, libc::SIGTERM);
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[cfg(not(unix))]
-async fn wait_forwarding_signals(
-    child: &mut tokio::process::Child,
-) -> Result<std::process::ExitStatus> {
-    Ok(child.wait().await?)
-}
-
-/// The exit code a shell would report: a signal death is 128 + the signal.
-fn exit_code(status: std::process::ExitStatus) -> i32 {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(signal) = status.signal() {
-            return 128 + signal;
-        }
-    }
-    status.code().unwrap_or(1)
 }
 
 /// One `KEY=` line per distinct key, sorted, so the file diffs cleanly.
@@ -1282,38 +1303,40 @@ fn parse_expiry(input: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, String
 }
 
 /// Read a secret value from a hidden prompt, or from stdin when it is piped.
-fn read_value(key: &str) -> Result<String> {
+fn read_value(key: &str) -> Result<Zeroizing<String>> {
     use std::io::{IsTerminal, Read};
     if std::io::stdin().is_terminal() {
-        return rpassword::prompt_password(format!("{key}: ")).context("reading the value");
+        return Ok(Zeroizing::new(
+            rpassword::prompt_password(format!("{key}: ")).context("reading the value")?,
+        ));
     }
-    let mut value = String::new();
+    let mut value = Zeroizing::new(String::new());
     std::io::stdin().read_to_string(&mut value)?;
     // `echo value | enveil set KEY` adds a newline nobody meant to store.
-    Ok(value.strip_suffix('\n').unwrap_or(&value).to_string())
+    if value.ends_with('\n') {
+        value.pop();
+    }
+    Ok(value)
 }
 
-/// Write a file only its owner can read. The mode is set when the file is
-/// created, so the contents are never readable by others, even briefly.
-#[cfg(unix)]
+/// Write a file atomically so only its owner can read it, and a crash or
+/// concurrent writer never leaves a truncated file behind.
 fn write_private(path: &std::path::Path, contents: &str) -> Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    // An existing file keeps its old mode through `open`; tighten it first.
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.write_all(contents.as_bytes())?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn write_private(path: &std::path::Path, contents: &str) -> Result<()> {
-    std::fs::write(path, contents)?;
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    tmp.write_all(contents.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
 

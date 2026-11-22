@@ -10,8 +10,9 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use hyper::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use zeroize::{Zeroize, Zeroizing};
 
-/// One secret the proxy may inject.
+/// One secret the proxy may inject. Its decrypted value is zeroed on drop.
 #[derive(Clone)]
 pub struct Rule {
     pub key: String,
@@ -19,6 +20,12 @@ pub struct Rule {
     pub value: String,
     /// Exact host names, lowercased.
     pub hosts: Vec<String>,
+}
+
+impl Drop for Rule {
+    fn drop(&mut self) {
+        self.value.zeroize();
+    }
 }
 
 impl Rule {
@@ -71,7 +78,8 @@ pub fn rewrite(host: &str, path_and_query: &str, headers: &HeaderMap, rules: &[R
         if out.path_and_query.contains(&rule.placeholder) {
             seen = true;
             if allowed {
-                let encoded = utf8_percent_encode(&rule.value, COMPONENT).to_string();
+                let encoded =
+                    Zeroizing::new(utf8_percent_encode(&rule.value, COMPONENT).to_string());
                 out.path_and_query = out.path_and_query.replace(&rule.placeholder, &encoded);
             }
         }
@@ -79,7 +87,7 @@ pub fn rewrite(host: &str, path_and_query: &str, headers: &HeaderMap, rules: &[R
         for (name, value) in out.headers.iter_mut() {
             let Ok(text) = value.to_str() else { continue };
             let replaced = if text.contains(&rule.placeholder) {
-                Some(text.replace(&rule.placeholder, &rule.value))
+                Some(Zeroizing::new(text.replace(&rule.placeholder, &rule.value)))
             } else if name == AUTHORIZATION {
                 // SDKs base64 `user:pass` before the request reaches us, so
                 // the placeholder is only visible after decoding.
@@ -113,17 +121,21 @@ pub fn rewrite(host: &str, path_and_query: &str, headers: &HeaderMap, rules: &[R
 
 /// `Basic <base64>` with the placeholder substituted inside, or `None` when
 /// the header is not Basic or does not carry the placeholder.
-fn basic_auth(header: &str, rule: &Rule) -> Option<String> {
+fn basic_auth(header: &str, rule: &Rule) -> Option<Zeroizing<String>> {
     let (scheme, encoded) = header.split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("basic") {
         return None;
     }
-    let decoded = String::from_utf8(STANDARD.decode(encoded.trim()).ok()?).ok()?;
+    let raw = Zeroizing::new(STANDARD.decode(encoded.trim()).ok()?);
+    let decoded = Zeroizing::new(String::from_utf8(raw.to_vec()).ok()?);
     if !decoded.contains(&rule.placeholder) {
         return None;
     }
-    let replaced = decoded.replace(&rule.placeholder, &rule.value);
-    Some(format!("{scheme} {}", STANDARD.encode(replaced)))
+    let replaced = Zeroizing::new(decoded.replace(&rule.placeholder, &rule.value));
+    Some(Zeroizing::new(format!(
+        "{scheme} {}",
+        STANDARD.encode(replaced.as_bytes())
+    )))
 }
 
 #[cfg(test)]

@@ -17,6 +17,7 @@ use rcgen::{
 use rustls::crypto::ring::sign::any_supported_type;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::sign::CertifiedKey;
+use zeroize::Zeroizing;
 
 const CA_NAME: &str = "enveil local proxy CA";
 
@@ -38,13 +39,15 @@ impl Ca {
         let key_path = dir.join("ca.key");
 
         let (cert_pem, key) = if cert_path.exists() && key_path.exists() {
-            let key = KeyPair::from_pem(&std::fs::read_to_string(&key_path)?).map_err(invalid)?;
+            let key_pem = Zeroizing::new(std::fs::read_to_string(&key_path)?);
+            let key = KeyPair::from_pem(&key_pem).map_err(invalid)?;
             (std::fs::read_to_string(&cert_path)?, key)
         } else {
             create_private_dir(dir)?;
             let key = KeyPair::generate().map_err(invalid)?;
             let cert = ca_params().self_signed(&key).map_err(invalid)?;
-            write_private(&key_path, &key.serialize_pem())?;
+            let key_pem = Zeroizing::new(key.serialize_pem());
+            write_private(&key_path, &key_pem)?;
             write_private(&cert_path, &cert.pem())?;
             (cert.pem(), key)
         };
@@ -90,7 +93,8 @@ impl Ca {
         let cert = params
             .signed_by(&self.leaf_key, &self.issuer)
             .map_err(invalid)?;
-        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.leaf_key.serialize_der()));
+        let der = Zeroizing::new(self.leaf_key.serialize_der());
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(der.as_slice()));
         let signing_key = any_supported_type(&key).map_err(invalid)?;
         let leaf = Arc::new(CertifiedKey::new(
             vec![cert.der().clone(), self.cert_der.clone()],
@@ -105,13 +109,17 @@ impl Ca {
     /// `SSL_CERT_FILE` replaces an OpenSSL client's system bundle rather than
     /// adding to it, so a file holding only this CA would make every host the
     /// proxy does not intercept untrusted.
+    ///
+    /// Written atomically via a temp file in the same directory so concurrent
+    /// `enveil run --proxy` launches (e.g. an MCP host starting several
+    /// servers at once) never observe a half-written bundle.
     pub fn write_bundle(&self, path: &Path) -> io::Result<()> {
         let mut bundle = String::new();
         for root in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
             bundle.push_str(&der_to_pem(root));
         }
         bundle.push_str(&self.cert_pem);
-        std::fs::write(path, bundle)
+        write_private(path, &bundle)
     }
 }
 
@@ -169,24 +177,22 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir)
 }
 
-/// Write a file only its owner can read, with the mode set at creation.
-#[cfg(unix)]
+/// Write a file only its owner can read, atomically via a temp file in the
+/// same directory so a crash or concurrent writer never leaves a partial file.
 fn write_private(path: &Path, contents: &str) -> io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.write_all(contents.as_bytes())
-}
-
-#[cfg(not(unix))]
-fn write_private(path: &Path, contents: &str) -> io::Result<()> {
-    std::fs::write(path, contents)
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    tmp.write_all(contents.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -214,6 +220,32 @@ mod tests {
         let text = std::fs::read_to_string(&bundle).unwrap();
         assert!(text.ends_with(second.cert_pem()));
         assert!(text.matches("BEGIN CERTIFICATE").count() > 100);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_bundle_writes_leave_a_complete_file() {
+        let dir = std::env::temp_dir().join(format!("enveil-ca-conc-{}", rand::random::<u64>()));
+        let ca = Arc::new(Ca::load_or_create(&dir).unwrap());
+        let bundle = Arc::new(dir.join("bundle.pem"));
+
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let ca = ca.clone();
+                let bundle = bundle.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..5 {
+                        ca.write_bundle(&bundle).unwrap();
+                        let text = std::fs::read_to_string(&*bundle).unwrap();
+                        assert!(text.ends_with(ca.cert_pem()));
+                        assert!(text.matches("BEGIN CERTIFICATE").count() > 100);
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

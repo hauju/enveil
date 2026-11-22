@@ -33,6 +33,24 @@ use crate::server::{approval, machine_identity, project};
 
 type Ts = chrono::DateTime<chrono::Utc>;
 
+/// How long a deleted secret stays recoverable via `undelete` before
+/// maintenance purges it and its version history permanently.
+pub const SOFT_DELETE_RETENTION_DAYS: i32 = 30;
+
+/// Metadata for a soft-deleted secret value. Never carries the value itself.
+#[derive(Debug, Clone)]
+pub struct DeletedSecret {
+    pub key: String,
+    pub environment_id: Uuid,
+    pub environment_slug: String,
+    pub environment_name: String,
+    pub protected: bool,
+    pub version: i32,
+    pub deleted_at: Ts,
+    pub purge_at: Ts,
+    pub deleted_by: Option<Principal>,
+}
+
 /// Charge the caller's read budget before anything is disclosed, and record the
 /// refusal if it is over.
 ///
@@ -191,59 +209,67 @@ pub async fn set(
 
     // Lock the current row so two concurrent writers cannot both read version
     // N and both write N+1.
-    let current = sqlx::query!(
-        r#"SELECT version
-           FROM secret_values WHERE secret_id = $1 AND environment_id = $2 FOR UPDATE"#,
-        secret_id,
-        environment_id
+    let current: Option<(i32, Option<Ts>)> = sqlx::query_as(
+        "SELECT version, deleted_at
+         FROM secret_values WHERE secret_id = $1 AND environment_id = $2 FOR UPDATE",
     )
+    .bind(secret_id)
+    .bind(environment_id)
     .fetch_optional(&mut *tx)
     .await?;
 
     let (version, action) = match current {
-        Some(previous) => {
+        Some((previous_version, deleted_at)) => {
             // Archive before overwriting: the old ciphertext is the rollback.
-            sqlx::query!(
+            sqlx::query(
                 // Copied row-for-row in SQL, `updated_at` included: that
                 // column records when the value took effect, and defaulting
                 // `created_at` here would stamp every archived row with the
                 // moment of the *next* write, making the history's timestamps
                 // quietly wrong.
-                r#"INSERT INTO secret_versions
+                "INSERT INTO secret_versions
                      (secret_id, environment_id, ciphertext, version, created_at,
                       created_by_kind, created_by)
-                   SELECT secret_id, environment_id, ciphertext, version, updated_at,
-                          updated_by_kind, updated_by
-                   FROM secret_values
-                   WHERE secret_id = $1 AND environment_id = $2
-                   ON CONFLICT (secret_id, environment_id, version) DO NOTHING"#,
-                secret_id,
-                environment_id,
+                 SELECT secret_id, environment_id, ciphertext, version, updated_at,
+                        updated_by_kind, updated_by
+                 FROM secret_values
+                 WHERE secret_id = $1 AND environment_id = $2
+                 ON CONFLICT (secret_id, environment_id, version) DO NOTHING",
             )
+            .bind(secret_id)
+            .bind(environment_id)
             .execute(&mut *tx)
             .await?;
-            (previous.version + 1, AuditAction::SecretUpdated)
+            let action = if deleted_at.is_some() {
+                AuditAction::SecretCreated
+            } else {
+                AuditAction::SecretUpdated
+            };
+            (previous_version + 1, action)
         }
         None => (1, AuditAction::SecretCreated),
     };
 
-    sqlx::query!(
-        r#"INSERT INTO secret_values
+    sqlx::query(
+        "INSERT INTO secret_values
              (secret_id, environment_id, ciphertext, version, updated_by_kind, updated_by)
-           VALUES ($1, $2, $3, $4, $5, $6)
-           ON CONFLICT (secret_id, environment_id) DO UPDATE
-             SET ciphertext = EXCLUDED.ciphertext,
-                 version = EXCLUDED.version,
-                 updated_at = NOW(),
-                 updated_by_kind = EXCLUDED.updated_by_kind,
-                 updated_by = EXCLUDED.updated_by"#,
-        secret_id,
-        environment_id,
-        ciphertext,
-        version,
-        actor.kind_str(),
-        actor.id(),
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (secret_id, environment_id) DO UPDATE
+           SET ciphertext = EXCLUDED.ciphertext,
+               version = EXCLUDED.version,
+               updated_at = NOW(),
+               updated_by_kind = EXCLUDED.updated_by_kind,
+               updated_by = EXCLUDED.updated_by,
+               deleted_at = NULL,
+               deleted_by_kind = NULL,
+               deleted_by = NULL",
     )
+    .bind(secret_id)
+    .bind(environment_id)
+    .bind(&ciphertext)
+    .bind(version)
+    .bind(actor.kind_str())
+    .bind(actor.id())
     .execute(&mut *tx)
     .await?;
 
@@ -282,18 +308,20 @@ pub async fn get(
     require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
     let dek = project::data_key(db, ctx, project_id, master).await?;
 
-    let current = sqlx::query!(
-        r#"SELECT v.ciphertext, v.version
-           FROM secret_values v
-           JOIN secrets s ON s.id = v.secret_id
-           WHERE s.project_id = $1 AND s.key = $2 AND v.environment_id = $3"#,
-        project_id,
-        key,
-        environment_id
+    let current: (String, i32) = sqlx::query_as(
+        "SELECT v.ciphertext, v.version
+         FROM secret_values v
+         JOIN secrets s ON s.id = v.secret_id
+         WHERE s.project_id = $1 AND s.key = $2 AND v.environment_id = $3
+           AND v.deleted_at IS NULL",
     )
+    .bind(project_id)
+    .bind(key)
+    .bind(environment_id)
     .fetch_optional(&db.pool)
     .await?
     .ok_or(AppError::NotFound)?;
+    let (ciphertext, version) = current;
 
     meter(
         db,
@@ -312,7 +340,7 @@ pub async fn get(
     )
     .await?;
 
-    let plaintext = decrypt_value(&current.ciphertext, &dek, environment_id, key)?;
+    let plaintext = decrypt_value(&ciphertext, &dek, environment_id, key)?;
 
     audit::record_disclosure(
         db,
@@ -323,7 +351,7 @@ pub async fn get(
             project_id: Some(project_id),
             environment_id: Some(environment_id),
             secret_key: Some(key),
-            secret_version: Some(current.version),
+            secret_version: Some(version),
             source_ip,
         },
     )
@@ -379,15 +407,16 @@ pub async fn manifest(
     require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
     let dek = project::data_key(db, ctx, project_id, master).await?;
 
-    let rows = sqlx::query!(
-        r#"SELECT s.key, s.proxy_hosts, v.ciphertext
-           FROM secret_values v
-           JOIN secrets s ON s.id = v.secret_id
-           WHERE s.project_id = $1 AND v.environment_id = $2
-           ORDER BY s.key"#,
-        project_id,
-        environment_id
+    let rows: Vec<(String, Vec<String>, String)> = sqlx::query_as(
+        "SELECT s.key, s.proxy_hosts, v.ciphertext
+         FROM secret_values v
+         JOIN secrets s ON s.id = v.secret_id
+         WHERE s.project_id = $1 AND v.environment_id = $2
+           AND v.deleted_at IS NULL
+         ORDER BY s.key",
     )
+    .bind(project_id)
+    .bind(environment_id)
     .fetch_all(&db.pool)
     .await?;
 
@@ -412,12 +441,12 @@ pub async fn manifest(
     .await?;
 
     let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let value = decrypt_value(&row.ciphertext, &dek, environment_id, &row.key)?;
+    for (key, proxy_hosts, ciphertext) in rows {
+        let value = decrypt_value(&ciphertext, &dek, environment_id, &key)?;
         out.push(ManifestEntry {
-            key: row.key,
+            key,
             value,
-            proxy_hosts: row.proxy_hosts,
+            proxy_hosts,
         });
     }
 
@@ -620,18 +649,27 @@ pub async fn list(
     // Confirms the project is the caller's before listing anything.
     project::get(db, ctx, project_id).await?;
 
-    let rows = sqlx::query!(
-        r#"SELECT s.id, s.key, s.note, s.proxy_hosts, s.proxy_approval,
-                  s.expires_at as "expires_at: Ts",
-                  COALESCE(ARRAY_AGG(v.environment_id) FILTER (WHERE v.environment_id IS NOT NULL), '{}')
-                    AS "set_in!: Vec<Uuid>"
-           FROM secrets s
-           LEFT JOIN secret_values v ON v.secret_id = s.id
-           WHERE s.project_id = $1
-           GROUP BY s.id, s.key, s.note, s.proxy_hosts, s.proxy_approval, s.expires_at
-           ORDER BY s.key"#,
-        project_id
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: Uuid,
+        key: String,
+        note: Option<String>,
+        proxy_hosts: Vec<String>,
+        proxy_approval: bool,
+        expires_at: Option<Ts>,
+        set_in: Vec<Uuid>,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT s.id, s.key, s.note, s.proxy_hosts, s.proxy_approval,
+                s.expires_at,
+                COALESCE(ARRAY_AGG(v.environment_id) FILTER (WHERE v.environment_id IS NOT NULL), '{}') AS set_in
+         FROM secrets s
+         JOIN secret_values v ON v.secret_id = s.id AND v.deleted_at IS NULL
+         WHERE s.project_id = $1
+         GROUP BY s.id, s.key, s.note, s.proxy_hosts, s.proxy_approval, s.expires_at
+         ORDER BY s.key",
     )
+    .bind(project_id)
     .fetch_all(&db.pool)
     .await?;
 
@@ -665,27 +703,24 @@ pub async fn versions(
 
     // The live row and the archive are one history with two homes; the UNION is
     // what makes "version 4 is current, 3 and 2 are behind it" a single answer.
-    let rows = sqlx::query!(
-        // sqlx cannot prove non-nullability through a UNION, hence the `!`
-        // assertions: every column here is NOT NULL in both branches.
-        r#"SELECT v.version as "version!", v.updated_at as "created_at!: Ts",
-                  v.updated_by_kind as "created_by_kind!", v.updated_by as "created_by!",
-                  TRUE as "is_current!"
-           FROM secret_values v
-           JOIN secrets s ON s.id = v.secret_id
-           WHERE s.project_id = $1 AND s.key = $2 AND v.environment_id = $3
-           UNION ALL
-           SELECT a.version as "version!", a.created_at as "created_at!: Ts",
-                  a.created_by_kind as "created_by_kind!", a.created_by as "created_by!",
-                  FALSE as "is_current!"
-           FROM secret_versions a
-           JOIN secrets s ON s.id = a.secret_id
-           WHERE s.project_id = $1 AND s.key = $2 AND a.environment_id = $3
-           ORDER BY "version!" DESC"#,
-        project_id,
-        key,
-        environment_id
+    let rows: Vec<(i32, Ts, String, Uuid, bool)> = sqlx::query_as(
+        "SELECT v.version, v.updated_at, v.updated_by_kind, v.updated_by, TRUE
+         FROM secret_values v
+         JOIN secrets s ON s.id = v.secret_id
+         WHERE s.project_id = $1 AND s.key = $2 AND v.environment_id = $3
+           AND v.deleted_at IS NULL
+         UNION ALL
+         SELECT a.version, a.created_at, a.created_by_kind, a.created_by, FALSE
+         FROM secret_versions a
+         JOIN secrets s ON s.id = a.secret_id
+         JOIN secret_values v ON v.secret_id = a.secret_id AND v.environment_id = a.environment_id
+         WHERE s.project_id = $1 AND s.key = $2 AND a.environment_id = $3
+           AND v.deleted_at IS NULL
+         ORDER BY 1 DESC",
     )
+    .bind(project_id)
+    .bind(key)
+    .bind(environment_id)
     .fetch_all(&db.pool)
     .await?;
 
@@ -695,12 +730,12 @@ pub async fn versions(
 
     Ok(rows
         .into_iter()
-        .filter_map(|row| {
+        .filter_map(|(version, created_at, kind, id, is_current)| {
             Some(SecretVersion {
-                version: row.version,
-                created_at: row.created_at,
-                created_by: Principal::from_db(&row.created_by_kind, row.created_by)?,
-                is_current: row.is_current,
+                version,
+                created_at,
+                created_by: Principal::from_db(&kind, id)?,
+                is_current,
             })
         })
         .collect())
@@ -793,55 +828,56 @@ pub async fn rollback(
 
     let mut tx = db.pool.begin().await?;
 
-    let current = sqlx::query!(
-        r#"SELECT v.secret_id, v.version
-           FROM secret_values v
-           JOIN secrets s ON s.id = v.secret_id
-           WHERE s.project_id = $1 AND s.key = $2 AND v.environment_id = $3
-           FOR UPDATE OF v"#,
-        project_id,
-        key,
-        environment_id
+    let (current_secret_id, current_version): (Uuid, i32) = sqlx::query_as(
+        "SELECT v.secret_id, v.version
+         FROM secret_values v
+         JOIN secrets s ON s.id = v.secret_id
+         WHERE s.project_id = $1 AND s.key = $2 AND v.environment_id = $3
+           AND v.deleted_at IS NULL
+         FOR UPDATE OF v",
     )
+    .bind(project_id)
+    .bind(key)
+    .bind(environment_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
 
-    if current.version == version {
+    if current_version == version {
         return Err(AppError::Validation(format!(
             "Version {version} is already the current value"
         )));
     }
 
     // Archive what is being replaced, exactly as an ordinary write does.
-    sqlx::query!(
-        r#"INSERT INTO secret_versions
+    sqlx::query(
+        "INSERT INTO secret_versions
              (secret_id, environment_id, ciphertext, version, created_at,
               created_by_kind, created_by)
-           SELECT secret_id, environment_id, ciphertext, version, updated_at,
-                  updated_by_kind, updated_by
-           FROM secret_values
-           WHERE secret_id = $1 AND environment_id = $2
-           ON CONFLICT (secret_id, environment_id, version) DO NOTHING"#,
-        current.secret_id,
-        environment_id,
+         SELECT secret_id, environment_id, ciphertext, version, updated_at,
+                updated_by_kind, updated_by
+         FROM secret_values
+         WHERE secret_id = $1 AND environment_id = $2
+         ON CONFLICT (secret_id, environment_id, version) DO NOTHING",
     )
+    .bind(current_secret_id)
+    .bind(environment_id)
     .execute(&mut *tx)
     .await?;
 
-    let restored = current.version + 1;
-    sqlx::query!(
-        r#"UPDATE secret_values
-           SET ciphertext = $1, version = $2, updated_at = NOW(),
-               updated_by_kind = $3, updated_by = $4
-           WHERE secret_id = $5 AND environment_id = $6"#,
-        ciphertext,
-        restored,
-        actor.kind_str(),
-        actor.id(),
-        current.secret_id,
-        environment_id,
+    let restored = current_version + 1;
+    sqlx::query(
+        "UPDATE secret_values
+         SET ciphertext = $1, version = $2, updated_at = NOW(),
+             updated_by_kind = $3, updated_by = $4
+         WHERE secret_id = $5 AND environment_id = $6",
     )
+    .bind(&ciphertext)
+    .bind(restored)
+    .bind(actor.kind_str())
+    .bind(actor.id())
+    .bind(current_secret_id)
+    .bind(environment_id)
     .execute(&mut *tx)
     .await?;
 
@@ -865,7 +901,7 @@ pub async fn rollback(
     Ok(restored)
 }
 
-/// The ciphertext of one version, whether it is the live value or archived.
+/// The ciphertext of one version of a live secret, whether current or archived.
 async fn archived_ciphertext(
     db: &Database,
     project_id: Uuid,
@@ -873,31 +909,35 @@ async fn archived_ciphertext(
     key: &str,
     version: i32,
 ) -> Result<String, AppError> {
-    sqlx::query_scalar!(
-        // Same reason for the `!`: ciphertext is NOT NULL in both branches.
-        r#"SELECT ciphertext as "ciphertext!" FROM (
-               SELECT v.ciphertext, v.version, v.environment_id, v.secret_id
-               FROM secret_values v
-               UNION ALL
-               SELECT a.ciphertext, a.version, a.environment_id, a.secret_id
-               FROM secret_versions a
-           ) history
-           JOIN secrets s ON s.id = history.secret_id
-           WHERE s.project_id = $1 AND s.key = $2
-             AND history.environment_id = $3 AND history.version = $4"#,
-        project_id,
-        key,
-        environment_id,
-        version
+    sqlx::query_scalar(
+        "SELECT ciphertext FROM (
+             SELECT v.ciphertext, v.version, v.environment_id, v.secret_id
+             FROM secret_values v
+             WHERE v.deleted_at IS NULL
+             UNION ALL
+             SELECT a.ciphertext, a.version, a.environment_id, a.secret_id
+             FROM secret_versions a
+             JOIN secret_values v
+               ON v.secret_id = a.secret_id AND v.environment_id = a.environment_id
+             WHERE v.deleted_at IS NULL
+         ) history
+         JOIN secrets s ON s.id = history.secret_id
+         WHERE s.project_id = $1 AND s.key = $2
+           AND history.environment_id = $3 AND history.version = $4",
     )
+    .bind(project_id)
+    .bind(key)
+    .bind(environment_id)
+    .bind(version)
     .fetch_optional(&db.pool)
     .await?
     .ok_or(AppError::NotFound)
 }
 
-/// Delete a secret's values. With an environment, only that environment's
-/// current and archived values go, and the key itself only once no environment
-/// holds a value; without one, the key goes from every environment.
+/// Soft-delete a secret's values. With an environment, only that environment's
+/// value is marked deleted; without one, every live environment is marked
+/// deleted. Values and history stay recoverable via [`undelete`] for
+/// [`SOFT_DELETE_RETENTION_DAYS`] days before [`purge_deleted`] removes them.
 ///
 /// Callers authorised for a single environment must pass it: a token allowed to
 /// write `dev` must not be able to erase `prod`.
@@ -914,51 +954,23 @@ pub async fn delete(
     project::get(db, ctx, project_id).await?;
     require_unprotected(db, ctx, actor, project_id, environment_id).await?;
 
-    let deleted = match environment_id {
-        None => sqlx::query!(
-            "DELETE FROM secrets WHERE project_id = $1 AND key = $2",
-            project_id,
-            key
-        )
-        .execute(&db.pool)
-        .await?
-        .rows_affected(),
-        Some(environment_id) => {
-            let mut tx = db.pool.begin().await?;
-            let deleted = sqlx::query!(
-                r#"DELETE FROM secret_values v USING secrets s
-                   WHERE v.secret_id = s.id AND s.project_id = $1 AND s.key = $2
-                     AND v.environment_id = $3"#,
-                project_id,
-                key,
-                environment_id
-            )
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-            sqlx::query!(
-                r#"DELETE FROM secret_versions v USING secrets s
-                   WHERE v.secret_id = s.id AND s.project_id = $1 AND s.key = $2
-                     AND v.environment_id = $3"#,
-                project_id,
-                key,
-                environment_id
-            )
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query!(
-                r#"DELETE FROM secrets s
-                   WHERE s.project_id = $1 AND s.key = $2
-                     AND NOT EXISTS (SELECT 1 FROM secret_values v WHERE v.secret_id = s.id)"#,
-                project_id,
-                key
-            )
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            deleted
-        }
-    };
+    let deleted = sqlx::query(
+        "UPDATE secret_values v
+         SET deleted_at = NOW(), deleted_by_kind = $4, deleted_by = $5
+         FROM secrets s
+         WHERE v.secret_id = s.id
+           AND s.project_id = $1 AND s.key = $2
+           AND ($3::uuid IS NULL OR v.environment_id = $3)
+           AND v.deleted_at IS NULL",
+    )
+    .bind(project_id)
+    .bind(key)
+    .bind(environment_id)
+    .bind(actor.kind_str())
+    .bind(actor.id())
+    .execute(&db.pool)
+    .await?
+    .rows_affected();
 
     if deleted == 0 {
         return Err(AppError::NotFound);
@@ -980,6 +992,161 @@ pub async fn delete(
     .await;
 
     Ok(())
+}
+
+/// Recently deleted secrets still within the recovery window. Metadata only —
+/// never decrypts or discloses values.
+pub async fn deleted(
+    db: &Database,
+    ctx: &OrgContext,
+    project_id: Uuid,
+    environment_id: Option<Uuid>,
+) -> Result<Vec<DeletedSecret>, AppError> {
+    project::get(db, ctx, project_id).await?;
+
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        key: String,
+        environment_id: Uuid,
+        environment_slug: String,
+        environment_name: String,
+        protected: bool,
+        version: i32,
+        deleted_at: Ts,
+        purge_at: Ts,
+        deleted_by_kind: Option<String>,
+        deleted_by: Option<Uuid>,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT s.key, e.id AS environment_id, e.slug AS environment_slug,
+                e.name AS environment_name, e.protected, v.version,
+                v.deleted_at,
+                v.deleted_at + make_interval(days => $3) AS purge_at,
+                v.deleted_by_kind, v.deleted_by
+         FROM secret_values v
+         JOIN secrets s ON s.id = v.secret_id
+         JOIN environments e ON e.id = v.environment_id
+         WHERE s.project_id = $1
+           AND ($2::uuid IS NULL OR v.environment_id = $2)
+           AND v.deleted_at IS NOT NULL
+           AND v.deleted_at > NOW() - make_interval(days => $3)
+         ORDER BY v.deleted_at DESC, s.key ASC",
+    )
+    .bind(project_id)
+    .bind(environment_id)
+    .bind(SOFT_DELETE_RETENTION_DAYS)
+    .fetch_all(&db.pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| DeletedSecret {
+            key: row.key,
+            environment_id: row.environment_id,
+            environment_slug: row.environment_slug,
+            environment_name: row.environment_name,
+            protected: row.protected,
+            version: row.version,
+            deleted_at: row.deleted_at,
+            purge_at: row.purge_at,
+            deleted_by: match (row.deleted_by_kind, row.deleted_by) {
+                (Some(kind), Some(id)) => Principal::from_db(&kind, id),
+                _ => None,
+            },
+        })
+        .collect())
+}
+
+/// Restore a soft-deleted secret in one environment without decrypting it.
+///
+/// Matches the safety property of [`rollback`]: undoing an accidental deletion
+/// never discloses the value to whoever recovers it.
+pub async fn undelete(
+    db: &Database,
+    ctx: &OrgContext,
+    actor: Principal,
+    project_id: Uuid,
+    environment_id: Uuid,
+    key: &str,
+    source_ip: Option<&str>,
+) -> Result<i32, AppError> {
+    ctx.require_role(Role::Member)?;
+    project::get(db, ctx, project_id).await?;
+    require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
+
+    let version: Option<i32> = sqlx::query_scalar(
+        "UPDATE secret_values v
+         SET deleted_at = NULL, deleted_by_kind = NULL, deleted_by = NULL
+         FROM secrets s
+         WHERE v.secret_id = s.id
+           AND s.project_id = $1 AND s.key = $2 AND v.environment_id = $3
+           AND v.deleted_at IS NOT NULL
+           AND v.deleted_at > NOW() - make_interval(days => $4)
+         RETURNING v.version",
+    )
+    .bind(project_id)
+    .bind(key)
+    .bind(environment_id)
+    .bind(SOFT_DELETE_RETENTION_DAYS)
+    .fetch_optional(&db.pool)
+    .await?;
+
+    let version = version.ok_or(AppError::NotFound)?;
+
+    audit::record(
+        db,
+        Record {
+            org_id: ctx.org_id(),
+            actor,
+            action: AuditAction::SecretRestored,
+            project_id: Some(project_id),
+            environment_id: Some(environment_id),
+            secret_key: Some(key),
+            secret_version: Some(version),
+            source_ip,
+        },
+    )
+    .await;
+
+    Ok(version)
+}
+
+/// Permanently remove soft-deleted secret values whose retention window has
+/// passed, together with their archived versions and any orphaned key rows.
+pub async fn purge_deleted(db: &Database) -> Result<u64, AppError> {
+    let mut tx = db.pool.begin().await?;
+    let purged: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "DELETE FROM secret_values
+         WHERE deleted_at IS NOT NULL
+           AND deleted_at <= NOW() - make_interval(days => $1)
+         RETURNING secret_id, environment_id",
+    )
+    .bind(SOFT_DELETE_RETENTION_DAYS)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    for (secret_id, environment_id) in &purged {
+        sqlx::query(
+            "DELETE FROM secret_versions
+             WHERE secret_id = $1 AND environment_id = $2",
+        )
+        .bind(secret_id)
+        .bind(environment_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    if !purged.is_empty() {
+        sqlx::query(
+            "DELETE FROM secrets s
+             WHERE NOT EXISTS (SELECT 1 FROM secret_values v WHERE v.secret_id = s.id)",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(purged.len() as u64)
 }
 
 /// Decrypt only placeholders used on an allowed host. Host policy and values
@@ -1006,7 +1173,9 @@ pub async fn proxy_rules(
     let rows: Vec<(Uuid, String, bool, String, i32)> = sqlx::query_as(
         "SELECT s.id, s.key, s.proxy_approval, v.ciphertext, v.version FROM secrets s
          JOIN secret_values v ON v.secret_id = s.id
-         WHERE s.project_id = $1 AND v.environment_id = $2 AND $3 = ANY(s.proxy_hosts)",
+         WHERE s.project_id = $1 AND v.environment_id = $2
+           AND v.deleted_at IS NULL
+           AND $3 = ANY(s.proxy_hosts)",
     )
     .bind(project_id)
     .bind(environment_id)
@@ -1791,16 +1960,92 @@ mod tests {
             .unwrap();
         assert_eq!(kept, "v1");
 
-        // The last environment's delete takes the key itself.
+        // Deleting the last environment removes it from the active list, while
+        // keeping both environments recoverable until the retention window passes.
         delete(&db, &ctx, actor, project, Some(prod), "KEY", None)
             .await
             .unwrap();
+        assert!(list(&db, &ctx, project).await.unwrap().is_empty());
+        assert_eq!(deleted(&db, &ctx, project, None).await.unwrap().len(), 2);
+
+        // Once the retention window passes, maintenance purges both rows and
+        // the orphaned key.
+        sqlx::query("UPDATE secret_values SET deleted_at = NOW() - INTERVAL '31 days'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(purge_deleted(&db).await.unwrap(), 2);
         let keys: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM secrets WHERE project_id = $1")
             .bind(project)
             .fetch_one(&db.pool)
             .await
             .unwrap();
         assert_eq!(keys, 0);
+    }
+
+    #[sqlx::test]
+    async fn a_deleted_secret_can_be_restored_without_disclosing_it(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (ctx, project, dev) = fixture(&db, &master).await;
+        let actor = Principal::User(ctx.user_id());
+
+        set(
+            &db, &ctx, actor, project, dev, "API_KEY", "v1", &master, None,
+        )
+        .await
+        .unwrap();
+        set(
+            &db, &ctx, actor, project, dev, "API_KEY", "v2", &master, None,
+        )
+        .await
+        .unwrap();
+        delete(&db, &ctx, actor, project, Some(dev), "API_KEY", None)
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            get(&db, &ctx, actor, project, dev, "API_KEY", &master, None).await,
+            Err(AppError::NotFound)
+        ));
+        let trash = deleted(&db, &ctx, project, Some(dev)).await.unwrap();
+        assert_eq!(trash.len(), 1);
+        assert_eq!(trash[0].key, "API_KEY");
+        assert_eq!(trash[0].version, 2);
+
+        let restored = undelete(&db, &ctx, actor, project, dev, "API_KEY", None)
+            .await
+            .unwrap();
+        assert_eq!(restored, 2);
+        assert!(
+            deleted(&db, &ctx, project, Some(dev))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // Restoring did not record a disclosure; the history and current value
+        // are both intact.
+        let events = crate::server::audit::list(&db, &ctx, 50).await.unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.action == AuditAction::SecretRestored)
+        );
+        assert!(!events.iter().any(|e| e.action.discloses_secrets()));
+        assert_eq!(
+            get(&db, &ctx, actor, project, dev, "API_KEY", &master, None)
+                .await
+                .unwrap(),
+            "v2"
+        );
+        assert_eq!(
+            versions(&db, &ctx, project, dev, "API_KEY")
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[sqlx::test]

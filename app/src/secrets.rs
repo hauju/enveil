@@ -514,6 +514,66 @@ pub async fn rollback_secret(
     .await?)
 }
 
+/// A soft-deleted secret still within its recovery window. Never carries the value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeletedSecretInfo {
+    pub key: String,
+    pub environment_id: String,
+    pub environment_slug: String,
+    pub environment_name: String,
+    pub version: i32,
+    pub deleted_at: String,
+    pub purge_at: String,
+    /// Whether the caller can restore it (false for a Member on a protected env).
+    pub can_restore: bool,
+}
+
+#[post("/api/secrets/deleted", session: auth::UserSession)]
+pub async fn list_deleted_secrets(
+    org_id: Option<String>,
+    project_id: String,
+) -> Result<Vec<DeletedSecretInfo>, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    let is_admin = ctx.role().at_least(crate::models::org::Role::Admin);
+    let deleted = crate::server::secret::deleted(&state.db, &ctx, project_id, None).await?;
+    Ok(deleted
+        .into_iter()
+        .map(|d| DeletedSecretInfo {
+            key: d.key,
+            environment_id: d.environment_id.to_string(),
+            environment_slug: d.environment_slug,
+            environment_name: d.environment_name,
+            version: d.version,
+            deleted_at: d.deleted_at.to_rfc3339(),
+            purge_at: d.purge_at.to_rfc3339(),
+            can_restore: !d.protected || is_admin,
+        })
+        .collect())
+}
+
+#[post("/api/secrets/undelete", session: auth::UserSession)]
+pub async fn undelete_secret(
+    org_id: Option<String>,
+    project_id: String,
+    environment_id: String,
+    key: String,
+) -> Result<i32, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    let environment_id = parse_id("environment id", &environment_id)?;
+    Ok(crate::server::secret::undelete(
+        &state.db,
+        &ctx,
+        actor(&ctx),
+        project_id,
+        environment_id,
+        &key,
+        None,
+    )
+    .await?)
+}
+
 #[post("/api/secrets/delete", session: auth::UserSession)]
 pub async fn delete_secret(
     org_id: Option<String>,

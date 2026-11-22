@@ -20,9 +20,10 @@ use crate::components::confirm_action::ConfirmAction;
 use crate::components::toast::{ToastLevel, show_toast};
 use crate::routes::Route;
 use crate::secrets::{
-    EnvironmentInfo, ProjectInfo, SecretInfo, create_project, delete_secret, list_environments,
-    list_projects, list_secrets, rename_project, reveal_secret, set_environment_protected,
-    set_proxy_approval, set_proxy_hosts, set_secret, set_secret_expiry,
+    DeletedSecretInfo, EnvironmentInfo, ProjectInfo, SecretInfo, create_project, delete_secret,
+    list_deleted_secrets, list_environments, list_projects, list_secrets, rename_project,
+    reveal_secret, set_environment_protected, set_proxy_approval, set_proxy_hosts, set_secret,
+    set_secret_expiry, undelete_secret,
 };
 
 #[component]
@@ -330,6 +331,16 @@ fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
             }
         }
     });
+    let deleted = use_resource({
+        let id = project.id.clone();
+        move || {
+            let id = id.clone();
+            async move {
+                refresh();
+                list_deleted_secrets(org(), id).await
+            }
+        }
+    });
     let envs = environments
         .read()
         .as_ref()
@@ -418,6 +429,98 @@ fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
                 }
             },
             _ => rsx! { p { role: "status", class: "py-6 text-base-content/70", "Loading secrets…" } },
+        }
+
+        if let Some(Ok(trash)) = &*deleted.read() && !trash.is_empty() {
+            RecentlyDeleted {
+                project_id: project.id.clone(),
+                entries: trash.clone(),
+                on_restored: move |_| refresh += 1,
+            }
+        }
+    }
+}
+
+#[component]
+fn RecentlyDeleted(
+    project_id: String,
+    entries: Vec<DeletedSecretInfo>,
+    on_restored: EventHandler<()>,
+) -> Element {
+    let org = use_context::<SelectedOrg>().0;
+    let mut busy = use_signal(|| None::<String>);
+
+    rsx! {
+        details { class: "mt-8 border-t border-base-300 pt-4",
+            summary { class: "cursor-pointer text-sm font-medium text-base-content/70 select-none",
+                "Recently deleted · {entries.len()} (purged after 30 days)"
+            }
+            div { class: "overflow-x-auto mt-3",
+                table { class: "table table-sm record-table",
+                    thead {
+                        tr {
+                            th { "Secret" }
+                            th { "Environment" }
+                            th { "Deleted" }
+                            th {}
+                        }
+                    }
+                    tbody {
+                        for item in entries {
+                            {
+                                let row_key = format!("{}-{}", item.environment_id, item.key);
+                                let restoring = busy().as_deref() == Some(row_key.as_str());
+                                let project_id = project_id.clone();
+                                let environment_id = item.environment_id.clone();
+                                let secret_key = item.key.clone();
+                                let env_name = item.environment_name.clone();
+                                let restore = move |_| {
+                                    if busy().is_some() {
+                                        return;
+                                    }
+                                    busy.set(Some(row_key.clone()));
+                                    let project_id = project_id.clone();
+                                    let environment_id = environment_id.clone();
+                                    let secret_key = secret_key.clone();
+                                    let env_name = env_name.clone();
+                                    spawn(async move {
+                                        match undelete_secret(org(), project_id, environment_id, secret_key.clone()).await {
+                                            Ok(_) => {
+                                                show_toast(format!("Restored {secret_key} in {env_name}"), ToastLevel::Success);
+                                                on_restored.call(());
+                                            }
+                                            Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                                        }
+                                        busy.set(None);
+                                    });
+                                };
+                                rsx! {
+                                    tr { key: "{item.environment_id}-{item.key}",
+                                        td { "data-label": "Secret",
+                                            code { class: "font-mono text-sm break-all", "{item.key}" }
+                                            span { class: "text-xs text-base-content/60 ml-2", "v{item.version}" }
+                                        }
+                                        td { "data-label": "Environment", "{item.environment_name}" }
+                                        td { "data-label": "Deleted", class: "text-xs text-base-content/70",
+                                            {crate::i18n::date(&item.deleted_at)}
+                                        }
+                                        td { class: "text-right",
+                                            if item.can_restore {
+                                                button {
+                                                    class: "btn btn-ghost btn-xs",
+                                                    disabled: busy().is_some(),
+                                                    onclick: restore,
+                                                    if restoring { "Restoring…" } else { "Restore" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -783,8 +886,8 @@ fn SecretSettings(
                 }
                 div { class: "border-t border-base-300 pt-4",
                     ConfirmAction { label: "Delete secret", disabled: busy(), on_confirm: remove,
-                        consequence: format!("Delete {} and its version history from every environment? This cannot be undone.", secret.key), }
-                    p { class: "text-sm text-base-content/70 mt-2", "Deletes this secret from every environment, including version history." }
+                        consequence: format!("Move {} from every environment to Recently deleted? It stays recoverable for 30 days before permanent purge.", secret.key), }
+                    p { class: "text-sm text-base-content/70 mt-2", "Moves this secret to Recently deleted for 30 days; version history is kept until permanent purge." }
                 }
                 if let Some(message) = error() { p { role: "alert", class: "text-sm text-error", "{message}" } }
             }
