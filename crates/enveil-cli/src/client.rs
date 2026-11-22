@@ -64,6 +64,10 @@ pub struct Secret {
     /// Absent from servers that predate expiry.
     #[serde(default)]
     pub expires_at: Option<DateTime<Utc>>,
+    /// Set when the key is a link here: `project/environment:KEY`, where its
+    /// value is read from. Absent from servers that predate links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -120,6 +124,9 @@ pub struct Whoami {
 pub struct Org {
     pub id: String,
     pub name: String,
+    /// What `ENVEIL_ORG` takes. Absent from servers older than this field.
+    #[serde(default)]
+    pub slug: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -587,6 +594,37 @@ impl Client {
         Ok(())
     }
 
+    /// Make `key` a link to a value in `source_project`; the environment and
+    /// key there default, on the server, to this environment and key.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn link(
+        &self,
+        project: &str,
+        environment: &str,
+        key: &str,
+        source_project: &str,
+        source_environment: Option<&str>,
+        source_key: Option<&str>,
+        replace: bool,
+    ) -> Result<()> {
+        let response = self
+            .send(
+                self.http
+                    .put(self.url(&format!(
+                        "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/link"
+                    )))
+                    .json(&serde_json::json!({
+                        "project": source_project,
+                        "environment": source_environment,
+                        "key": source_key,
+                        "replace": replace,
+                    })),
+            )
+            .await?;
+        Self::check(response, &format!("linking {key}")).await?;
+        Ok(())
+    }
+
     /// Delete one secret in an environment. Returns the retention window in
     /// days when the server supports soft-delete, or `None` for older servers
     /// that delete permanently.
@@ -698,6 +736,7 @@ mod tests {
             proxy_hosts: vec!["api.stripe.com".to_string()],
             proxy_approval: true,
             expires_at: Some("2027-01-01T00:00:00Z".parse().unwrap()),
+            link: None,
         };
         assert_eq!(
             serde_json::to_value(&secret).unwrap(),
@@ -759,7 +798,7 @@ mod tests {
             "via": "machine_identity",
             "oauth_client": null,
             "role": null,
-            "org": { "id": "o1", "name": "Acme" },
+            "org": { "id": "o1", "name": "Acme", "slug": "acme" },
             "scopes": [{ "project": "acme", "environment": null, "capability": "proxy" }],
             "expires_at": null,
             "read_limits": { "per_minute": 600, "per_hour": 5000 }

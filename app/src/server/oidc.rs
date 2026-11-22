@@ -16,7 +16,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use enveil_core::identity::{Capability, Scope};
+use enveil_core::audit::AuditAction;
+use enveil_core::identity::{Capability, Principal, Scope};
 use enveil_core::netguard::is_forbidden;
 use enveil_core::oidc::{SubjectPattern, TrustPolicy, clamp_ttl};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, jwk::JwkSet};
@@ -25,6 +26,7 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use crate::models::AppError;
+use crate::server::audit;
 use crate::server::db::Database;
 use crate::server::machine_identity::{self, NewMachineIdentity};
 use crate::server::org_context::OrgContext;
@@ -359,9 +361,16 @@ async fn policies_for_issuer(
         // A stored pattern that no longer parses is skipped rather than
         // loosely re-interpreted: guessing what it meant would be guessing at
         // who is trusted.
-        let Ok(subject) = SubjectPattern::parse(&row.subject) else {
-            tracing::error!(policy = %row.id, "trust policy has an unparseable subject; ignoring");
-            continue;
+        let subject = match SubjectPattern::parse(&row.subject) {
+            Ok(subject) => subject,
+            Err(reason) => {
+                tracing::error!(
+                    policy = %row.id,
+                    %reason,
+                    "trust policy's subject is no longer accepted; it matches nothing"
+                );
+                continue;
+            }
         };
         out.push(TrustPolicy {
             id: row.id,
@@ -565,6 +574,7 @@ pub async fn create_policy(
     }
 
     tx.commit().await?;
+    record(db, ctx, AuditAction::TrustPolicyCreated).await;
 
     Ok(TrustPolicy {
         id: row.id,
@@ -581,7 +591,45 @@ pub async fn create_policy(
     })
 }
 
-pub async fn list_policies(db: &Database, ctx: &OrgContext) -> Result<Vec<TrustPolicy>, AppError> {
+/// A policy as stored, for the settings page.
+///
+/// `refused` explains a subject that no longer passes [`SubjectPattern::parse`]:
+/// one registered before a rule tightened, such as `repo:*`. The exchange skips
+/// it, so it matches nothing; listing it with the reason is how its owner finds
+/// out, where dropping it from the list would make a working CI job stop for no
+/// visible reason.
+#[derive(Debug, Clone)]
+pub struct StoredPolicy {
+    pub id: Uuid,
+    pub name: String,
+    pub issuer: String,
+    pub subject: String,
+    pub audience: String,
+    pub scopes: Vec<Scope>,
+    pub ttl_seconds: i64,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub last_used_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub refused: Option<String>,
+}
+
+impl From<TrustPolicy> for StoredPolicy {
+    fn from(policy: TrustPolicy) -> Self {
+        Self {
+            id: policy.id,
+            name: policy.name,
+            issuer: policy.issuer,
+            subject: policy.subject.as_str().to_string(),
+            audience: policy.audience,
+            scopes: policy.scopes,
+            ttl_seconds: policy.ttl_seconds,
+            created_at: policy.created_at,
+            last_used_at: policy.last_used_at,
+            refused: None,
+        }
+    }
+}
+
+pub async fn list_policies(db: &Database, ctx: &OrgContext) -> Result<Vec<StoredPolicy>, AppError> {
     let rows = sqlx::query!(
         r#"SELECT id, org_id, name, issuer, subject, audience, ttl_seconds,
                   created_at as "created_at: Ts", created_by,
@@ -594,20 +642,18 @@ pub async fn list_policies(db: &Database, ctx: &OrgContext) -> Result<Vec<TrustP
 
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        let Ok(subject) = SubjectPattern::parse(&row.subject) else {
-            continue;
-        };
-        out.push(TrustPolicy {
+        out.push(StoredPolicy {
             id: row.id,
-            org_id: row.org_id,
             name: row.name,
             issuer: row.issuer,
-            subject,
+            refused: SubjectPattern::parse(&row.subject)
+                .err()
+                .map(|e| e.to_string()),
+            subject: row.subject,
             audience: row.audience,
             scopes: scopes_for(db, row.id).await?,
             ttl_seconds: row.ttl_seconds,
             created_at: row.created_at,
-            created_by: row.created_by,
             last_used_at: row.last_used_at,
         });
     }
@@ -652,9 +698,29 @@ pub async fn delete_policy(
         return Err(AppError::NotFound);
     }
     tx.commit().await?;
+    record(db, ctx, AuditAction::TrustPolicyDeleted).await;
 
     tracing::info!(policy = %policy_id, revoked, "deleted a trust policy and revoked what it issued");
     Ok(())
+}
+
+/// Written here rather than by each caller, so the dashboard and MCP cannot
+/// change a trust policy unrecorded.
+async fn record(db: &Database, ctx: &OrgContext, action: AuditAction) {
+    audit::record(
+        db,
+        audit::Record {
+            org_id: ctx.org_id(),
+            actor: Principal::User(ctx.user_id()),
+            action,
+            project_id: None,
+            environment_id: None,
+            secret_key: None,
+            secret_version: None,
+            source_ip: None,
+        },
+    )
+    .await;
 }
 
 fn truncate(value: &str, max: usize) -> String {
@@ -1021,6 +1087,430 @@ mod tests {
                 Err(AppError::Unauthorized)
             ),
             "a neighbouring repository must not be admitted by a `:*` policy"
+        );
+    }
+
+    impl FakeProvider {
+        /// Signs whatever claims it is given.
+        fn sign(&self, claims: &serde_json::Value) -> String {
+            let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+            header.kid = Some(self.kid.clone());
+            jsonwebtoken::encode(&header, claims, &self.encoding).expect("sign")
+        }
+    }
+
+    /// A projected service account token as a k3s API server mints it: `aud`
+    /// is a list, `nbf` is set, and a `kubernetes.io` object names the pod.
+    fn service_account_claims(
+        issuer: &str,
+        subject: &str,
+        audiences: &[&str],
+        not_before: i64,
+    ) -> serde_json::Value {
+        let now = chrono::Utc::now().timestamp();
+        serde_json::json!({
+            "iss": issuer,
+            "sub": subject,
+            "aud": audiences,
+            "exp": now + 600,
+            "iat": now,
+            "nbf": now + not_before,
+            "jti": Uuid::new_v4().to_string(),
+            "kubernetes.io": {
+                "namespace": "smiet",
+                "node": {"name": "worker-1", "uid": Uuid::new_v4().to_string()},
+                "pod": {"name": "enveil-sync-29000000-abcde", "uid": Uuid::new_v4().to_string()},
+                "serviceaccount": {"name": "enveil-sync", "uid": Uuid::new_v4().to_string()},
+            },
+        })
+    }
+
+    #[sqlx::test]
+    async fn a_kubernetes_service_account_token_is_exchanged(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let provider = provider("k8s-key").await;
+        let subject = "system:serviceaccount:smiet:enveil-sync";
+        let audience = "https://enveil.example";
+        let (_, _, org) = policy_for(&db, &provider.issuer, subject, audience).await;
+        let jwks = JwksCache::unguarded();
+
+        // `aud` is a list that names enveil among others.
+        let token = provider.sign(&service_account_claims(
+            &provider.issuer,
+            subject,
+            &["https://kubernetes.default.svc.cluster.local", audience],
+            0,
+        ));
+        let minted = exchange(&db, &jwks, &org, &token).await.unwrap();
+        assert_eq!(minted.identity.name, subject);
+        assert!(minted.identity.expires_at.is_some());
+
+        // The same file read again by a second process is a replay.
+        assert!(matches!(
+            exchange(&db, &jwks, &org, &token).await,
+            Err(AppError::Unauthorized)
+        ));
+
+        let refused = [
+            // Minted for the API server only.
+            service_account_claims(
+                &provider.issuer,
+                subject,
+                &["https://kubernetes.default.svc.cluster.local"],
+                0,
+            ),
+            // Not valid yet, beyond the clock-skew leeway.
+            service_account_claims(&provider.issuer, subject, &[audience], 600),
+            // Another service account in the same namespace.
+            service_account_claims(
+                &provider.issuer,
+                "system:serviceaccount:smiet:default",
+                &[audience],
+                0,
+            ),
+        ];
+        for claims in refused {
+            assert!(
+                matches!(
+                    exchange(&db, &jwks, &org, &provider.sign(&claims)).await,
+                    Err(AppError::Unauthorized)
+                ),
+                "{claims} must be refused"
+            );
+        }
+    }
+
+    #[sqlx::test]
+    async fn a_namespace_wildcard_admits_only_that_namespace(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let provider = provider("k8s-key").await;
+        let audience = "https://enveil.example";
+        let (_, _, org) = policy_for(
+            &db,
+            &provider.issuer,
+            "system:serviceaccount:smiet:*",
+            audience,
+        )
+        .await;
+        let jwks = JwksCache::unguarded();
+
+        let inside = service_account_claims(
+            &provider.issuer,
+            "system:serviceaccount:smiet:enveil-sync",
+            &[audience],
+            0,
+        );
+        assert!(
+            exchange(&db, &jwks, &org, &provider.sign(&inside))
+                .await
+                .is_ok()
+        );
+
+        // A namespace whose name merely starts the same way.
+        let neighbour = service_account_claims(
+            &provider.issuer,
+            "system:serviceaccount:smiet-staging:enveil-sync",
+            &[audience],
+            0,
+        );
+        assert!(matches!(
+            exchange(&db, &jwks, &org, &provider.sign(&neighbour)).await,
+            Err(AppError::Unauthorized)
+        ));
+    }
+
+    #[sqlx::test]
+    async fn a_policy_for_one_environment_reaches_only_that_environment(pool: PgPool) {
+        use crate::server::mcp::{EnvironmentInput, McpTools};
+        use crate::server::test_support::{TEST_MASTER_KEY, test_state};
+        use crate::server::{api_v1, secret};
+        use enveil_core::identity::Principal;
+
+        let db = Database::from_pool(pool);
+        let provider = provider("k8s-key").await;
+        let user = seed_user(&db, "owner").await;
+        let organization = org::create_personal(&db, user, "owner@example.test")
+            .await
+            .unwrap();
+        let ctx = OrgContext::resolve(&db, user, organization.id)
+            .await
+            .unwrap();
+        let project = project::create(&db, &ctx, "Smiet", None, &TEST_MASTER_KEY)
+            .await
+            .unwrap();
+        let environments = project::environments(&db, &ctx, project.id).await.unwrap();
+        let id_of = |slug: &str| environments.iter().find(|e| e.slug == slug).unwrap().id;
+        for (slug, value) in [("dev", "dev-only-value"), ("prod", "prod-value")] {
+            secret::set(
+                &db,
+                &ctx,
+                Principal::User(user),
+                project.id,
+                id_of(slug),
+                "API_KEY",
+                value,
+                &TEST_MASTER_KEY,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+
+        // Registered through the same path the settings page uses, then
+        // listed back: the stored policy keeps its one environment.
+        let prod_only = [Scope {
+            project_id: project.id,
+            environment_id: Some(id_of("prod")),
+            capability: Capability::Read,
+        }];
+        create_policy(
+            &db,
+            &ctx,
+            "smiet sync",
+            "https://k8s.example",
+            "system:serviceaccount:smiet:enveil-sync",
+            "https://enveil.example",
+            &prod_only,
+            None,
+        )
+        .await
+        .unwrap();
+        let listed = list_policies(&db, &ctx).await.unwrap();
+        assert_eq!(listed[0].scopes, prod_only);
+        assert_eq!(listed[0].refused, None);
+
+        // The same scope under the fake provider's issuer, which
+        // `create_policy` would refuse for being plain http.
+        sqlx::query("UPDATE oidc_trust_policies SET issuer = $1 WHERE org_id = $2")
+            .bind(&provider.issuer)
+            .bind(organization.id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let token = provider.sign(&service_account_claims(
+            &provider.issuer,
+            "system:serviceaccount:smiet:enveil-sync",
+            &["https://enveil.example"],
+            0,
+        ));
+        let minted = exchange(&db, &JwksCache::unguarded(), &organization.slug, &token)
+            .await
+            .unwrap();
+        assert_eq!(minted.identity.scopes, prod_only);
+
+        // The token API: prod exports, dev is refused without a value.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!(
+            "http://{}/api/v1/projects/{}/environments",
+            listener.local_addr().unwrap(),
+            project.slug
+        );
+        let router = api_v1::router(test_state(db.clone()), false);
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let http = reqwest::Client::new();
+        let export = |environment: &str| {
+            http.get(format!("{base}/{environment}/export"))
+                .bearer_auth(&minted.token)
+                .send()
+        };
+        let prod = export("prod").await.unwrap();
+        assert_eq!(prod.status(), 200);
+        assert!(prod.text().await.unwrap().contains("API_KEY=prod-value"));
+        let dev = export("dev").await.unwrap();
+        assert!(!dev.status().is_success(), "{}", dev.status());
+        assert!(!dev.text().await.unwrap().contains("dev-only-value"));
+
+        // MCP reaches secrets through the same check.
+        let tools = McpTools::new(test_state(db.clone()));
+        let parts = || {
+            axum::http::Request::builder()
+                .header("authorization", format!("Bearer {}", minted.token))
+                .body(())
+                .unwrap()
+                .into_parts()
+                .0
+        };
+        let call = |environment: &str| {
+            tools.export_environment(
+                rmcp::handler::server::tool::Extension(parts()),
+                rmcp::handler::server::wrapper::Parameters(EnvironmentInput {
+                    project: project.slug.clone(),
+                    environment: environment.to_string(),
+                }),
+            )
+        };
+        assert!(call("prod").await.is_ok());
+        let refused = call("dev").await.unwrap_err();
+        assert!(!format!("{refused:?}").contains("dev-only-value"));
+    }
+
+    #[sqlx::test]
+    async fn mcp_registers_a_policy_through_the_dashboards_path(pool: PgPool) {
+        use crate::models::org::Role;
+        use crate::server::api_key;
+        use crate::server::mcp::{McpTools, TrustPolicyInput};
+        use crate::server::test_support::{TEST_MASTER_KEY, test_state};
+        use rmcp::handler::server::tool::Extension;
+        use rmcp::handler::server::wrapper::Parameters;
+
+        let db = Database::from_pool(pool);
+        let owner = seed_user(&db, "owner").await;
+        let member = seed_user(&db, "member").await;
+        // The owner's personal organization exists too, so a policy landing
+        // there instead of in the team the key was minted for is caught.
+        let personal = org::create_personal(&db, owner, "owner@example.test")
+            .await
+            .unwrap();
+        let team = org::create(&db, owner, "Acme").await.unwrap();
+        org::add_member(&db, team.id, member, Role::Member)
+            .await
+            .unwrap();
+        let owner_ctx = OrgContext::resolve(&db, owner, team.id).await.unwrap();
+        let member_ctx = OrgContext::resolve(&db, member, team.id).await.unwrap();
+        let project = project::create(&db, &owner_ctx, "Smiet", None, &TEST_MASTER_KEY)
+            .await
+            .unwrap();
+        let prod = project::environments(&db, &owner_ctx, project.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|e| e.slug == "prod")
+            .unwrap()
+            .id;
+        let (owner_key, _) = api_key::create(&db, &owner_ctx, "agent").await.unwrap();
+        let (member_key, _) = api_key::create(&db, &member_ctx, "agent").await.unwrap();
+
+        let tools = McpTools::new(test_state(db.clone()));
+        let parts = |token: &str| {
+            axum::http::Request::builder()
+                .header("authorization", format!("Bearer {token}"))
+                .body(())
+                .unwrap()
+                .into_parts()
+                .0
+        };
+        let create = |token: &str, subject: &str| {
+            tools.trust_policy_create(
+                Extension(parts(token)),
+                Parameters(TrustPolicyInput {
+                    issuer: "https://k8s.example".to_string(),
+                    subject: subject.to_string(),
+                    audience: "https://enveil.example".to_string(),
+                    project: project.slug.clone(),
+                    environment: Some("prod".to_string()),
+                    access: None,
+                    name: None,
+                }),
+            )
+        };
+
+        // A member may not register one: it is a standing grant.
+        let refused = create(&member_key, "system:serviceaccount:smiet:enveil-sync")
+            .await
+            .unwrap_err();
+        assert!(format!("{refused:?}").contains("admin"), "{refused:?}");
+        // Nor may an owner register a wildcard that names no owner.
+        assert!(create(&owner_key, "system:serviceaccount:*").await.is_err());
+        assert!(list_policies(&db, &owner_ctx).await.unwrap().is_empty());
+
+        create(&owner_key, "system:serviceaccount:smiet:enveil-sync")
+            .await
+            .unwrap();
+        let listed = list_policies(&db, &owner_ctx).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            listed[0].scopes,
+            [Scope {
+                project_id: project.id,
+                environment_id: Some(prod),
+                capability: Capability::Read,
+            }]
+        );
+        let personal_ctx = OrgContext::resolve(&db, owner, personal.id).await.unwrap();
+        assert!(list_policies(&db, &personal_ctx).await.unwrap().is_empty());
+
+        // Recorded in the team's trail, once: refusals write nothing.
+        let recorded: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE org_id = $1 AND action = 'trust_policy_created'",
+        )
+        .bind(team.id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(recorded, 1);
+
+        // Any member can see it, with the environment by slug.
+        let shown = tools
+            .trust_policy_list(Extension(parts(&member_key)))
+            .await
+            .unwrap();
+        let shown = serde_json::to_string(&shown).unwrap();
+        assert!(
+            shown.contains(&format!("read on {}/prod", project.slug)),
+            "{shown}"
+        );
+        assert!(shown.contains("refused: no"), "{shown}");
+    }
+
+    #[sqlx::test]
+    async fn a_policy_naming_only_the_kind_of_subject_is_refused(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let provider = provider("k8s-key").await;
+        let (ctx, _, org) = policy_for(
+            &db,
+            &provider.issuer,
+            "system:serviceaccount:smiet:enveil-sync",
+            "https://enveil.example",
+        )
+        .await;
+        let scopes = scopes_for(&db, list_policies(&db, &ctx).await.unwrap()[0].id)
+            .await
+            .unwrap();
+
+        for subject in ["repo:*", "system:serviceaccount:*", "system:*"] {
+            let result = create_policy(
+                &db,
+                &ctx,
+                "too broad",
+                "https://k8s.example",
+                subject,
+                "https://enveil.example",
+                &scopes,
+                None,
+            )
+            .await;
+            assert!(
+                matches!(result, Err(AppError::Validation(_))),
+                "{subject} must be refused"
+            );
+        }
+
+        // One stored before the rule existed: it matches nothing now, and the
+        // listing says why instead of hiding it.
+        sqlx::query("UPDATE oidc_trust_policies SET subject = 'system:serviceaccount:*'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let token = provider.sign(&service_account_claims(
+            &provider.issuer,
+            "system:serviceaccount:smiet:enveil-sync",
+            &["https://enveil.example"],
+            0,
+        ));
+        assert!(matches!(
+            exchange(&db, &JwksCache::unguarded(), &org, &token).await,
+            Err(AppError::Unauthorized)
+        ));
+        let listed = list_policies(&db, &ctx).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].subject, "system:serviceaccount:*");
+        assert!(
+            listed[0]
+                .refused
+                .as_deref()
+                .is_some_and(|reason| reason.contains("kind of subject")),
+            "{:?}",
+            listed[0].refused
         );
     }
 

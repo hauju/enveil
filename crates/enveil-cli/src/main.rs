@@ -10,6 +10,7 @@ mod client;
 mod config;
 mod dotenv;
 mod keychain;
+mod kube;
 mod login;
 mod run;
 
@@ -136,7 +137,24 @@ enum Command {
         #[arg(long, value_name = "on|off", value_parser = clap::builder::BoolishValueParser::new())]
         approval: Option<bool>,
     },
-    /// Delete a secret from the environment (recoverable for 30 days via `undelete`).
+    /// Make a key a link to a value in another project.
+    ///
+    /// Reading KEY in this environment then returns the source's current
+    /// value, so a credential several apps use is stored and rotated once.
+    /// `delete` removes the link and leaves the source alone. Admins and
+    /// owners only, with a person's login.
+    Link {
+        key: String,
+        /// The source, e.g. `shared`, `shared/prod` or `shared/prod:SMTP_PASS`.
+        /// The environment and key default to this environment and KEY.
+        #[arg(long, value_name = "PROJECT[/ENV][:KEY]", value_parser = link_source_arg)]
+        from: LinkSource,
+        /// If KEY holds its own value here, archive it and link in one step,
+        /// so nothing reading the environment sees the key missing.
+        #[arg(long)]
+        replace: bool,
+    },
+    /// Delete a value (recoverable for 30 days via `undelete`) or remove a link.
     Delete { key: String },
     /// List recently deleted secrets in the environment. Values are not fetched.
     Deleted,
@@ -213,6 +231,25 @@ enum Command {
         /// The command, after `--`.
         #[arg(trailing_var_arg = true, required = true)]
         argv: Vec<String>,
+    },
+    /// Write the environment into a Kubernetes Secret, from inside a pod.
+    ///
+    /// Uses the pod's own service account and namespace. The Secret must
+    /// already exist; afterwards it holds exactly the environment's keys, so
+    /// keys the environment lacks are removed. An empty environment is refused,
+    /// and nothing is written when nothing changed. Only key names are
+    /// printed.
+    K8sSync {
+        /// Name of the Secret in the pod's namespace.
+        #[arg(long)]
+        secret: String,
+        /// Deployment to roll once for each new version of the Secret.
+        #[arg(long, value_name = "DEPLOYMENT")]
+        restart: Option<String>,
+        /// Report which keys would change, and whether the Deployment would
+        /// roll, without writing either.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Mint or revoke a machine identity for an agent or a CI job.
     ///
@@ -584,6 +621,9 @@ async fn dispatch() -> Result<()> {
             }
             for secret in secrets {
                 let mut line = secret.key;
+                if let Some(source) = secret.link {
+                    line.push_str(&format!("  ⇠ linked to {source}"));
+                }
                 if !secret.proxy_hosts.is_empty() {
                     line.push_str(&format!("  → {}", secret.proxy_hosts.join(", ")));
                     if secret.proxy_approval {
@@ -683,6 +723,26 @@ async fn dispatch() -> Result<()> {
             }
         }
 
+        Command::Link { key, from, replace } => {
+            client
+                .link(
+                    project,
+                    &environment,
+                    &key,
+                    &from.project,
+                    from.environment.as_deref(),
+                    from.key.as_deref(),
+                    replace,
+                )
+                .await?;
+            println!(
+                "Linked {key} in {project}/{environment} to {}/{}:{}.",
+                from.project,
+                from.environment.as_deref().unwrap_or(&environment),
+                from.key.as_deref().unwrap_or(&key)
+            );
+        }
+
         Command::Delete { key } => match client.delete(project, &environment, &key).await? {
             Some(days) => println!(
                 "Deleted {key} from {project}/{environment} (recoverable for {days} days via `enveil undelete {key}`)."
@@ -738,6 +798,48 @@ async fn dispatch() -> Result<()> {
                 .rollback(project, &environment, &key, version)
                 .await?;
             println!("Restored {key} in {project}/{environment} from v{version} as v{restored}.");
+        }
+
+        Command::K8sSync {
+            secret,
+            restart,
+            dry_run,
+        } => {
+            let kube = kube::Kube::in_cluster()?;
+            let values = client.export(project, &environment).await?;
+            let report = kube::sync(&kube, &secret, &values, restart.as_deref(), dry_run).await?;
+            let target = format!("{}/{secret}", kube.namespace());
+            let past = |done: &str, planned: &str| {
+                if dry_run {
+                    format!("would {planned}")
+                } else {
+                    done.to_string()
+                }
+            };
+            for (label, keys) in [
+                (past("added", "add"), &report.added),
+                (past("changed", "change"), &report.changed),
+                (past("removed", "remove"), &report.removed),
+            ] {
+                for key in keys {
+                    println!("{label} {key}");
+                }
+            }
+            if report.unchanged() {
+                println!("{target} already matches {project}/{environment}.");
+            } else {
+                println!(
+                    "{} {target} from {project}/{environment}: {} key(s).",
+                    past("Wrote", "Would write"),
+                    values.len()
+                );
+            }
+            if let (Some(deployment), true) = (&restart, report.restarted) {
+                println!(
+                    "{} deployment/{deployment}.",
+                    past("Restarted", "Would restart")
+                );
+            }
         }
 
         Command::Pull { out, force } => {
@@ -1280,6 +1382,9 @@ fn render_whoami(whoami: &client::Whoami) -> String {
     }
     out.push('\n');
     out.push_str(&format!("org: {} ({})\n", whoami.org.name, whoami.org.id));
+    if let Some(slug) = &whoami.org.slug {
+        out.push_str(&format!("org slug: {slug}\n"));
+    }
     if let Some(role) = &whoami.role {
         out.push_str(&format!("role: {role}\n"));
     }
@@ -1312,6 +1417,41 @@ fn render_whoami(whoami: &client::Whoami) -> String {
 /// `--expires`, against the clock now.
 fn expiry_arg(input: &str) -> Result<DateTime<Utc>, String> {
     parse_expiry(input, Utc::now())
+}
+
+/// Where `link --from` points; unset parts default to the linking ones.
+#[derive(Debug, Clone, PartialEq)]
+struct LinkSource {
+    project: String,
+    environment: Option<String>,
+    key: Option<String>,
+}
+
+/// `--from`: `PROJECT`, `PROJECT/ENV`, `PROJECT:KEY` or `PROJECT/ENV:KEY`.
+fn link_source_arg(input: &str) -> Result<LinkSource, String> {
+    let (rest, key) = match input.split_once(':') {
+        Some((rest, key)) => (rest, Some(key)),
+        None => (input, None),
+    };
+    let (project, environment) = match rest.split_once('/') {
+        Some((project, environment)) => (project, Some(environment)),
+        None => (rest, None),
+    };
+    let part = |p: Option<&str>| p.map(str::trim).map(str::to_string);
+    let source = LinkSource {
+        project: project.trim().to_string(),
+        environment: part(environment),
+        key: part(key),
+    };
+    if source.project.is_empty()
+        || source.environment.as_deref() == Some("")
+        || source.key.as_deref() == Some("")
+    {
+        return Err(format!(
+            "expected PROJECT[/ENV][:KEY] like shared/prod:SMTP_PASSWORD, got {input:?}"
+        ));
+    }
+    Ok(source)
 }
 
 /// `--budget`: reads per minute and per hour, as `60/600`.
@@ -1417,12 +1557,37 @@ fn warn_if_unignored(written: &std::path::Path, config_path: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::{
-        AGENT_NOTES, HostsJson, append_agent_notes, budget_arg, failure_code, has_proxy_scope,
-        import_target, is_template, parse_expiry, render_environment, render_example,
-        render_whoami, write_private,
+        AGENT_NOTES, HostsJson, LinkSource, append_agent_notes, budget_arg, failure_code,
+        has_proxy_scope, import_target, is_template, link_source_arg, parse_expiry,
+        render_environment, render_example, render_whoami, write_private,
     };
     use crate::client::{ApiError, Environment, Whoami};
     use crate::login::LoginNeeded;
+
+    #[test]
+    fn a_link_source_defaults_what_it_leaves_out() {
+        let source = |project: &str, environment: Option<&str>, key: Option<&str>| LinkSource {
+            project: project.into(),
+            environment: environment.map(Into::into),
+            key: key.map(Into::into),
+        };
+        assert_eq!(link_source_arg("shared"), Ok(source("shared", None, None)));
+        assert_eq!(
+            link_source_arg("shared/prod"),
+            Ok(source("shared", Some("prod"), None))
+        );
+        assert_eq!(
+            link_source_arg("shared:SMTP_PASS"),
+            Ok(source("shared", None, Some("SMTP_PASS")))
+        );
+        assert_eq!(
+            link_source_arg("shared/prod:SMTP_PASS"),
+            Ok(source("shared", Some("prod"), Some("SMTP_PASS")))
+        );
+        for bad in ["", "/prod", "shared/", "shared:", "shared/prod:"] {
+            assert!(link_source_arg(bad).is_err(), "{bad:?} was accepted");
+        }
+    }
 
     #[test]
     fn a_budget_is_two_positive_counts() {
@@ -1571,7 +1736,7 @@ mod tests {
         let whoami: Whoami = serde_json::from_value(serde_json::json!({
             "kind": "user", "id": "u1", "email": "dev@example.test", "name": null,
             "via": "oauth", "oauth_client": "oc_abc", "role": "Owner",
-            "org": { "id": "o1", "name": "Acme" },
+            "org": { "id": "o1", "name": "Acme", "slug": "acme" },
             "scopes": null, "expires_at": null, "read_limits": null
         }))
         .unwrap();
@@ -1580,6 +1745,7 @@ mod tests {
             "user dev@example.test (u1)\n\
              via: oauth (client oc_abc)\n\
              org: Acme (o1)\n\
+             org slug: acme\n\
              role: Owner\n"
         );
     }

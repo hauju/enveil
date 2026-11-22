@@ -57,8 +57,19 @@ pub async fn manifest(
         Ok(secrets) => Json(
             secrets
                 .into_iter()
-                .filter(|s| s.set_in.contains(&environment.id) && !s.proxy_hosts.is_empty())
-                .map(|s| serde_json::json!({"key": s.key, "proxy_hosts": s.proxy_hosts}))
+                .filter_map(|s| {
+                    // A link is proxied to its source's hosts.
+                    let hosts = if s.set_in.contains(&environment.id) {
+                        s.proxy_hosts
+                    } else {
+                        s.links
+                            .into_iter()
+                            .find(|l| l.environment_id == environment.id)?
+                            .proxy_hosts
+                    };
+                    (!hosts.is_empty())
+                        .then(|| serde_json::json!({"key": s.key, "proxy_hosts": hosts}))
+                })
                 .collect::<Vec<_>>(),
         )
         .into_response(),

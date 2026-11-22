@@ -17,7 +17,7 @@ In the dashboard, open **Identities** and expand **CI federation**. Registering 
 | Issuer | `https://token.actions.githubusercontent.com` (prefilled). Must be https. |
 | Subject | Which workflows are trusted, from the token's `sub` claim. See below. |
 | Audience | The server URL, e.g. `https://enveil.oxidt.com`. The CLI requests exactly that, without a trailing slash. A token minted for another service carries another audience and is refused. |
-| Project | The project the minted identity may use, in every environment. |
+| Project, environment | The project the minted identity may use: every environment (the default, current and future ones), or just one, such as `prod`. An identity scoped to one environment is refused everywhere else. |
 | Capability | `Proxy only`, `Read` or `Read and write`. Pick the least the job needs. |
 
 Identities minted from a dashboard policy live 15 minutes.
@@ -29,7 +29,7 @@ GitHub subjects look like `repo:acme/api:ref:refs/heads/main`, `repo:acme/api:en
 - **An exact subject.** Only that branch, environment or event.
 - **A prefix ending in `:*`.** `repo:acme/api:*` covers every branch, tag and environment of that one repository.
 
-The wildcard must come right after a `:`. `repo:acme/api*` is refused because it would also match `repo:acme/api-staging`: a different repository, possibly with different people allowed to push to it. A `*` anywhere else, or a bare `*` or `:*`, is refused too.
+The wildcard must come right after a `:`. `repo:acme/api*` is refused because it would also match `repo:acme/api-staging`: a different repository, possibly with different people allowed to push to it. A `*` anywhere else, or a bare `*` or `:*`, is refused too. So is a wildcard right after the kind of subject, such as `repo:*`: it names no owner and would admit every repository on GitHub. The same holds for `project_path:*`, `organization:*` and `system:serviceaccount:*`. A policy registered before this rule matches nothing; the dashboard marks it and says why, so remove it and add a narrower one.
 
 Prefer the narrowest subject that works. `repo:acme/api:environment:production` together with a GitHub environment's protection rules means only an approved deployment gets production secrets.
 

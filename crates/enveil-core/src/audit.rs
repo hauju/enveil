@@ -33,6 +33,14 @@ pub enum AuditAction {
     /// for an agent was switched. Recorded because switching it off lets every
     /// agent with proxy access use the key unasked.
     SecretProxyApprovalChanged,
+    /// A key in one environment was linked to a value in another project, or
+    /// the link was pointed elsewhere. Recorded because a link is a standing
+    /// grant: whoever may read the environment now reads the source's value.
+    /// When the link replaced the key's own value, the event's version is
+    /// that value's, now archived.
+    SecretLinked,
+    /// A link was removed. The source value is untouched.
+    SecretUnlinked,
     /// An agent asked to use a secret that needs approval, and a request now
     /// waits for a person.
     ProxyApprovalRequested,
@@ -56,6 +64,10 @@ pub enum AuditAction {
     IdentityRevoked,
     /// An identity was refused a read because it was over its budget.
     IdentityThrottled,
+    /// A federated trust policy was registered or withdrawn. Recorded because
+    /// a policy is a standing grant to whoever controls a matching workflow.
+    TrustPolicyCreated,
+    TrustPolicyDeleted,
 }
 
 impl AuditAction {
@@ -71,6 +83,8 @@ impl AuditAction {
             Self::SecretProxyHostsChanged => "secret_proxy_hosts_changed",
             Self::SecretExpiryChanged => "secret_expiry_changed",
             Self::SecretProxyApprovalChanged => "secret_proxy_approval_changed",
+            Self::SecretLinked => "secret_linked",
+            Self::SecretUnlinked => "secret_unlinked",
             Self::ProxyApprovalRequested => "proxy_approval_requested",
             Self::ProxyApprovalGranted => "proxy_approval_granted",
             Self::ProxyApprovalDenied => "proxy_approval_denied",
@@ -85,6 +99,8 @@ impl AuditAction {
             Self::IdentityCreated => "identity_created",
             Self::IdentityRevoked => "identity_revoked",
             Self::IdentityThrottled => "identity_throttled",
+            Self::TrustPolicyCreated => "trust_policy_created",
+            Self::TrustPolicyDeleted => "trust_policy_deleted",
         }
     }
 
@@ -99,6 +115,8 @@ impl AuditAction {
             "secret_proxy_hosts_changed" => Self::SecretProxyHostsChanged,
             "secret_expiry_changed" => Self::SecretExpiryChanged,
             "secret_proxy_approval_changed" => Self::SecretProxyApprovalChanged,
+            "secret_linked" => Self::SecretLinked,
+            "secret_unlinked" => Self::SecretUnlinked,
             "proxy_approval_requested" => Self::ProxyApprovalRequested,
             "proxy_approval_granted" => Self::ProxyApprovalGranted,
             "proxy_approval_denied" => Self::ProxyApprovalDenied,
@@ -113,6 +131,8 @@ impl AuditAction {
             "identity_created" => Self::IdentityCreated,
             "identity_revoked" => Self::IdentityRevoked,
             "identity_throttled" => Self::IdentityThrottled,
+            "trust_policy_created" => Self::TrustPolicyCreated,
+            "trust_policy_deleted" => Self::TrustPolicyDeleted,
             _ => return None,
         })
     }
@@ -163,6 +183,8 @@ mod tests {
             AuditAction::SecretProxyHostsChanged,
             AuditAction::SecretExpiryChanged,
             AuditAction::SecretProxyApprovalChanged,
+            AuditAction::SecretLinked,
+            AuditAction::SecretUnlinked,
             AuditAction::ProxyApprovalRequested,
             AuditAction::ProxyApprovalGranted,
             AuditAction::ProxyApprovalDenied,
@@ -177,6 +199,8 @@ mod tests {
             AuditAction::IdentityCreated,
             AuditAction::IdentityRevoked,
             AuditAction::IdentityThrottled,
+            AuditAction::TrustPolicyCreated,
+            AuditAction::TrustPolicyDeleted,
         ] {
             assert_eq!(AuditAction::from_db_str(action.as_db_str()), Some(action));
         }

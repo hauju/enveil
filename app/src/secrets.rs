@@ -54,6 +54,16 @@ pub struct SecretInfo {
     pub proxy_approval: bool,
     /// RFC 3339, when the credential lapses.
     pub expires_at: Option<String>,
+    /// Environments where the key is a link to a value in another project.
+    pub links: Vec<LinkInfo>,
+}
+
+/// One environment where a key is a link. Never the value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkInfo {
+    pub environment_id: String,
+    /// `project/environment:KEY`, where reads take the value from.
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -290,6 +300,14 @@ pub async fn list_secrets(
             proxy_hosts: s.proxy_hosts,
             proxy_approval: s.proxy_approval,
             expires_at: s.expires_at.map(|t| t.to_rfc3339()),
+            links: s
+                .links
+                .iter()
+                .map(|l| LinkInfo {
+                    environment_id: l.environment_id.to_string(),
+                    source: l.source(),
+                })
+                .collect(),
         })
         .collect())
 }
@@ -664,6 +682,10 @@ pub struct ScopeInput {
     pub project_id: String,
     /// `None` grants every environment in the project.
     pub environment_id: Option<String>,
+    /// The environment's slug, filled in when a scope is listed so the page
+    /// can say which one; ignored on input.
+    #[serde(default)]
+    pub environment: Option<String>,
     /// "read" or "write".
     pub capability: String,
 }
@@ -705,6 +727,7 @@ fn to_identity_info(identity: enveil_core::identity::MachineIdentity) -> Identit
             .map(|scope| ScopeInput {
                 project_id: scope.project_id.to_string(),
                 environment_id: scope.environment_id.map(|id| id.to_string()),
+                environment: None,
                 capability: match scope.capability {
                     enveil_core::identity::Capability::Proxy => "proxy".to_string(),
                     enveil_core::identity::Capability::Read => "read".to_string(),
@@ -782,7 +805,38 @@ pub async fn create_identity(
 pub async fn list_identities(org_id: Option<String>) -> Result<Vec<IdentityInfo>, ServerFnError> {
     let (state, ctx) = caller_org(session, org_id).await?;
     let identities = crate::server::machine_identity::list(&state.db, &ctx).await?;
-    Ok(identities.into_iter().map(to_identity_info).collect())
+    let mut identities: Vec<IdentityInfo> = identities.into_iter().map(to_identity_info).collect();
+    name_environments(
+        &state.db,
+        &ctx,
+        identities.iter_mut().flat_map(|i| i.scopes.iter_mut()),
+    )
+    .await?;
+    Ok(identities)
+}
+
+/// Fill in each scope's environment slug: "read on smiet/prod" is what someone
+/// deciding whether to revoke a credential can recognise; an id is not.
+#[cfg(feature = "server")]
+async fn name_environments<'a>(
+    db: &crate::server::db::Database,
+    ctx: &crate::server::org_context::OrgContext,
+    scopes: impl Iterator<Item = &'a mut ScopeInput>,
+) -> Result<(), ServerFnError> {
+    let mut slugs = std::collections::HashMap::<String, String>::new();
+    for scope in scopes {
+        let Some(environment_id) = scope.environment_id.clone() else {
+            continue;
+        };
+        if !slugs.contains_key(&environment_id) {
+            let project_id = parse_id("project id", &scope.project_id)?;
+            for environment in crate::server::project::environments(db, ctx, project_id).await? {
+                slugs.insert(environment.id.to_string(), environment.slug);
+            }
+        }
+        scope.environment = slugs.get(&environment_id).cloned();
+    }
+    Ok(())
 }
 
 #[post("/api/identities/revoke", session: auth::UserSession)]
@@ -812,15 +866,20 @@ pub struct PolicyInfo {
     pub ttl_seconds: i64,
     pub created_at: String,
     pub last_used_at: Option<String>,
+    /// Why the stored subject is no longer accepted, if it is not. Such a
+    /// policy matches nothing until it is replaced.
+    #[serde(default)]
+    pub refused: Option<String>,
 }
 
 #[cfg(feature = "server")]
-fn to_policy_info(policy: enveil_core::oidc::TrustPolicy) -> PolicyInfo {
+fn to_policy_info(policy: crate::server::oidc::StoredPolicy) -> PolicyInfo {
     PolicyInfo {
         id: policy.id.to_string(),
         name: policy.name,
         issuer: policy.issuer,
-        subject: policy.subject.as_str().to_string(),
+        subject: policy.subject,
+        refused: policy.refused,
         audience: policy.audience,
         scopes: policy
             .scopes
@@ -828,6 +887,7 @@ fn to_policy_info(policy: enveil_core::oidc::TrustPolicy) -> PolicyInfo {
             .map(|scope| ScopeInput {
                 project_id: scope.project_id.to_string(),
                 environment_id: scope.environment_id.map(|id| id.to_string()),
+                environment: None,
                 capability: match scope.capability {
                     enveil_core::identity::Capability::Proxy => "proxy".to_string(),
                     enveil_core::identity::Capability::Read => "read".to_string(),
@@ -845,7 +905,14 @@ fn to_policy_info(policy: enveil_core::oidc::TrustPolicy) -> PolicyInfo {
 pub async fn list_policies(org_id: Option<String>) -> Result<Vec<PolicyInfo>, ServerFnError> {
     let (state, ctx) = caller_org(session, org_id).await?;
     let policies = crate::server::oidc::list_policies(&state.db, &ctx).await?;
-    Ok(policies.into_iter().map(to_policy_info).collect())
+    let mut policies: Vec<PolicyInfo> = policies.into_iter().map(to_policy_info).collect();
+    name_environments(
+        &state.db,
+        &ctx,
+        policies.iter_mut().flat_map(|p| p.scopes.iter_mut()),
+    )
+    .await?;
+    Ok(policies)
 }
 
 /// A policy to register. Grouped rather than passed as loose arguments — the
@@ -883,7 +950,7 @@ pub async fn create_policy(
         policy.ttl_seconds,
     )
     .await?;
-    Ok(to_policy_info(created))
+    Ok(to_policy_info(created.into()))
 }
 
 #[post("/api/policies/delete", session: auth::UserSession)]

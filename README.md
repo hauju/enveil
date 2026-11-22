@@ -110,7 +110,9 @@ enveil identity revoke <id>
 Agents reach the same store over MCP. Point an MCP client at `/mcp` with a
 machine identity token; the tools are `whoami`, `list_projects`,
 `list_environments`, `list_secrets`, `get_secret`, `set_secret`,
-`export_environment`, `secret_history` and `rollback_secret`. Tool
+`export_environment`, `secret_history`, `rollback_secret`, `link_secret`,
+`trust_policy_list` and `trust_policy_create`; the last three take a person's
+credential, and creating a link or a policy needs an admin or owner. Tool
 descriptions say which calls disclose credentials and that they are attributed,
 so a model can prefer the ones that do not. A project the identity holds no
 scope for is reported as absent rather than forbidden, so an agent cannot map
@@ -231,10 +233,16 @@ The exchange names its organization, and only that organization's policies are
 matched — another tenant registering a policy for your workflow can neither
 receive its credentials nor block them.
 
-A policy names one issuer, one subject pattern and one audience. Subjects may
-end in `:*` to cover every branch of a repository; an unanchored `repo:acme/api*`
-is refused, because it would also match `repo:acme/api-staging` — a different
-repository with different writers. Deleting a policy revokes every identity it
+A policy names one issuer, one subject pattern, one audience, and what the
+identities it mints may reach: a whole project, or one environment of it.
+Subjects may end in `:*` to cover every branch of a repository; an unanchored
+`repo:acme/api*` is refused, because it would also match
+`repo:acme/api-staging` — a different repository with different writers. So is
+a wildcard straight after the kind of subject (`repo:*`, `project_path:*`,
+`organization:*`, `system:serviceaccount:*`): it names no owner, so it would
+admit every repository on the provider or every namespace in the cluster. A
+policy stored before that rule matches nothing; the settings page marks it and
+says why, so remove it and register a narrower one. Deleting a policy revokes every identity it
 issued, so withdrawing trust is immediate rather than "immediate in fifteen
 minutes".
 
@@ -245,6 +253,94 @@ curl -H "Authorization: Bearer $ENVEIL_TOKEN" \
   https://enveil.example/api/v1/projects/acme-api/environments/prod/export > .env
 ```
 
+### Kubernetes without a stored token
+
+A pod proves who it is the same way: its service account token is an OIDC JWT,
+issued by the cluster with `sub` = `system:serviceaccount:<namespace>:<name>`.
+Point the CLI at a token file instead of letting it mint one:
+
+```sh
+ENVEIL_SERVER=https://enveil.example ENVEIL_ORG=acme \
+ENVEIL_OIDC_TOKEN_FILE=/var/run/secrets/enveil/token \
+  enveil k8s-sync -p smiet -e prod --secret smiet-env --restart smiet
+```
+
+`k8s-sync` exports the environment and writes it into the named Secret in the
+pod's own namespace, with the pod's own service account. Afterwards the Secret
+holds exactly the environment's keys: keys the environment lacks are removed.
+It refuses an empty environment, writes nothing when nothing changed, and only
+ever prints key names. The Secret must already exist (`kubectl create secret
+generic smiet-env`), because a Role can limit `get` and `update` to one Secret
+but not `create`. With `--restart`, the Deployment's pod template gets an
+`enveil/<secret>` annotation holding the Secret's `resourceVersion`, so it
+rolls once per new version, and a restart that failed is retried by the next
+run instead of being forgotten. `--dry-run` lists what would change. Any failure
+exits non-zero and leaves the Secret as it was. A CronJob, its service account
+and a Role limited to that one Secret and Deployment are in
+[`deploy/kubernetes/enveil-sync.yaml`](deploy/kubernetes/enveil-sync.yaml); the
+image is built by [`crates/enveil-cli/Dockerfile`](crates/enveil-cli/Dockerfile).
+
+A value several apps use, an SMTP password or a backup bucket key, can live
+once in a project of its own (by convention one called `shared`) and be linked
+into each app's environment instead of copied:
+
+```sh
+enveil link SMTP_PASSWORD -p smiet -e prod --from shared        # shared/prod:SMTP_PASSWORD
+enveil link MAIL_PASS -p entitle -e prod --from shared/prod:SMTP_PASSWORD
+enveil link SMTP_PASSWORD -p oxidt-mail -e prod --from shared --replace  # had a copy
+```
+
+`--replace` archives a copy the app already held and links in one
+transaction, so a `k8s-sync` running meanwhile never writes the Secret without
+the key; removing the link later keeps that archive for `rollback`.
+
+Reads of the linked key (`get`, `pull`, `run`, `k8s-sync`, the MCP tools, the
+token API) return the source's current value, so a rotation happens once. The
+workload identity stays scoped to its own project and environment: it reads
+the value through the link, not the `shared` project. Nothing is inherited, so
+a key in `shared` that no app links to reaches no workload. `list` shows the
+link and its source, never a value. Creating a link needs an admin or owner
+with a person's login, since a link is a standing grant; it is recorded
+(`secret_linked`), as is removing it with `enveil delete` (`secret_unlinked`).
+A read through a link is recorded against the app's environment with the
+source named, and "who has read this" on the source finds it. `set` on a
+linked key is refused; change the value at the source. A source value that is
+still linked to cannot be deleted, and the refusal lists the links. A link
+points at a value, never at another link, and never across organizations.
+
+Where the CLI gets its credential, first match wins: `ENVEIL_TOKEN`, then
+`ENVEIL_OIDC_TOKEN_FILE`, then the `enveil login` keychain entry, then GitHub
+Actions. The file comes before the keychain because naming it is explicit, and
+a container usually has no keychain to ask.
+
+Register the trust policy (Identities → Federated trust):
+
+| Field | Value |
+|---|---|
+| Issuer | the cluster's `--service-account-issuer`, exactly, no trailing `/` |
+| Subject | `system:serviceaccount:smiet:enveil-sync`, or `system:serviceaccount:smiet:*` for every account in the namespace (`system:serviceaccount:*` is refused) |
+| Audience | the enveil server URL, e.g. `https://enveil.example`; the projected token's `audience` must be the same string |
+| Project, environment | `smiet`, `prod`: the identity then cannot read `dev` |
+| Capability | Read |
+
+The cluster has to be an issuer the server can reach: it fetches
+`<issuer>/.well-known/openid-configuration` and the `jwks_uri` named there,
+anonymously, over https, without following redirects, and refuses private
+addresses (including 100.64.0.0/10). A default k3s issuer,
+`https://kubernetes.default.svc.cluster.local`, is not one. Set
+`--service-account-issuer` to a public https URL (keep the old value as a second
+`--service-account-issuer` so existing tokens stay valid),
+`--service-account-jwks-uri` to `<issuer>/openid/v1/jwks`, and serve both paths
+publicly, e.g. through the ingress to the API server with the
+`system:service-account-issuer-discovery` ClusterRole bound to
+`system:unauthenticated`. Both documents hold public keys only.
+
+A token is exchanged once. Within one `enveil` process the identity from the
+first exchange is reused, but a second process presenting the same file is
+refused until the kubelet rotates it (after 80% of `expirationSeconds`). So
+run one `enveil` command per pod, as the CronJob does, and keep
+`restartPolicy: Never`: a Job's retry is then a new pod with a new token.
+
 ## Layout
 
 | Path | What it is |
@@ -253,6 +349,7 @@ curl -H "Authorization: Bearer $ENVEIL_TOKEN" \
 | `crates/enveil-core/` | Domain types and rules — scopes, capabilities, audit actions. No database, no HTTP |
 | `crates/enveil-cli/` | The `enveil` binary |
 | `crates/enveil-proxy/` | The credential-injecting HTTPS proxy behind `enveil run --proxy`. No enveil client or server types |
+| `deploy/kubernetes/` | Example CronJob and RBAC for `enveil k8s-sync` |
 
 Auth, crypto and SMTP come from [oxidt-kit](https://github.com/oxidt/oxidt-kit) by
 pinned tag, so a fix lands once rather than once per app.

@@ -46,14 +46,16 @@ A project's file beats `ENVEIL_SERVER` on purpose: a project pinned to another d
 | --- | --- |
 | `ENVEIL_SERVER` | Server URL used when neither `--server` nor an applicable `.enveil.toml` names one. Set it once (`set -Ux ENVEIL_SERVER https://enveil.oxidt.com` in fish) and commands work outside a project. |
 | `ENVEIL_TOKEN` | A machine identity token (`evl_…`). When set and non-empty it is used instead of anything in the keychain. |
-| `ENVEIL_ORG` | Organization slug whose trust policies a GitHub Actions run exchanges its OIDC token against. Takes precedence over `org` in `.enveil.toml`. |
+| `ENVEIL_ORG` | Organization slug whose trust policies an OIDC token (GitHub Actions, or `ENVEIL_OIDC_TOKEN_FILE`) is exchanged against. Takes precedence over `org` in `.enveil.toml`. |
+| `ENVEIL_OIDC_TOKEN_FILE` | Path to an OIDC token to exchange, such as a Kubernetes projected service account token. A token is exchanged once: one process reuses the identity, a second process holding the same file is refused until it is rotated. |
 | `ENVEIL_AUDIENCE` | Audience requested for the GitHub Actions OIDC token. Defaults to the server URL without a trailing slash; it must match the trust policy's audience. |
 
 ### Which credential is used
 
 1. `ENVEIL_TOKEN`, if set. The command acts as that machine identity, not as whoever logged in on the machine.
-2. The token `enveil login` stored in the OS keychain for this server. Only this one renews itself.
-3. Inside GitHub Actions with `permissions: id-token: write`: an OIDC token, exchanged for an identity that lives minutes. See [CI with GitHub Actions](/docs/guides/ci-github-actions).
+2. `ENVEIL_OIDC_TOKEN_FILE`, if set: the token in that file, exchanged for an identity that lives minutes. Before the keychain because naming a file is explicit and a container often has no keychain.
+3. The token `enveil login` stored in the OS keychain for this server. Only this one renews itself.
+4. Inside GitHub Actions with `permissions: id-token: write`: an OIDC token, exchanged for an identity that lives minutes. See [CI with GitHub Actions](/docs/guides/ci-github-actions).
 
 With none of these the command exits 2 with `No credential`.
 
@@ -106,7 +108,7 @@ These fetch names and metadata only. They disclose nothing and cost no read budg
 | --- | --- |
 | `projects` | Projects this credential can reach: slug and name. Runs anywhere. |
 | `environments` | Environments of the project: slug, name, and `protected` on [protected](/docs/concepts/projects-and-environments#protected-environments) ones. |
-| `list` | Key names in the environment, with allowed hosts, note and expiry date when set. |
+| `list` | Key names in the environment, with allowed hosts, note and expiry date when set. A linked key shows its source as `linked to project/environment:KEY`. |
 | `history KEY` | Every version of `KEY`: number, time, who wrote it, which one is current. |
 | `whoami` | Who this credential is (user or machine identity), how it authenticated, organization, role, scopes, expiry and read limits. Runs anywhere; use it first when unsure what you may do. |
 
@@ -147,9 +149,24 @@ enveil set STRIPE_SECRET_KEY --hosts api.stripe.com,files.stripe.com
 - `--expires` takes RFC 3339 or a span from now: `30d`, `12w`, `1y`. Owners are emailed a week before and once it has passed. `--no-expiry` clears it. An expiry belongs to the key in every environment, so both need write access to the whole project; a token scoped to one environment is refused and the value is not written either.
 - `--hosts` (comma-separated) also replaces the hosts `run --proxy` may send the secret to.
 
+### `link KEY --from PROJECT[/ENV][:KEY]`
+
+Make `KEY` in this environment a link to a value in another project of the organization, usually one called `shared`. Reads (`get`, `pull`, `run`, `k8s-sync`) then return the source's current value, so a value several apps use is stored and rotated once. The environment and key in `--from` default to this environment and `KEY`.
+
+```sh
+enveil link SMTP_PASSWORD -p smiet -e prod --from shared             # shared/prod:SMTP_PASSWORD
+enveil link MAIL_PASS -p entitle -e prod --from shared/prod:SMTP_PASSWORD
+```
+
+- Anyone who may read this environment reads the value through the link, without access to the source project. So creating a link needs an admin or owner, with a person's login (a machine identity is refused), and is recorded as `secret_linked`.
+- If `KEY` holds its own value here, `link` is refused unless you pass `--replace`: that archives the value and creates the link in one transaction, so a `pull` or `k8s-sync` running meanwhile sees either the old value or the source's, never a missing key. A value that other links point at cannot be replaced. The source must be a value, not another link. Linking again points the link elsewhere.
+- While linked, the replaced value's history is out of reach. `delete` removes the link and keeps that archive: `history` lists it again and `rollback KEY VERSION` makes it the value again.
+- A linked key has no value or history of its own: `set`, `history` and `rollback` on it are refused and name the source. Its proxy hosts, approval and expiry are the source's.
+- A source value that something links to cannot be deleted; the refusal lists the links. Neither can its project.
+
 ### `delete KEY`
 
-Delete the secret from this environment, together with its history there.
+Delete the secret from this environment, together with its history there. On a linked key, remove the link (an admin or owner, recorded as `secret_unlinked`); the source is not touched.
 
 ### `rollback KEY VERSION`
 
@@ -210,6 +227,16 @@ enveil push --file .env.staging -e staging
 ```
 
 Output names keys, never values. Keys stored on the server but absent from the file are left alone and listed; remove one with `delete`. To compare, `push` exports the environment's current values, so even `--dry-run` is recorded as a read.
+
+### `k8s-sync`
+
+From inside a pod, write the environment into a Kubernetes Secret in the pod's namespace, using the pod's own service account. `--secret NAME` is required, `--restart DEPLOYMENT` rolls that Deployment once per new Secret version, and `--dry-run` lists the keys that would change.
+
+```sh
+enveil k8s-sync -p smiet -e prod --secret smiet-env --restart smiet
+```
+
+The Secret must already exist and ends up holding exactly the environment's keys. An empty environment is refused, nothing is written when nothing changed, output names keys only, and any failure exits non-zero with the Secret unchanged. See the repository's `deploy/kubernetes/` for a CronJob and its Role.
 
 ### `import`
 

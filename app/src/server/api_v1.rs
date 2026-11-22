@@ -55,6 +55,22 @@ struct SecretBody {
     /// Whether a person must approve before the proxy injects it for an agent.
     proxy_approval: bool,
     expires_at: Option<String>,
+    /// Set when the key is a link here: where its value is read from, as
+    /// `project/environment:KEY`. Its proxy hosts, approval and expiry are
+    /// the source's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link: Option<String>,
+}
+
+/// Where a link points. The environment and key default to the linking ones.
+#[derive(Deserialize)]
+struct LinkBody {
+    project: String,
+    environment: Option<String>,
+    key: Option<String>,
+    /// Archive the key's own value here and link in one step.
+    #[serde(default)]
+    replace: bool,
 }
 
 #[derive(Deserialize)]
@@ -187,6 +203,8 @@ struct WhoamiBody {
 struct OrgBody {
     id: String,
     name: String,
+    /// What `ENVEIL_ORG` takes.
+    slug: String,
 }
 
 #[derive(Serialize)]
@@ -265,6 +283,10 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
         .route(
             "/api/v1/projects/{project}/environments/{environment}/secrets/{key}",
             get(get_secret).put(set_secret).delete(delete_secret),
+        )
+        .route(
+            "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/link",
+            axum::routing::put(link_secret),
         )
         .route(
             "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/versions",
@@ -535,6 +557,7 @@ async fn whoami_body(state: &AppState, caller: &Caller) -> Result<WhoamiBody, Ap
     let org = OrgBody {
         id: org.id.to_string(),
         name: org.name,
+        slug: org.slug,
     };
     let limits = |limits: ReadLimits| ReadLimitsBody {
         per_minute: limits.per_minute,
@@ -678,17 +701,92 @@ async fn list_secrets(
         Ok(secrets) => Json(
             secrets
                 .into_iter()
-                .filter(|s| s.set_in.contains(&environment.id))
-                .map(|s| SecretBody {
-                    key: s.key,
-                    note: s.note,
-                    proxy_hosts: s.proxy_hosts,
-                    proxy_approval: s.proxy_approval,
-                    expires_at: s.expires_at.map(|t| t.to_rfc3339()),
+                .filter_map(|s| {
+                    if s.set_in.contains(&environment.id) {
+                        return Some(SecretBody {
+                            key: s.key,
+                            note: s.note,
+                            proxy_hosts: s.proxy_hosts,
+                            proxy_approval: s.proxy_approval,
+                            expires_at: s.expires_at.map(|t| t.to_rfc3339()),
+                            link: None,
+                        });
+                    }
+                    let link = s
+                        .links
+                        .into_iter()
+                        .find(|l| l.environment_id == environment.id)?;
+                    Some(SecretBody {
+                        key: s.key,
+                        note: s.note,
+                        link: Some(link.source()),
+                        proxy_hosts: link.proxy_hosts,
+                        proxy_approval: link.proxy_approval,
+                        expires_at: link.expires_at.map(|t| t.to_rfc3339()),
+                    })
                 })
                 .collect::<Vec<_>>(),
         )
         .into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+/// Make a key a link to a value in another project of the organization. The
+/// store decides who may: a person who is an admin or owner and may read the
+/// source.
+async fn link_secret(
+    State(state): State<AppState>,
+    Path((project_slug, environment_slug, key)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<LinkBody>,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let (project, environment) = match access::environment_for(
+        &state.db,
+        &caller,
+        &project_slug,
+        &environment_slug,
+        Capability::Write,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => return fail(error),
+    };
+    let (source_project, source_environment) = match access::environment_for(
+        &state.db,
+        &caller,
+        &body.project,
+        body.environment.as_deref().unwrap_or(&environment_slug),
+        Capability::Read,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => return fail(error),
+    };
+
+    let ip = source_ip(&headers, state.config.trust_proxy_headers);
+    match secret::link(
+        &state.db,
+        caller.org(),
+        caller.principal(),
+        project.id,
+        environment.id,
+        &key,
+        source_project.id,
+        source_environment.id,
+        body.key.as_deref().unwrap_or(&key),
+        body.replace,
+        ip.as_deref(),
+    )
+    .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => fail(error),
     }
 }
@@ -998,7 +1096,8 @@ async fn delete_secret(
     )
     .await
     {
-        Ok(()) => (
+        Ok(false) => StatusCode::NO_CONTENT.into_response(),
+        Ok(true) => (
             StatusCode::NO_CONTENT,
             [(
                 "x-enveil-soft-delete-days",

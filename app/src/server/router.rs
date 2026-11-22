@@ -1857,6 +1857,9 @@ mod tests {
             "export_environment",
             "secret_history",
             "rollback_secret",
+            "link_secret",
+            "trust_policy_list",
+            "trust_policy_create",
         ] {
             assert!(
                 names.contains(&expected),

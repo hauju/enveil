@@ -155,6 +155,8 @@ pub(crate) fn humanize(action: &str) -> String {
         "secret_proxy_hosts_changed" => "changed proxy hosts",
         "secret_expiry_changed" => "changed expiry",
         "secret_proxy_approval_changed" => "changed proxy approval",
+        "secret_linked" => "linked secret",
+        "secret_unlinked" => "unlinked secret",
         "proxy_approval_requested" => "asked for proxy approval",
         "proxy_approval_granted" => "approved proxy use",
         "proxy_approval_denied" => "denied proxy use",
@@ -169,6 +171,8 @@ pub(crate) fn humanize(action: &str) -> String {
         "identity_created" => "created identity",
         "identity_revoked" => "revoked identity",
         "identity_throttled" => "throttled — over read budget",
+        "trust_policy_created" => "created trust policy",
+        "trust_policy_deleted" => "deleted trust policy",
         other => other,
     }
     .to_string()

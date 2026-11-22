@@ -54,3 +54,8 @@ keyring = { version = "3", features = ["windows-native", "linux-native"] }
 [target.'cfg(unix)'.dependencies]
 # Forwarding SIGINT/SIGTERM to the child `run --proxy` has to keep alive.
 libc = "0.2"
+
+[dev-dependencies]
+# A fake Kubernetes API server and a fake token exchange for the tests.
+axum = "0.8"
+tokio = { version = "1", features = ["net"] }
