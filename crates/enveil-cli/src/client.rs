@@ -397,6 +397,7 @@ impl Client {
         &self,
         project: &str,
         environment: &str,
+        allowed_keys: Option<Vec<String>>,
     ) -> Result<enveil_proxy::relay::Remote> {
         let client = self.clone();
         let source: enveil_proxy::relay::TokenSource = Arc::new(move |refused| {
@@ -408,12 +409,16 @@ impl Client {
                     .map_err(std::io::Error::other)
             })
         });
-        Ok(enveil_proxy::relay::Remote::new(
+        let remote = enveil_proxy::relay::Remote::new(
             &self.url(&format!(
                 "/api/v1/projects/{project}/environments/{environment}/proxy"
             )),
             source,
-        )?)
+        )?;
+        Ok(match allowed_keys {
+            Some(keys) => remote.with_allowed_keys(keys),
+            None => remote,
+        })
     }
 
     /// Replace the hosts a secret may be sent to through the proxy, in every
@@ -582,14 +587,22 @@ impl Client {
         Ok(())
     }
 
-    pub async fn delete(&self, project: &str, environment: &str, key: &str) -> Result<()> {
+    /// Delete one secret in an environment. Returns the retention window in
+    /// days when the server supports soft-delete, or `None` for older servers
+    /// that delete permanently.
+    pub async fn delete(&self, project: &str, environment: &str, key: &str) -> Result<Option<u32>> {
         let response = self
             .send(self.http.delete(self.url(&format!(
                 "/api/v1/projects/{project}/environments/{environment}/secrets/{key}"
             ))))
             .await?;
-        Self::check(response, &format!("deleting {key}")).await?;
-        Ok(())
+        let response = Self::check(response, &format!("deleting {key}")).await?;
+        let days = response
+            .headers()
+            .get("x-enveil-soft-delete-days")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u32>().ok());
+        Ok(days)
     }
 
     pub async fn deleted(&self, project: &str, environment: &str) -> Result<Vec<DeletedSecret>> {

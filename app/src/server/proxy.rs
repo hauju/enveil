@@ -292,6 +292,7 @@ mod tests {
                 "authorization".into(),
                 enveil_proxy::relay::placeholder("API_TOKEN", &nonce).into_bytes(),
             )],
+            keys: None,
         };
         // Authorised host, but its private address must never be contacted.
         let request = |meta: &Metadata| {
@@ -420,6 +421,7 @@ mod tests {
                 enveil_proxy::relay::placeholder("API_TOKEN", &nonce).into_bytes(),
             )],
             nonce,
+            keys: None,
         };
 
         let refused = reqwest::Client::new()
@@ -505,11 +507,12 @@ mod tests {
             host: "api.example.test".into(),
             method: "GET".into(),
             target: format!("/v1?key={placeholder}"),
-            nonce,
+            nonce: nonce.clone(),
             headers: vec![(
                 "authorization".into(),
                 format!("Bearer {placeholder}").into_bytes(),
             )],
+            keys: None,
         };
         let req = meta.request().unwrap();
         for value in ["original", "rotated"] {
@@ -553,6 +556,34 @@ mod tests {
         assert_eq!(used, vec!["API_TOKEN", "API_TOKEN"]);
         let reads: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_events WHERE action IN ('secret_read','environment_exported')").fetch_one(&db.pool).await.unwrap();
         assert_eq!(reads, 0);
+        // Narrowing `metadata.keys` prevents injecting omitted keys sharing the same host.
+        let narrowed = Metadata {
+            host: "api.example.test".into(),
+            method: "GET".into(),
+            target: format!("/v1?key={placeholder}"),
+            nonce,
+            headers: vec![(
+                "authorization".into(),
+                format!("Bearer {placeholder}").into_bytes(),
+            )],
+            keys: Some(vec!["UNUSED".into()]),
+        };
+        let narrowed_req = narrowed.request().unwrap();
+        let rules = secret::proxy_rules(
+            &db,
+            &ctx,
+            actor,
+            project.id,
+            dev,
+            &TEST_MASTER_KEY,
+            &narrowed,
+            &narrowed_req,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(rules.is_empty());
+
         secret::set_proxy_hosts(&db, &ctx, actor, project.id, "API_TOKEN", &[], None)
             .await
             .unwrap();

@@ -1,13 +1,17 @@
 //! Running a child command with secrets: key narrowing, time limits, and
 //! process-group teardown.
 //!
-//! When `enveil run` has to stay alive around the child (`--proxy` or `--for`),
-//! the child runs in its own process group. Signals (`SIGINT`, `SIGTERM`,
-//! `SIGHUP`, `SIGQUIT`) are forwarded to that group, and both normal exit and
-//! `--for` expiry tear down every remaining process in the group (`SIGTERM`,
-//! then `SIGKILL` after a grace window) before reaping the leader. Waiting with
-//! `waitid(..., WNOWAIT)` guarantees the leader's PID — and therefore its
-//! process group ID — cannot be recycled before the group is signalled.
+//! On Unix, when `enveil run` has to stay alive around the child (`--proxy` or
+//! `--for`), the child runs in its own process group. If stdin is a controlling
+//! terminal owned by `enveil`, foreground terminal ownership is handed to the
+//! child's process group and restored on exit so interactive commands do not
+//! hang on `SIGTTIN`. Signals (`SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`) are
+//! forwarded to the group, and both normal exit and `--for` expiry tear down
+//! every remaining process in the group (`SIGTERM`, then `SIGKILL` after a
+//! grace window) before reaping the leader. Waiting with `waitid(..., WNOWAIT)`
+//! guarantees the leader's PID — and therefore its process group ID — cannot be
+//! recycled before the group is signalled. On non-Unix platforms, `--for`
+//! terminates the direct child process only.
 
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -125,13 +129,19 @@ fn run_blocking(
     use std::os::unix::process::CommandExt;
 
     command.process_group(0);
-    unix::forward_signals();
+    let tty_owner = unix::controlling_tty_owner();
+    unix::forward_signals(tty_owner.is_some());
     let child = command.spawn();
     drop(command);
     after_spawn();
 
     match child {
-        Ok(child) => Ok(unix::wait(child, timeout)),
+        Ok(child) => {
+            let _tty = tty_owner.and_then(|parent_pgid| {
+                unix::TerminalGuard::give_to(child.id() as libc::pid_t, parent_pgid)
+            });
+            Ok(unix::wait(child, timeout))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             eprintln!("enveil run: {program:?}: no such executable");
             Ok(127)
@@ -162,6 +172,20 @@ fn run_blocking(
 
     let deadline = timeout.and_then(|d| std::time::Instant::now().checked_add(d));
     loop {
+        // Check exit before deadline so a command finishing during the final
+        // poll sleep returns its real exit code rather than 124.
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Ok(status
+                    .code()
+                    .unwrap_or(if status.success() { 0 } else { 1 }));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("enveil run: lost track of the command, it may still be running: {e}");
+                return Ok(123);
+            }
+        }
         if let Some(d) = deadline
             && std::time::Instant::now() >= d
         {
@@ -175,18 +199,7 @@ fn run_blocking(
             }
             return Ok(124);
         }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                return Ok(status
-                    .code()
-                    .unwrap_or(if status.success() { 0 } else { 1 }));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => {
-                eprintln!("enveil run: lost track of the command, it may still be running: {e}");
-                return Ok(123);
-            }
-        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -216,15 +229,69 @@ mod unix {
         let _ = writeln!(std::io::stderr(), "enveil run: {message}");
     }
 
+    /// If stdin is a TTY whose foreground process group is ours, return our
+    /// process group ID so we can hand the foreground terminal to the child
+    /// and restore it afterwards.
+    pub(super) fn controlling_tty_owner() -> Option<libc::pid_t> {
+        // SAFETY: plain POSIX TTY queries on STDIN_FILENO.
+        unsafe {
+            if libc::isatty(libc::STDIN_FILENO) != 1 {
+                return None;
+            }
+            let fg = libc::tcgetpgrp(libc::STDIN_FILENO);
+            let ours = libc::getpgrp();
+            (fg > 0 && fg == ours).then_some(ours)
+        }
+    }
+
+    /// RAII guard that hands foreground TTY ownership to the child's process
+    /// group and restores it to `parent_pgid` on drop.
+    pub(super) struct TerminalGuard {
+        parent_pgid: libc::pid_t,
+    }
+
+    impl TerminalGuard {
+        pub(super) fn give_to(child_pgid: libc::pid_t, parent_pgid: libc::pid_t) -> Option<Self> {
+            // Ignore SIGTTOU/SIGTTIN in the supervisor while switching foreground
+            // groups; exec resets signal dispositions to default in the child.
+            // SAFETY: standard POSIX terminal group handoff.
+            unsafe {
+                libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+                libc::signal(libc::SIGTTIN, libc::SIG_IGN);
+                if libc::tcsetpgrp(libc::STDIN_FILENO, child_pgid) == 0 {
+                    Some(Self { parent_pgid })
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    impl Drop for TerminalGuard {
+        fn drop(&mut self) {
+            // SAFETY: restores the original foreground process group.
+            unsafe {
+                let _ = libc::tcsetpgrp(libc::STDIN_FILENO, self.parent_pgid);
+            }
+        }
+    }
+
     /// Note `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` so [`wait`] forwards
     /// them to the child's process group instead of leaving the child orphaned.
-    /// `exec` resets caught handlers in the child to defaults.
-    pub(super) fn forward_signals() {
+    /// When the child owns the foreground terminal (`interactive`), Ctrl-C
+    /// delivers `SIGINT` directly to the child's group, so the supervisor only
+    /// survives it rather than forwarding a second copy.
+    pub(super) fn forward_signals(interactive: bool) {
         PENDING.store(0, Ordering::Relaxed);
         let handler = on_signal as *const () as libc::sighandler_t;
         // SAFETY: `on_signal` only writes to an `AtomicI32`.
         unsafe {
-            for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
+            if interactive {
+                libc::signal(libc::SIGINT, libc::SIG_IGN);
+            } else {
+                libc::signal(libc::SIGINT, handler);
+            }
+            for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
                 libc::signal(sig, handler);
             }
         }
@@ -255,6 +322,51 @@ mod unix {
         unsafe { libc::kill(-pid, sig) == 0 }
     }
 
+    /// Whether any live process other than the unreaped leader `pid` still
+    /// belongs to process group `pid`.
+    ///
+    /// On macOS, `kill(-pid, 0)` already fails with `ESRCH` once only the
+    /// zombie leader remains. On Linux, `kill(-pid, 0)` still succeeds for the
+    /// zombie leader, so we inspect `/proc` to avoid waiting the full 5-second
+    /// grace period after every normal exit.
+    fn has_live_descendants(pid: libc::pid_t) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(entries) = std::fs::read_dir("/proc") {
+                for entry in entries.flatten() {
+                    let Ok(other) = entry.file_name().to_string_lossy().parse::<libc::pid_t>()
+                    else {
+                        continue;
+                    };
+                    if other == pid {
+                        continue;
+                    }
+                    let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+                        continue;
+                    };
+                    // Format: `<pid> (<comm>) <state> <ppid> <pgrp> ...`
+                    let Some((_, rest)) = stat.rsplit_once(')') else {
+                        continue;
+                    };
+                    let mut fields = rest.split_whitespace();
+                    let Some(state) = fields.next() else {
+                        continue;
+                    };
+                    let _ppid = fields.next();
+                    let Some(pgrp) = fields.next().and_then(|s| s.parse::<libc::pid_t>().ok())
+                    else {
+                        continue;
+                    };
+                    if pgrp == pid && state != "Z" {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
+        signal_group(pid, 0)
+    }
+
     /// Stop the whole process group and the leader itself (`SIGTERM`, then
     /// `SIGKILL` after [`GRACE`] if anything is still alive), reaping last.
     fn stop(child: &mut Child) -> std::io::Result<std::process::ExitStatus> {
@@ -268,7 +380,7 @@ mod unix {
         let end = Instant::now() + GRACE;
         send(libc::SIGTERM);
         while Instant::now() < end {
-            if exited(pid)? && !signal_group(pid, 0) {
+            if exited(pid)? && !has_live_descendants(pid) {
                 return child.wait();
             }
             std::thread::sleep(POLL);
@@ -287,9 +399,8 @@ mod unix {
         };
         let deadline = timeout.and_then(|d| Instant::now().checked_add(d));
         loop {
-            if deadline.is_some_and(|d| Instant::now() >= d) {
-                break;
-            }
+            // Check exit before deadline so a command that finished during the
+            // final polling sleep keeps its real exit status instead of 124.
             match exited(pid) {
                 Ok(true) => {
                     return match stop(&mut child) {
@@ -301,6 +412,9 @@ mod unix {
                 }
                 Ok(false) => {}
                 Err(e) => return lost(e),
+            }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                break;
             }
             match PENDING.swap(0, Ordering::Relaxed) {
                 0 => {}

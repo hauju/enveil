@@ -209,17 +209,33 @@ pub async fn set(
 
     // Lock the current row so two concurrent writers cannot both read version
     // N and both write N+1.
-    let current: Option<(i32, Option<Ts>)> = sqlx::query_as(
-        "SELECT version, deleted_at
+    let current: Option<(i32, Option<Ts>, bool)> = sqlx::query_as(
+        "SELECT version, deleted_at,
+                (deleted_at IS NOT NULL AND deleted_at <= NOW() - make_interval(days => $3))
          FROM secret_values WHERE secret_id = $1 AND environment_id = $2 FOR UPDATE",
     )
     .bind(secret_id)
     .bind(environment_id)
+    .bind(SOFT_DELETE_RETENTION_DAYS)
     .fetch_optional(&mut *tx)
     .await?;
 
     let (version, action) = match current {
-        Some((previous_version, deleted_at)) => {
+        Some((_, _, true)) => {
+            // An expired soft-deleted tombstone is past retention: drop its
+            // expired history in this transaction and start fresh at v1 so
+            // expired versions are never resurrected by a recreate.
+            sqlx::query(
+                "DELETE FROM secret_versions
+                 WHERE secret_id = $1 AND environment_id = $2",
+            )
+            .bind(secret_id)
+            .bind(environment_id)
+            .execute(&mut *tx)
+            .await?;
+            (1, AuditAction::SecretCreated)
+        }
+        Some((previous_version, deleted_at, false)) => {
             // Archive before overwriting: the old ciphertext is the rollback.
             sqlx::query(
                 // Copied row-for-row in SQL, `updated_at` included: that
@@ -1113,40 +1129,84 @@ pub async fn undelete(
 
 /// Permanently remove soft-deleted secret values whose retention window has
 /// passed, together with their archived versions and any orphaned key rows.
+///
+/// Runs in bounded batches and locks parent `secrets` rows before
+/// `secret_values` (the same lock order as [`set`]) so concurrent writes
+/// cannot deadlock with maintenance and large backlogs make forward progress
+/// within the worker's timeout.
 pub async fn purge_deleted(db: &Database) -> Result<u64, AppError> {
-    let mut tx = db.pool.begin().await?;
-    let purged: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "DELETE FROM secret_values
-         WHERE deleted_at IS NOT NULL
-           AND deleted_at <= NOW() - make_interval(days => $1)
-         RETURNING secret_id, environment_id",
-    )
-    .bind(SOFT_DELETE_RETENTION_DAYS)
-    .fetch_all(&mut *tx)
-    .await?;
+    const BATCH_PARENTS: i64 = 200;
+    let mut total = 0u64;
 
-    for (secret_id, environment_id) in &purged {
-        sqlx::query(
-            "DELETE FROM secret_versions
-             WHERE secret_id = $1 AND environment_id = $2",
+    loop {
+        let mut tx = db.pool.begin().await?;
+
+        // Lock affected parent rows first in deterministic order.
+        let parent_ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM secrets
+             WHERE id IN (
+                 SELECT DISTINCT secret_id FROM secret_values
+                 WHERE deleted_at IS NOT NULL
+                   AND deleted_at <= NOW() - make_interval(days => $1)
+                 LIMIT $2
+             )
+             ORDER BY id
+             FOR UPDATE",
         )
-        .bind(secret_id)
-        .bind(environment_id)
-        .execute(&mut *tx)
+        .bind(SOFT_DELETE_RETENTION_DAYS)
+        .bind(BATCH_PARENTS)
+        .fetch_all(&mut *tx)
         .await?;
+
+        if parent_ids.is_empty() {
+            tx.commit().await?;
+            break;
+        }
+
+        let purged: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "DELETE FROM secret_values
+             WHERE secret_id = ANY($1)
+               AND deleted_at IS NOT NULL
+               AND deleted_at <= NOW() - make_interval(days => $2)
+             RETURNING secret_id, environment_id",
+        )
+        .bind(&parent_ids)
+        .bind(SOFT_DELETE_RETENTION_DAYS)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        if !purged.is_empty() {
+            let secret_ids: Vec<Uuid> = purged.iter().map(|(s, _)| *s).collect();
+            let env_ids: Vec<Uuid> = purged.iter().map(|(_, e)| *e).collect();
+            sqlx::query(
+                "DELETE FROM secret_versions v
+                 USING UNNEST($1::uuid[], $2::uuid[]) AS p(secret_id, environment_id)
+                 WHERE v.secret_id = p.secret_id AND v.environment_id = p.environment_id",
+            )
+            .bind(&secret_ids)
+            .bind(&env_ids)
+            .execute(&mut *tx)
+            .await?;
+
+            sqlx::query(
+                "DELETE FROM secrets s
+                 WHERE s.id = ANY($1)
+                   AND NOT EXISTS (SELECT 1 FROM secret_values v WHERE v.secret_id = s.id)",
+            )
+            .bind(&parent_ids)
+            .execute(&mut *tx)
+            .await?;
+
+            total += purged.len() as u64;
+        }
+
+        tx.commit().await?;
+        if (parent_ids.len() as i64) < BATCH_PARENTS {
+            break;
+        }
     }
 
-    if !purged.is_empty() {
-        sqlx::query(
-            "DELETE FROM secrets s
-             WHERE NOT EXISTS (SELECT 1 FROM secret_values v WHERE v.secret_id = s.id)",
-        )
-        .execute(&mut *tx)
-        .await?;
-    }
-
-    tx.commit().await?;
-    Ok(purged.len() as u64)
+    Ok(total)
 }
 
 /// Decrypt only placeholders used on an allowed host. Host policy and values
@@ -1188,6 +1248,11 @@ pub async fn proxy_rules(
     let mut used = Vec::new();
     let mut pending = None;
     for (secret_id, key, proxy_approval, ciphertext, version) in rows {
+        if let Some(allowed) = &metadata.keys
+            && !allowed.iter().any(|k| k == &key)
+        {
+            continue;
+        }
         let rule = enveil_proxy::Rule {
             placeholder: enveil_proxy::relay::placeholder(&key, &metadata.nonce),
             key,
@@ -2045,6 +2110,51 @@ mod tests {
                 .unwrap()
                 .len(),
             2
+        );
+    }
+
+    #[sqlx::test]
+    async fn setting_an_expired_deleted_secret_drops_its_expired_history(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (ctx, project, dev) = fixture(&db, &master).await;
+        let actor = Principal::User(ctx.user_id());
+
+        set(&db, &ctx, actor, project, dev, "OLD", "v1", &master, None)
+            .await
+            .unwrap();
+        set(&db, &ctx, actor, project, dev, "OLD", "v2", &master, None)
+            .await
+            .unwrap();
+        delete(&db, &ctx, actor, project, Some(dev), "OLD", None)
+            .await
+            .unwrap();
+
+        // Past the 30-day retention window, before maintenance has purged it.
+        sqlx::query("UPDATE secret_values SET deleted_at = NOW() - INTERVAL '31 days'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert!(matches!(
+            undelete(&db, &ctx, actor, project, dev, "OLD", None).await,
+            Err(AppError::NotFound)
+        ));
+
+        // Recreating the key must start fresh at v1 and drop expired versions.
+        let version = set(
+            &db, &ctx, actor, project, dev, "OLD", "fresh", &master, None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(version, 1);
+        let history = versions(&db, &ctx, project, dev, "OLD").await.unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].version, 1);
+        assert_eq!(
+            get(&db, &ctx, actor, project, dev, "OLD", &master, None)
+                .await
+                .unwrap(),
+            "fresh"
         );
     }
 

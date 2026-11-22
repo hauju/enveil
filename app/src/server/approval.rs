@@ -421,6 +421,7 @@ mod tests {
                 enveil_proxy::relay::placeholder("API_TOKEN", &nonce).into_bytes(),
             )],
             nonce,
+            keys: None,
         };
         let request = meta.request().unwrap();
         secret::proxy_rules(

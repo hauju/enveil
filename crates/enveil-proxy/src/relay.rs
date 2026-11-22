@@ -44,6 +44,9 @@ pub struct Metadata {
     pub target: String,
     pub headers: Vec<(String, Vec<u8>)>,
     pub nonce: String,
+    /// When set, the server may inject only these secret keys for this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<Vec<String>>,
 }
 
 impl Metadata {
@@ -154,6 +157,8 @@ pub struct Remote {
     endpoint: reqwest::Url,
     token: TokenSource,
     pub nonce: String,
+    /// When set, only these keys may be substituted in this relay session.
+    allowed_keys: Option<Vec<String>>,
     /// Approval requests already reported, so a retrying agent does not
     /// repeat the notice.
     approvals: Mutex<HashSet<String>>,
@@ -178,8 +183,15 @@ impl Remote {
             endpoint,
             token,
             nonce: nonce(),
+            allowed_keys: None,
             approvals: Mutex::new(HashSet::new()),
         })
+    }
+
+    /// Restrict this relay session to a specific set of secret keys (`--only`).
+    pub fn with_allowed_keys(mut self, keys: Vec<String>) -> Self {
+        self.allowed_keys = Some(keys);
+        self
     }
 
     pub async fn send<B>(&self, host: &str, req: Request<B>) -> io::Result<Response<Body>>
@@ -188,16 +200,34 @@ impl Remote {
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
         let (parts, body) = req.into_parts();
+        let target = parts.uri.to_string();
+        let headers: Vec<(String, Vec<u8>)> = parts
+            .headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
+            .collect();
+        // Defense in depth: also block forged placeholders for omitted keys
+        // locally so even an older server that ignores `meta.keys` cannot
+        // substitute a key excluded by `--only`.
+        if let Some(allowed) = &self.allowed_keys
+            && contains_disallowed_placeholder(&target, &headers, &self.nonce, allowed)
+        {
+            let body = Full::new(Bytes::from_static(
+                b"Requested secret key is not enabled for this proxy run\n",
+            ))
+            .map_err(|never| match never {})
+            .boxed_unsync();
+            let mut resp = Response::new(body);
+            *resp.status_mut() = hyper::StatusCode::FORBIDDEN;
+            return Ok(resp);
+        }
         let meta = Metadata {
             host: host.into(),
             method: parts.method.to_string(),
-            target: parts.uri.to_string(),
-            headers: parts
-                .headers
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
-                .collect(),
+            target,
+            headers,
             nonce: self.nonce.clone(),
+            keys: self.allowed_keys.clone(),
         };
         let meta = meta.encode()?;
         let (body, replay) = if body
@@ -323,6 +353,53 @@ fn response_body(response: reqwest::Response) -> Response<Body> {
     out
 }
 
+/// Whether `target` or `headers` (including decoded `Authorization: Basic`)
+/// contains a placeholder `__enveil_<KEY>_<nonce>__` for a key not in `allowed`.
+fn contains_disallowed_placeholder(
+    target: &str,
+    headers: &[(String, Vec<u8>)],
+    nonce: &str,
+    allowed: &[String],
+) -> bool {
+    let suffix = format!("_{nonce}__");
+    let has_forbidden = |text: &str| {
+        let mut rest = text;
+        while let Some(pos) = rest.find("__enveil_") {
+            let after = &rest[pos + "__enveil_".len()..];
+            if let Some(end) = after.find(&suffix) {
+                let key = &after[..end];
+                if !key.is_empty() && !allowed.iter().any(|k| k == key) {
+                    return true;
+                }
+            }
+            rest = after;
+        }
+        false
+    };
+
+    if has_forbidden(target) {
+        return true;
+    }
+    for (name, value) in headers {
+        let Ok(text) = std::str::from_utf8(value) else {
+            continue;
+        };
+        if has_forbidden(text) {
+            return true;
+        }
+        if name.eq_ignore_ascii_case("authorization")
+            && let Some((scheme, encoded)) = text.split_once(' ')
+            && scheme.eq_ignore_ascii_case("basic")
+            && let Ok(decoded) = STANDARD.decode(encoded.trim())
+            && let Ok(decoded) = std::str::from_utf8(&decoded)
+            && has_forbidden(decoded)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,7 +411,53 @@ mod tests {
             target: "/v1?key=value".into(),
             headers: vec![],
             nonce: nonce(),
+            keys: None,
         }
+    }
+
+    #[test]
+    fn rejects_forged_placeholders_for_keys_outside_allowed_set() {
+        let n = nonce();
+        let allowed = vec!["KEY_A".to_string()];
+        let ok_hdr = vec![(
+            "authorization".into(),
+            format!("Bearer {}", placeholder("KEY_A", &n)).into_bytes(),
+        )];
+        assert!(!contains_disallowed_placeholder("/", &ok_hdr, &n, &allowed));
+
+        let forged_hdr = vec![(
+            "authorization".into(),
+            format!("Bearer {}", placeholder("KEY_B", &n)).into_bytes(),
+        )];
+        assert!(contains_disallowed_placeholder(
+            "/",
+            &forged_hdr,
+            &n,
+            &allowed
+        ));
+
+        let forged_query = format!("/v1?k={}", placeholder("KEY_B", &n));
+        assert!(contains_disallowed_placeholder(
+            &forged_query,
+            &[],
+            &n,
+            &allowed
+        ));
+
+        let forged_basic = vec![(
+            "authorization".into(),
+            format!(
+                "Basic {}",
+                STANDARD.encode(format!("{}:", placeholder("KEY_B", &n)))
+            )
+            .into_bytes(),
+        )];
+        assert!(contains_disallowed_placeholder(
+            "/",
+            &forged_basic,
+            &n,
+            &allowed
+        ));
     }
 
     #[test]

@@ -18,12 +18,29 @@ unset ENVEIL_TOKEN ENVEIL_SERVER ENVEIL_ORG ENVEIL_AUDIENCE
 # macOS defaults to 256 open files, which 260+ parallel sqlx::test runtimes exhaust.
 ulimit -n 4096 2>/dev/null || true
 
-# Load app/.env for DATABASE_URL if not already provided.
+# Read only DATABASE_URL from app/.env as data (never execute dotenv as shell
+# and never export unrelated credentials like ENCRYPTION_KEY into test steps).
 if [[ -z "${DATABASE_URL:-}" && -f "$ROOT/app/.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  . "$ROOT/app/.env"
-  set +a
+  db_url="$(python3 - "$ROOT/app/.env" <<'PY'
+import sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    for raw in fh:
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        if key.strip() != "DATABASE_URL":
+            continue
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        print(val, end="")
+        break
+PY
+)"
+  if [[ -n "$db_url" ]]; then
+    export DATABASE_URL="$db_url"
+  fi
 fi
 
 RESULTS=()

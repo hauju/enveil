@@ -5,19 +5,28 @@
 # ENVEIL_TOKEN, and adds `enveil-dev` (debug build). Undo with `enveil-dev-off`.
 
 __enveil_root="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)"
+__enveil_tmp="${TMPDIR:-/tmp}"
+__enveil_sandbox="$(mktemp -d "${__enveil_tmp%/}/enveil-dev.XXXXXX")" || {
+  echo "enveil-dev: failed to create sandbox directory" >&2
+  unset __enveil_root __enveil_tmp __enveil_sandbox
+  return 1
+}
+unset __enveil_tmp
+
 __enveil_prev_xdg="${XDG_CONFIG_HOME-__UNSET__}"
 __enveil_prev_server="${ENVEIL_SERVER-__UNSET__}"
 __enveil_prev_token="${ENVEIL_TOKEN-__UNSET__}"
 __enveil_prev_org="${ENVEIL_ORG-__UNSET__}"
 
-__enveil_sandbox="$(mktemp -d -t enveil-dev)"
 export XDG_CONFIG_HOME="$__enveil_sandbox/config"
 mkdir -p "$XDG_CONFIG_HOME"
 export ENVEIL_SERVER="http://127.0.0.1:8080"
 unset ENVEIL_TOKEN ENVEIL_ORG
 
 enveil-dev() {
-  cargo run -q --manifest-path "$__enveil_root/Cargo.toml" -p enveil-cli -- "$@"
+  # Explicit --server ensures an enclosing repo's .enveil.toml cannot point
+  # enveil-dev at production.
+  cargo run -q --manifest-path "$__enveil_root/Cargo.toml" -p enveil-cli -- --server "$ENVEIL_SERVER" "$@"
 }
 
 enveil-dev-off() {

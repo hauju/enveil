@@ -207,7 +207,7 @@ enum Command {
         /// Pass only these secret keys to the command (comma-separated or repeated).
         #[arg(long, value_delimiter = ',')]
         only: Vec<String>,
-        /// Stop the command and its process group after a limit (e.g. 30s, 10m, 1h).
+        /// Stop the command (and its process group on Unix) after a limit (e.g. 30s, 10m, 1h).
         #[arg(long = "for", value_name = "DURATION", value_parser = run::parse_duration)]
         timeout: Option<Duration>,
         /// The command, after `--`.
@@ -683,12 +683,12 @@ async fn dispatch() -> Result<()> {
             }
         }
 
-        Command::Delete { key } => {
-            client.delete(project, &environment, &key).await?;
-            println!(
-                "Deleted {key} from {project}/{environment} (recoverable for 30 days via `enveil undelete {key}`)."
-            );
-        }
+        Command::Delete { key } => match client.delete(project, &environment, &key).await? {
+            Some(days) => println!(
+                "Deleted {key} from {project}/{environment} (recoverable for {days} days via `enveil undelete {key}`)."
+            ),
+            None => println!("Deleted {key} from {project}/{environment}."),
+        },
 
         Command::Deleted => {
             let deleted = client.deleted(project, &environment).await?;
@@ -878,28 +878,58 @@ async fn dispatch() -> Result<()> {
             timeout,
             argv,
         } => {
-            let values = match client.export(project, &environment).await {
-                Ok(values) => values,
-                Err(error) if proxy_only(&client, &error, project, &environment).await => {
-                    eprintln!(
-                        "enveil: this identity may only use {project}/{environment} through the proxy; running with --proxy"
-                    );
-                    let status =
-                        run_proxied(&client, project, &environment, &argv, &only, timeout).await?;
-                    std::process::exit(status);
-                }
-                Err(error) => return Err(error),
-            };
-            let values: BTreeMap<String, Zeroizing<String>> = values
-                .into_iter()
-                .map(|(k, v)| (k, Zeroizing::new(v)))
-                .collect();
-            let values = if only.is_empty() {
-                values
+            let (values, unselected) = if only.is_empty() {
+                let values = match client.export(project, &environment).await {
+                    Ok(values) => values,
+                    Err(error) if proxy_only(&client, &error, project, &environment).await => {
+                        eprintln!(
+                            "enveil: this identity may only use {project}/{environment} through the proxy; running with --proxy"
+                        );
+                        let status =
+                            run_proxied(&client, project, &environment, &argv, &only, timeout)
+                                .await?;
+                        std::process::exit(status);
+                    }
+                    Err(error) => return Err(error),
+                };
+                let values: BTreeMap<String, Zeroizing<String>> = values
+                    .into_iter()
+                    .map(|(k, v)| (k, Zeroizing::new(v)))
+                    .collect();
+                (values, Vec::new())
             } else {
-                run::filter_keys(values, &only, &format!("{project}/{environment}"))?
+                // Validate selection against key metadata first (no values
+                // disclosed or charged), then fetch only the requested keys so
+                // `--only` never reads or meters the rest of the environment.
+                let listed = match client.secrets(project, &environment).await {
+                    Ok(secrets) => secrets,
+                    Err(error) if proxy_only(&client, &error, project, &environment).await => {
+                        eprintln!(
+                            "enveil: this identity may only use {project}/{environment} through the proxy; running with --proxy"
+                        );
+                        let status =
+                            run_proxied(&client, project, &environment, &argv, &only, timeout)
+                                .await?;
+                        std::process::exit(status);
+                    }
+                    Err(error) => return Err(error),
+                };
+                let all_keys: BTreeMap<String, ()> =
+                    listed.into_iter().map(|s| (s.key, ())).collect();
+                let selected =
+                    run::filter_keys(all_keys.clone(), &only, &format!("{project}/{environment}"))?;
+                let unselected: Vec<String> = all_keys
+                    .into_keys()
+                    .filter(|k| !selected.contains_key(k))
+                    .collect();
+                let mut values = BTreeMap::new();
+                for key in selected.into_keys() {
+                    let value = Zeroizing::new(client.get(project, &environment, &key).await?);
+                    values.insert(key, value);
+                }
+                (values, unselected)
             };
-            let status = run_with(&argv, values, timeout).await?;
+            let status = run_with(&argv, values, &unselected, timeout).await?;
             // Propagate the child's exit code so this is transparent in a
             // pipeline: `enveil run -- cargo test` must fail when the tests do.
             std::process::exit(status);
@@ -1012,14 +1042,21 @@ fn is_template(file_name: &str) -> bool {
 async fn run_with(
     argv: &[String],
     values: BTreeMap<String, Zeroizing<String>>,
+    remove_keys: &[String],
     timeout: Option<Duration>,
 ) -> Result<i32> {
     let (program, args) = argv.split_first().expect("clap requires at least one");
     let mut command = std::process::Command::new(program);
-    command.args(args).env_remove("ENVEIL_TOKEN");
+    command.args(args);
+    for key in remove_keys {
+        command.env_remove(key);
+    }
     for (key, value) in &values {
         command.env(key, value.as_str());
     }
+    // Removed after applying secrets so even a stored key named `ENVEIL_TOKEN`
+    // cannot reach the child and let it fetch more secrets.
+    command.env_remove("ENVEIL_TOKEN");
     #[cfg(unix)]
     if timeout.is_none() {
         use std::os::unix::process::CommandExt;
@@ -1082,23 +1119,30 @@ async fn run_proxied(
     only: &[String],
     timeout: Option<Duration>,
 ) -> Result<i32> {
-    let secrets = client.proxy_secrets(project, environment).await?;
-    let secrets = if only.is_empty() {
-        secrets
+    let all_secrets = client.proxy_secrets(project, environment).await?;
+    let (secrets, unselected, allowed_keys) = if only.is_empty() {
+        (all_secrets, Vec::new(), None)
     } else {
-        let by_key: BTreeMap<String, client::Secret> =
-            secrets.into_iter().map(|s| (s.key.clone(), s)).collect();
-        run::filter_keys(
+        let by_key: BTreeMap<String, client::Secret> = all_secrets
+            .into_iter()
+            .map(|s| (s.key.clone(), s))
+            .collect();
+        let all_keys: Vec<String> = by_key.keys().cloned().collect();
+        let selected = run::filter_keys(
             by_key,
             only,
             &format!("proxied secrets of {project}/{environment}"),
-        )?
-        .into_values()
-        .collect()
+        )?;
+        let unselected: Vec<String> = all_keys
+            .into_iter()
+            .filter(|k| !selected.contains_key(k))
+            .collect();
+        let allowed: Vec<String> = selected.keys().cloned().collect();
+        (selected.into_values().collect(), unselected, Some(allowed))
     };
     // The relay asks the client for a token per request, renewing as `send`
     // does, so a child that outlives the access token keeps working.
-    let remote = client.remote_proxy(project, environment)?;
+    let remote = client.remote_proxy(project, environment, allowed_keys)?;
     let mut env = BTreeMap::new();
     let mut hosts = std::collections::HashSet::new();
     for entry in secrets {
@@ -1137,7 +1181,11 @@ async fn run_proxied(
     let (program, args) = argv.split_first().expect("clap requires at least one");
     let proxy_url = format!("http://{addr}");
     let mut command = std::process::Command::new(program);
-    command.args(args).envs(&env).env_remove("ENVEIL_TOKEN");
+    command.args(args);
+    for key in &unselected {
+        command.env_remove(key);
+    }
+    command.envs(&env).env_remove("ENVEIL_TOKEN");
     for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
         command.env(name, &proxy_url);
     }

@@ -998,7 +998,14 @@ async fn delete_secret(
     )
     .await
     {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => (
+            StatusCode::NO_CONTENT,
+            [(
+                "x-enveil-soft-delete-days",
+                secret::SOFT_DELETE_RETENTION_DAYS.to_string(),
+            )],
+        )
+            .into_response(),
         Err(error) => fail(error),
     }
 }
