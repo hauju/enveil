@@ -462,7 +462,7 @@ fn PolicyRow(
 }
 
 #[component]
-fn MintForm(
+pub(super) fn MintForm(
     projects: Vec<ProjectInfo>,
     on_created: EventHandler<()>,
     on_close: EventHandler<()>,

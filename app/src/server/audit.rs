@@ -183,6 +183,43 @@ pub async fn list(
         .collect())
 }
 
+pub struct ActivityContext {
+    pub id: Uuid,
+    pub actor_name: Option<String>,
+    pub environment_name: Option<String>,
+    pub project_name: Option<String>,
+    pub project_slug: Option<String>,
+    pub secret_exists: bool,
+}
+
+pub async fn activity_context(
+    db: &Database,
+    ctx: &OrgContext,
+    event_ids: &[Uuid],
+) -> Result<Vec<ActivityContext>, AppError> {
+    Ok(sqlx::query_as!(
+        ActivityContext,
+        r#"SELECT a.id, COALESCE(i.name, NULLIF(u.name, ''), u.email) AS "actor_name?",
+                  e.name AS "environment_name?", p.name AS "project_name?",
+                  p.slug AS "project_slug?",
+                  (s.id IS NOT NULL) AS "secret_exists!"
+           FROM audit_events a
+           LEFT JOIN machine_identities i
+             ON a.actor_kind = 'machine' AND i.id = a.actor_id AND i.org_id = a.org_id
+           LEFT JOIN organization_members m
+             ON a.actor_kind = 'user' AND m.user_id = a.actor_id AND m.org_id = a.org_id
+           LEFT JOIN users u ON u.id = m.user_id
+           LEFT JOIN projects p ON p.id = a.project_id AND p.org_id = a.org_id
+           LEFT JOIN environments e ON e.id = a.environment_id AND e.project_id = p.id
+           LEFT JOIN secrets s ON s.project_id = p.id AND s.key = a.secret_key
+           WHERE a.org_id = $1 AND a.id = ANY($2)"#,
+        ctx.org_id(),
+        event_ids,
+    )
+    .fetch_all(&db.pool)
+    .await?)
+}
+
 /// Everyone who has read a specific secret key, newest first — the question an
 /// incident starts with.
 pub async fn readers_of(
