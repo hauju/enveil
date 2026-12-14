@@ -15,7 +15,7 @@ pub(super) fn ConnectCli(
     });
     rsx! {
         WorkspacePanel { title: "Connect CLI · {project.name}", on_close,
-            p { class: "text-sm mb-4", "Run setup in the repository. Check the organization before importing. A team project may require an organization API key." }
+            p { class: "text-sm mb-4", "Run these commands in the repository. Check the organization before importing. A team project may require an organization API key." }
             label { class: "form-control",
                 span { class: "label-text", "Default environment" }
                 select { class: "select", value: "{env}", onchange: move |e| env.set(e.value()),
@@ -26,6 +26,7 @@ pub(super) fn ConnectCli(
             }
             match &*origin.read() {
                 Some(Ok(server)) => rsx! {
+                    p { class: "text-sm mb-2", "Using CLI v0.3.1 or earlier? Follow the manual steps below." }
                     CommandBlock { command: "enveil setup --server {server} -p {project.slug} -e {env}" }
                     if import {
                         p { class: "text-sm mb-4", "Setup asks before comparing files and again before writing changes. .env goes to {env}. Named files like .env.production can target other environments." }
@@ -33,7 +34,7 @@ pub(super) fn ConnectCli(
                     h3 { class: "font-semibold", "Check the connection" }
                     CommandBlock { command: "enveil doctor" }
                     details {
-                        summary { class: "cursor-pointer text-sm font-medium", "Already configured or using an older CLI?" }
+                        summary { class: "cursor-pointer text-sm font-medium", "Manual steps for older CLIs and existing projects" }
                         p { class: "text-sm mt-3", "Skip init if the repository already has a .enveil.toml for this project." }
                         CommandBlock { command: "enveil init --server {server} -p {project.slug} -e {env}" }
                         CommandBlock { command: "enveil login\nenveil whoami\nenveil -p {project.slug} -e {env} list" }

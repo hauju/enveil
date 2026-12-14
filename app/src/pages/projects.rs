@@ -23,23 +23,106 @@ use crate::components::confirm_action::ConfirmAction;
 use crate::components::toast::{ToastLevel, show_toast};
 use crate::routes::Route;
 use crate::secrets::{
-    DeletedSecretInfo, EnvironmentInfo, ProjectInfo, SecretInfo, create_project, delete_secret,
-    list_deleted_secrets, list_environments, list_projects, list_secrets, rename_project,
-    reveal_secret, set_environment_protected, set_proxy_approval, set_proxy_hosts, set_secret,
-    set_secret_expiry, undelete_secret,
+    DeletedSecretInfo, EnvironmentInfo, ProjectInfo, ProjectSummary, SecretInfo, create_project,
+    delete_secret, list_deleted_secrets, list_environments, list_projects, list_secrets,
+    project_summaries, rename_project, reveal_secret, set_environment_protected,
+    set_proxy_approval, set_proxy_hosts, set_secret, set_secret_expiry, undelete_secret,
 };
 
 #[component]
 pub fn Projects() -> Element {
     let org = use_context::<SelectedOrg>().0;
-    let mut refresh = use_signal(|| 0u32);
-    let projects = use_resource(move || async move {
-        refresh();
-        list_projects(org()).await
-    });
-
+    let mut projects = use_resource(move || async move { project_summaries(org()).await });
     let mut adding = use_signal(|| false);
+    let mut search = use_signal(String::new);
     let nav = use_navigator();
+    let empty = matches!(&*projects.read(), Some(Ok(list)) if list.is_empty());
+
+    rsx! {
+        div { class: "max-w-4xl",
+            div { class: "flex flex-wrap justify-between items-center gap-4 mb-2",
+                h1 { class: "text-3xl font-bold", "Projects" }
+                if !adding() && matches!(&*projects.read(), Some(Ok(list)) if !list.is_empty()) {
+                    button { class: "btn btn-primary", onclick: move |_| adding.set(true), "New project" }
+                }
+            }
+            p { class: "text-base-content/70 mb-6",
+                {crate::i18n::tr("Organize secrets by project, with separate dev, staging and prod environments.")}
+            }
+
+            if adding() || empty {
+                ProjectCreateForm {
+                    cancellable: !empty,
+                    on_close: move |_| adding.set(false),
+                    on_created: move |project: ProjectInfo| {
+                        projects.restart();
+                        nav.push(Route::ProjectDetail { slug: project.slug });
+                    },
+                }
+            }
+
+            match &*projects.read() {
+                Some(Ok(list)) if list.is_empty() => rsx! {
+                    div { class: "empty-state text-base-content/60 py-10 text-center",
+                        {crate::i18n::tr("No projects yet. Create one above.")}
+                    }
+                },
+                Some(Ok(list)) => {
+                    let query = if list.len() > 1 { search().trim().to_lowercase() } else { String::new() };
+                    let matches: Vec<_> = list.iter().filter(|summary| project_matches(&summary.project, &query)).collect();
+                    rsx! {
+                        if list.len() > 1 {
+                            div { role: "search", class: "form-control mb-4",
+                                label { r#for: "project-search", class: "label-text", "Search projects" }
+                                input {
+                                    id: "project-search", r#type: "search", name: "query",
+                                    class: "input input-bordered", autocapitalize: "none", spellcheck: "false",
+                                    value: "{search}", oninput: move |e| search.set(e.value()),
+                                }
+                            }
+                        }
+                        if matches.is_empty() {
+                            p { role: "status", class: "text-base-content/60 py-10 text-center", "No projects match your search." }
+                        } else {
+                            div { class: "grid grid-cols-1 md:grid-cols-2 gap-4",
+                                for summary in matches {
+                                    ProjectCard { key: "{summary.project.id}", summary: summary.clone() }
+                                }
+                            }
+                        }
+                    }
+                },
+                Some(Err(e)) => rsx! {
+                    div { role: "alert", class: "alert alert-error",
+                        span { "{e}" }
+                        button { class: "btn btn-sm", onclick: move |_| projects.restart(), "Try again" }
+                    }
+                },
+                None => rsx! {
+                    div { role: "status", aria_label: "Loading projects", class: "loading loading-spinner" }
+                },
+            }
+        }
+    }
+}
+
+fn project_matches(project: &ProjectInfo, query: &str) -> bool {
+    query.is_empty()
+        || project.name.to_lowercase().contains(query)
+        || project.slug.to_lowercase().contains(query)
+        || project
+            .description
+            .as_ref()
+            .is_some_and(|description| description.to_lowercase().contains(query))
+}
+
+#[component]
+pub(super) fn ProjectCreateForm(
+    cancellable: bool,
+    on_close: EventHandler<()>,
+    on_created: EventHandler<ProjectInfo>,
+) -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let mut name = use_signal(String::new);
     let mut creating = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -57,86 +140,49 @@ pub fn Projects() -> Element {
         creating.set(true);
         error.set(None);
         spawn(async move {
-            match create_project(org(), label, None).await {
+            let result = create_project(org(), label, None).await;
+            creating.set(false);
+            match result {
                 Ok(project) => {
                     name.set(String::new());
-                    refresh += 1;
-                    nav.push(Route::ProjectDetail {
-                        slug: project.slug.clone(),
-                    });
                     show_toast(
                         format!("Created {} with dev, staging and prod", project.name),
                         ToastLevel::Success,
                     );
+                    on_created.call(project);
                 }
                 Err(e) => error.set(Some(e.to_string())),
             }
-            creating.set(false);
         });
     };
 
     rsx! {
-        div { class: "max-w-4xl",
-            div { class: "flex flex-wrap justify-between items-center gap-4 mb-2",
-                h1 { class: "text-3xl font-bold", "Projects" }
-                if !adding() && matches!(&*projects.read(), Some(Ok(list)) if !list.is_empty()) {
-                    button { class: "btn btn-primary", onclick: move |_| adding.set(true), "New project" }
+        form { class: "flex flex-col sm:flex-row sm:items-end gap-3 mb-6", onsubmit: create,
+            label { class: "form-control flex-1",
+                span { class: "label-text", "Project name" }
+                input {
+                    r#type: "text", required: true,
+                    class: "input input-bordered", placeholder: "e.g. Acme API",
+                    value: "{name}", oninput: move |e| name.set(e.value()),
                 }
             }
-            p { class: "text-base-content/70 mb-6",
-                {crate::i18n::tr("Organize secrets by project, with separate dev, staging and prod environments.")}
+            if cancellable {
+                button { r#type: "button", class: "btn btn-ghost", disabled: creating(), onclick: move |_| on_close.call(()), "Cancel" }
             }
-
-            if adding() || matches!(&*projects.read(), Some(Ok(list)) if list.is_empty()) {
-                form { class: "flex flex-col sm:flex-row sm:items-end gap-3 mb-6", onsubmit: create,
-                    label { class: "form-control flex-1",
-                        span { class: "label-text", "Project name" }
-                        input {
-                            r#type: "text", required: true,
-                            class: "input input-bordered", placeholder: "e.g. Acme API",
-                            value: "{name}", oninput: move |e| name.set(e.value()),
-                        }
-                    }
-                    if matches!(&*projects.read(), Some(Ok(list)) if !list.is_empty()) {
-                        button { r#type: "button", class: "btn btn-ghost", disabled: creating(), onclick: move |_| { adding.set(false); error.set(None); }, "Cancel" }
-                    }
-                    button {
-                        r#type: "submit", class: "btn btn-primary", disabled: creating(),
-                        if creating() { "Creating…" } else { "Create project" }
-                    }
-                }
-
+            button {
+                r#type: "submit", class: "btn btn-primary", disabled: creating(),
+                if creating() { "Creating…" } else { "Create project" }
             }
-            if let Some(message) = error() {
-                div { class: "alert alert-error mb-4", span { "{message}" } }
-            }
-
-            match &*projects.read_unchecked() {
-                Some(Ok(list)) if list.is_empty() => rsx! {
-                    div { class: "empty-state text-base-content/60 py-10 text-center",
-                        {crate::i18n::tr("No projects yet. Create one above.")}
-                    }
-                },
-                Some(Ok(list)) => rsx! {
-                    div { class: "grid grid-cols-1 md:grid-cols-2 gap-4",
-                        for project in list.clone() {
-                            ProjectCard { project }
-                        }
-                    }
-                },
-                Some(Err(e)) => rsx! {
-                    div { class: "alert alert-error", span { "{e}" } }
-                },
-                None => rsx! {
-                    div { class: "loading loading-spinner" }
-                },
-            }
+        }
+        if let Some(message) = error() {
+            div { role: "alert", class: "alert alert-error mb-4", span { "{message}" } }
         }
     }
 }
 
 #[component]
-fn ProjectCard(project: ProjectInfo) -> Element {
+fn ProjectCard(summary: ProjectSummary) -> Element {
+    let project = &summary.project;
     rsx! {
         Link {
             to: Route::ProjectDetail { slug: project.slug.clone() },
@@ -146,12 +192,34 @@ fn ProjectCard(project: ProjectInfo) -> Element {
                 div { class: "min-w-0 flex-1",
                     h2 { class: "font-medium truncate", "{project.name}" }
                     if project.slug != project.name { code { class: "text-xs text-base-content/60", "{project.slug}" } }
-                    if let Some(description) = project.description.clone() {
+                    if let Some(description) = &project.description {
                         p { class: "text-sm text-base-content/70 mt-1", "{description}" }
                     }
+                    ProjectCounts { secrets: summary.secrets, environments: summary.environments, protected: summary.protected, expiring_secrets: summary.expiring_secrets }
                 }
                 Icon { icon: LdArrowRight, width: 16, height: 16, class: "link-card-arrow" }
             }
+        }
+    }
+}
+
+#[component]
+pub(super) fn ProjectCounts(
+    secrets: i64,
+    environments: i64,
+    protected: i64,
+    expiring_secrets: i64,
+) -> Element {
+    rsx! {
+        p { class: "text-xs text-base-content/70 mt-1",
+            "{secrets} "
+            if secrets == 1 { "secret" } else { "secrets" }
+            " · {environments} "
+            if environments == 1 { "environment" } else { "environments" }
+            if protected > 0 { " ({protected} protected)" }
+        }
+        if expiring_secrets > 0 {
+            span { class: "badge badge-warning badge-sm mt-2", "{expiring_secrets} expiring soon" }
         }
     }
 }
@@ -959,6 +1027,23 @@ fn RevealButton(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_search_matches_name_slug_and_description() {
+        let mut project = ProjectInfo {
+            id: "project".into(),
+            name: "Billing API".into(),
+            slug: "payments".into(),
+            description: Some("Handles Invoices".into()),
+            created_at: String::new(),
+        };
+        for query in ["billing", "payments", "invoices", "", "  BILLING  "] {
+            assert!(project_matches(&project, &query.trim().to_lowercase()));
+        }
+        assert!(!project_matches(&project, "accounts"));
+        project.description = None;
+        assert!(!project_matches(&project, "invoices"));
+    }
 
     #[test]
     fn adding_a_secret_only_conflicts_with_the_same_key_and_environment() {

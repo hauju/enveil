@@ -23,6 +23,15 @@ pub struct ProjectInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectSummary {
+    pub project: ProjectInfo,
+    pub secrets: i64,
+    pub environments: i64,
+    pub protected: i64,
+    pub expiring_secrets: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EnvironmentInfo {
     pub id: String,
     pub slug: String,
@@ -98,6 +107,27 @@ pub struct AuditEntry {
     pub disclosing: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DashboardActivity {
+    pub disclosures: usize,
+    pub entries: Vec<ActivityEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActivityEntry {
+    pub id: String,
+    pub action: String,
+    pub actor_kind: String,
+    pub actor_id: String,
+    pub actor_name: Option<String>,
+    pub environment_name: Option<String>,
+    pub project_name: Option<String>,
+    pub project_slug: Option<String>,
+    pub secret_key: Option<String>,
+    pub secret_exists: bool,
+    pub occurred_at: String,
+}
+
 /// Resolve the caller and the organization they are acting in.
 #[cfg(feature = "server")]
 pub(crate) async fn caller_org(
@@ -150,14 +180,34 @@ pub(crate) fn actor(
 pub async fn list_projects(org_id: Option<String>) -> Result<Vec<ProjectInfo>, ServerFnError> {
     let (state, ctx) = caller_org(session, org_id).await?;
     let projects = crate::server::project::list(&state.db, &ctx).await?;
-    Ok(projects
+    Ok(projects.into_iter().map(project_info).collect())
+}
+
+#[cfg(feature = "server")]
+fn project_info(project: enveil_core::project::Project) -> ProjectInfo {
+    ProjectInfo {
+        id: project.id.to_string(),
+        slug: project.slug,
+        name: project.name,
+        description: project.description,
+        created_at: project.created_at.to_rfc3339(),
+    }
+}
+
+#[post("/api/projects/summaries", session: auth::UserSession)]
+pub async fn project_summaries(
+    org_id: Option<String>,
+) -> Result<Vec<ProjectSummary>, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let summaries = crate::server::project::summaries(&state.db, &ctx).await?;
+    Ok(summaries
         .into_iter()
-        .map(|p| ProjectInfo {
-            id: p.id.to_string(),
-            slug: p.slug,
-            name: p.name,
-            description: p.description,
-            created_at: p.created_at.to_rfc3339(),
+        .map(|summary| ProjectSummary {
+            project: project_info(summary.project),
+            secrets: summary.secrets,
+            environments: summary.environments,
+            protected: summary.protected,
+            expiring_secrets: summary.expiring_secrets,
         })
         .collect())
 }
@@ -691,6 +741,46 @@ pub async fn recent_audit(
     let (state, ctx) = caller_org(session, org_id).await?;
     let events = crate::server::audit::list(&state.db, &ctx, limit).await?;
     Ok(events.into_iter().map(to_entry).collect())
+}
+
+#[post("/api/audit/dashboard", session: auth::UserSession)]
+pub async fn dashboard_activity(
+    org_id: Option<String>,
+) -> Result<DashboardActivity, ServerFnError> {
+    use crate::server::audit;
+
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let events = audit::list(&state.db, &ctx, 100).await?;
+    let disclosures = events
+        .iter()
+        .filter(|event| event.action.discloses_secrets())
+        .count();
+    let ids: Vec<_> = events.iter().take(5).map(|event| event.id).collect();
+    let context = audit::activity_context(&state.db, &ctx, &ids).await?;
+    let entries = events
+        .into_iter()
+        .take(5)
+        .map(|event| {
+            let context = context.iter().find(|row| row.id == event.id);
+            ActivityEntry {
+                id: event.id.to_string(),
+                action: event.action.as_db_str().to_string(),
+                actor_kind: event.actor.kind_str().to_string(),
+                actor_id: event.actor.id().to_string(),
+                actor_name: context.and_then(|row| row.actor_name.clone()),
+                environment_name: context.and_then(|row| row.environment_name.clone()),
+                project_name: context.and_then(|row| row.project_name.clone()),
+                project_slug: context.and_then(|row| row.project_slug.clone()),
+                secret_key: event.secret_key,
+                secret_exists: context.is_some_and(|row| row.secret_exists),
+                occurred_at: event.occurred_at.to_rfc3339(),
+            }
+        })
+        .collect();
+    Ok(DashboardActivity {
+        disclosures,
+        entries,
+    })
 }
 
 /// Who has read one secret — the question an incident starts with.
