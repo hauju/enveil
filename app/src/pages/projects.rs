@@ -9,11 +9,14 @@ use dioxus::prelude::*;
 use dioxus_free_icons::{
     Icon,
     icons::ld_icons::{
-        LdArrowRight, LdEye, LdEyeOff, LdFolderLock, LdHistory, LdLink, LdLock, LdLockOpen,
-        LdPencil, LdPlus, LdSettings,
+        LdArrowRight, LdBot, LdCircleCheck, LdCircleMinus, LdEye, LdEyeOff, LdFolderLock, LdLink,
+        LdLock, LdLockOpen, LdPencil, LdSettings, LdTerminal,
     },
 };
 
+use super::identities::MintForm;
+use super::secret_detail::VersionList;
+use crate::components::workspace::{CommandBlock, WorkspacePanel};
 use crate::orgs::SelectedOrg;
 
 use crate::components::confirm_action::ConfirmAction;
@@ -303,14 +306,36 @@ struct SecretTarget {
     replacing: bool,
 }
 
+#[derive(Clone, PartialEq)]
+enum Panel {
+    Connect(bool),
+    Edit(Option<SecretTarget>),
+    Settings(SecretInfo),
+    Inspect(SecretInfo, EnvironmentInfo),
+    Agent(Option<String>),
+}
+
+fn matches_filter(secret: &SecretInfo, envs: &[EnvironmentInfo], filter: &str) -> bool {
+    match filter {
+        "Missing" => envs.iter().any(|e| secret.policy_in(&e.id).is_none()),
+        "Proxy" => envs.iter().any(|e| {
+            secret
+                .policy_in(&e.id)
+                .is_some_and(|(hosts, _)| !hosts.is_empty())
+        }),
+        "Linked" => !secret.links.is_empty(),
+        _ => true,
+    }
+}
+
 #[component]
 fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
     let org = use_context::<SelectedOrg>().0;
     let mut refresh = use_signal(|| 0u32);
-    let mut adding = use_signal(|| false);
-    let mut editing = use_signal(|| None::<SecretTarget>);
-    let mut settings = use_signal(|| None::<SecretInfo>);
-    let mut filter = use_signal(String::new);
+    let mut panel = use_signal(|| None::<Panel>);
+    let mut filter = use_signal(|| "All keys");
+    let mut search = use_signal(String::new);
+    let query = search().trim().to_lowercase();
     let environments = use_resource({
         let id = project.id.clone();
         move || {
@@ -347,81 +372,125 @@ fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
         .and_then(|r| r.as_ref().ok())
         .cloned()
         .unwrap_or_default();
-    let empty = matches!(&*secrets.read(), Some(Ok(list)) if list.is_empty());
-    let loaded =
-        matches!(&*secrets.read(), Some(Ok(_))) && matches!(&*environments.read(), Some(Ok(_)));
-    let show_editor = loaded && (adding() || editing().is_some() || empty);
+    let close = move |_| panel.set(None);
+    let saved = move |_| {
+        panel.set(None);
+        refresh += 1;
+    };
 
     rsx! {
         Link { to: Route::Projects {}, class: "link link-hover text-sm", "← Projects" }
         div { class: "flex flex-wrap items-center justify-between gap-4 mt-2 mb-6",
             ProjectTitle { project: project.clone(), on_renamed }
-            if loaded && !show_editor {
-                button { class: "btn btn-primary", onclick: move |_| { settings.set(None); adding.set(true); }, "Add secret" }
+            if let (Some(Ok(_)), Some(Ok(list))) = (&*environments.read(), &*secrets.read()) && !list.is_empty() {
+                div { class: "project-actions flex flex-wrap gap-2",
+                    button { class: "btn btn-sm", onclick: move |_| panel.set(Some(Panel::Connect(false))),
+                        Icon { icon: LdTerminal, width: 16, height: 16 } "Connect CLI"
+                    }
+                    if envs.iter().any(|e| e.can_manage) {
+                        button { class: "btn btn-sm", onclick: move |_| panel.set(Some(Panel::Agent(None))),
+                            Icon { icon: LdBot, width: 16, height: 16 } "Give agent access"
+                        }
+                    }
+                    button { class: "btn btn-sm btn-primary", onclick: move |_| panel.set(Some(Panel::Edit(None))), "Add secret" }
+                }
             }
         }
 
-        if show_editor {
-            SecretEditor {
-                key: "{editing():?}", project_id: project.id.clone(), environments: envs.clone(),
-                target: editing(), secrets: secrets.read().as_ref().and_then(|r| r.as_ref().ok()).cloned().unwrap_or_default(),
-                can_cancel: !empty,
-                on_cancel: move |_| { adding.set(false); editing.set(None); },
-                on_saved: move |_| { adding.set(false); editing.set(None); refresh += 1; },
-            }
-        }
-        if let Some(secret) = settings() {
-            SecretSettings {
-                key: "{secret.key}", project_id: project.id.clone(), secret,
-                on_close: move |_| settings.set(None),
-                on_changed: move |_| { settings.set(None); refresh += 1; },
+        if let Some(active) = panel() {
+            match active {
+                Panel::Edit(target) => rsx! {
+                    SecretEditor {
+                        project_id: project.id.clone(), environments: envs.clone(),
+                        target, secrets: secrets.read().as_ref().and_then(|r| r.as_ref().ok()).cloned().unwrap_or_default(),
+                        on_cancel: close, on_saved: saved,
+                    }
+                },
+                Panel::Settings(secret) => rsx! {
+                    SecretSettings { project_id: project.id.clone(), secret, on_close: close, on_changed: saved }
+                },
+                Panel::Inspect(secret, env) => rsx! {
+                    InspectSecret { project: project.clone(), secret, env, panel }
+                },
+                Panel::Connect(import) => rsx! {
+                    ConnectCli { project: project.clone(), environments: envs.clone(), import, on_close: saved }
+                },
+                Panel::Agent(environment) => rsx! {
+                    MintForm { projects: vec![project.clone()], initial_environment: environment, on_created: move |_| {}, on_close: close }
+                },
             }
         }
 
         match (&*environments.read(), &*secrets.read()) {
             (Some(Err(e)), _) | (_, Some(Err(e))) => rsx! { div { role: "alert", class: "alert alert-error", "Could not load secrets: {e}" } },
-            (Some(Ok(_)), Some(Ok(list))) if list.is_empty() => rsx! {},
-            (Some(Ok(_)), Some(Ok(list))) => rsx! {
-                div { class: "flex flex-wrap items-center justify-between gap-3 mb-3",
-                    div {
-                        p { class: "text-sm text-base-content/70", "Secrets · {list.len()}" }
-                        if envs.iter().any(EnvironmentInfo::locked) {
-                            p { class: "text-sm text-base-content/70", "Values in protected environments need an admin to read or change." }
+            (Some(Ok(_)), Some(Ok(list))) if list.is_empty() => rsx! {
+                section { class: "card bg-base-200 border border-base-300",
+                    div { class: "card-body",
+                        h2 { class: "card-title", "Set up {project.name}" }
+                        p { class: "text-base-content/70", "Import existing .env files from your terminal or add the first key here." }
+                        div { class: "flex flex-wrap gap-2 mt-3",
+                            button { class: "btn btn-primary", onclick: move |_| panel.set(Some(Panel::Connect(true))), "Import .env" }
+                            button { class: "btn", onclick: move |_| panel.set(Some(Panel::Connect(false))), "Connect CLI" }
+                            button { class: "btn", onclick: move |_| panel.set(Some(Panel::Edit(None))), "Add secret" }
                         }
                     }
-                    input {
-                        r#type: "search", class: "input input-sm w-full sm:w-64", placeholder: "Filter secrets",
-                        aria_label: "Filter secrets", value: "{filter}", oninput: move |e| filter.set(e.value()),
-                    }
                 }
-                div { class: "overflow-x-auto",
-                    table { class: "table table-sm secret-table",
-                        thead { tr {
-                            th { class: "w-[34%]", "Secret" }
-                            for environment in &envs {
-                                th {
-                                    "{environment.name} "
-                                    if environment.can_manage {
-                                        ProtectionToggle { environment: environment.clone(), on_changed: move |_| refresh += 1 }
-                                    } else if environment.protected {
-                                        span { class: "text-base-content/60", title: "Protected", aria_label: "Protected",
-                                            Icon { icon: LdLock, width: 12, height: 12 }
-                                        }
-                                        " "
-                                    }
-                                    span { class: "font-normal text-base-content/60",
-                                        "{list.iter().filter(|s| s.set_in.contains(&environment.id) || s.links.iter().any(|l| l.environment_id == environment.id)).count()}/{list.len()}"
+            },
+            (Some(Ok(_)), Some(Ok(list))) => {
+                let visible: Vec<_> = list.iter().filter(|s| matches_filter(s, &envs, filter()) &&
+                    (s.key.to_lowercase().contains(&query) || envs.iter().any(|e| s.policy_in(&e.id)
+                        .is_some_and(|(hosts, _)| hosts.iter().any(|h| h.to_lowercase().contains(&query)))))).collect();
+                rsx! {
+                    div { class: "secret-filters",
+                        div {
+                            for label in ["All keys", "Missing", "Proxy", "Linked"] {
+                                button { aria_pressed: filter() == label, onclick: move |_| filter.set(label),
+                                    "{label} "
+                                    span { class: "text-base-content/60",
+                                        "{list.iter().filter(|s| matches_filter(s, &envs, label)).count()}"
                                     }
                                 }
                             }
-                        } }
-                        tbody {
-                            for secret in list.iter().filter(|s| s.key.to_lowercase().contains(&filter().trim().to_lowercase())) {
-                                SecretRow {
-                                    key: "{secret.key}-{refresh()}", secret: secret.clone(), environments: envs.clone(),
-                                    project_id: project.id.clone(), project_slug: project.slug.clone(),
-                                    on_edit: move |target| { settings.set(None); adding.set(false); editing.set(Some(target)); },
-                                    on_settings: move |secret| { adding.set(false); editing.set(None); settings.set(Some(secret)); },
+                        }
+                        input {
+                            r#type: "search", class: "input input-sm w-full sm:w-64", placeholder: "Find a key or host",
+                            aria_label: "Find a key or host", value: "{search}", oninput: move |e| search.set(e.value()),
+                        }
+                    }
+                    if envs.iter().any(EnvironmentInfo::locked) {
+                        p { class: "text-sm text-base-content/70 mb-3", "Values in protected environments need an admin to read or change." }
+                    }
+                    if visible.is_empty() {
+                        div { class: "text-center py-8", role: "status",
+                            p { "No matching secrets" }
+                            button { class: "btn btn-ghost text-primary", onclick: move |_| { search.set(String::new()); filter.set("All keys"); }, "Clear filters" }
+                        }
+                    } else {
+                        div { class: "overflow-x-auto",
+                            table { class: "table table-sm secret-table",
+                                thead { tr {
+                                    th { class: "w-[34%]", "Secret" }
+                                    for environment in &envs {
+                                        th {
+                                            "{environment.name} "
+                                            if environment.can_manage {
+                                                ProtectionToggle { environment: environment.clone(), on_changed: move |_| refresh += 1 }
+                                            } else if environment.protected {
+                                                span { class: "text-base-content/60", title: "Protected", aria_label: "Protected",
+                                                    Icon { icon: LdLock, width: 12, height: 12 }
+                                                }
+                                                " "
+                                            }
+                                            span { class: "font-normal text-base-content/60",
+                                                "{list.iter().filter(|s| s.policy_in(&environment.id).is_some()).count()}/{list.len()}"
+                                            }
+                                        }
+                                    }
+                                } }
+                                tbody {
+                                    for secret in visible {
+                                        SecretRow { key: "{secret.key}", project_slug: project.slug.clone(), secret: secret.clone(), environments: envs.clone(), panel }
+                                    }
                                 }
                             }
                         }
@@ -531,7 +600,6 @@ fn SecretEditor(
     environments: Vec<EnvironmentInfo>,
     secrets: Vec<SecretInfo>,
     target: Option<SecretTarget>,
-    can_cancel: bool,
     on_cancel: EventHandler<()>,
     on_saved: EventHandler<()>,
 ) -> Element {
@@ -569,12 +637,6 @@ fn SecretEditor(
         .find(|e| e.id == environment())
         .map(|e| e.name.clone())
         .unwrap_or_default();
-    use_effect(move || {
-        document::eval(
-            "document.getElementById('secret-editor')?.scrollIntoView({block:'nearest'}); document.getElementById('secret-editor-focus')?.focus({preventScroll:true});",
-        );
-    });
-
     let save = move |event: FormEvent| {
         event.prevent_default();
         if saving() {
@@ -625,16 +687,15 @@ fn SecretEditor(
     };
 
     rsx! {
-        form { id: "secret-editor", class: "card bg-base-200 border border-base-300 mb-6", onsubmit: save,
-            div { class: "card-body gap-4",
-                h2 { class: "card-title text-lg", "{title}" }
+        WorkspacePanel { title, on_close: on_cancel, busy: saving(),
+            form { class: "flex flex-col gap-4", onsubmit: save,
                 if fixed {
                     p { class: "text-sm", code { class: "font-mono break-all", "{name}" } " · {environment_name}" }
                 } else {
                     div { class: "grid grid-cols-1 md:grid-cols-2 gap-4",
                         label { class: "form-control",
                             span { class: "label-text", "Secret key" }
-                            input { id: "secret-editor-focus", class: "input font-mono", required: true, disabled: saving(),
+                            input { autofocus: true, class: "input font-mono", required: true, disabled: saving(),
                                 placeholder: "DATABASE_URL", value: "{name}", oninput: move |e| name.set(e.value()), }
                         }
                         label { class: "form-control",
@@ -647,7 +708,7 @@ fn SecretEditor(
                 }
                 label { class: "form-control",
                     span { class: "label-text", if replacing { "New value" } else { "Secret value" } }
-                    input { id: if fixed { "secret-editor-focus" } else { "secret-editor-value" },
+                    input { autofocus: fixed,
                         r#type: if visible() { "text" } else { "password" }, autocomplete: "new-password",
                         class: "input font-mono", required: true, disabled: saving(),
                         value: "{value}", oninput: move |e| value.set(e.value()),
@@ -665,7 +726,7 @@ fn SecretEditor(
                         "Show value"
                     }
                     div { class: "flex gap-2",
-                        if can_cancel { button { r#type: "button", class: "btn btn-ghost", disabled: saving(), onclick: move |_| on_cancel.call(()), "Cancel" } }
+                        button { r#type: "button", class: "btn btn-ghost", disabled: saving(), onclick: move |_| on_cancel.call(()), "Cancel" }
                         button { r#type: "submit", class: "btn btn-primary", disabled: saving() || environment().is_empty(),
                             if saving() { "Saving…" } else { "Save secret" }
                         }
@@ -715,96 +776,11 @@ fn expiry_label(
 fn secret_is_set(secrets: &[SecretInfo], key: &str, environment_id: &str) -> bool {
     secrets
         .iter()
-        .any(|s| s.key == key && s.set_in.iter().any(|id| id == environment_id))
+        .any(|s| s.key == key && s.policy_in(environment_id).is_some())
 }
 
-#[component]
-fn SecretRow(
-    secret: SecretInfo,
-    environments: Vec<EnvironmentInfo>,
-    project_id: String,
-    project_slug: String,
-    on_edit: EventHandler<SecretTarget>,
-    on_settings: EventHandler<SecretInfo>,
-) -> Element {
-    let mut revealed = use_signal(|| None::<(String, String)>);
-    rsx! {
-        tr {
-            td { class: "secret-name",
-                div { class: "flex items-center gap-1 min-w-0",
-                    code { class: "font-mono text-sm [overflow-wrap:anywhere] font-medium mr-auto",
-                        // Long names wrap after an underscore, not mid-word.
-                        for part in secret.key.split_inclusive('_') { "{part}" wbr {} }
-                    }
-                    Link { to: Route::SecretDetail { slug: project_slug.clone(), secret: secret.key.clone() },
-                        class: "btn btn-ghost btn-xs btn-square text-base-content/60", title: "History", aria_label: "History of {secret.key}",
-                        Icon { icon: LdHistory, width: 14, height: 14 }
-                    }
-                    button { class: "btn btn-ghost btn-xs btn-square text-base-content/60", title: "Settings", aria_label: "Settings for {secret.key}",
-                        onclick: { let secret = secret.clone(); move |_| on_settings.call(secret.clone()) },
-                        Icon { icon: LdSettings, width: 14, height: 14 }
-                    }
-                }
-                if let Some(note) = &secret.note { p { class: "text-xs text-base-content/70", "{note}" } }
-                if let Some((label, tone)) = secret.expires_at.as_deref().and_then(|t| expiry_label(t, chrono::Utc::now())) {
-                    p { class: "text-xs {tone}", "{label}" }
-                }
-            }
-            for (env, link) in environments.into_iter().map(|e| { let link = secret.links.iter().find(|l| l.environment_id == e.id).cloned(); (e, link) }) {
-                td { "data-label": "{env.name}",
-                    // A revealed value flows as text, so the hide and edit buttons trail its
-                    // last line instead of dropping onto a line of their own.
-                    div { class: if revealed().is_some_and(|(id, _)| id == env.id) { "secret-value min-w-0 leading-6 space-x-1" } else { "flex flex-wrap items-center gap-1 min-w-0" },
-                        // A link shows where its value lives; reading it reads the source,
-                        // and it is changed there, so it has no edit button here.
-                        if let Some(link) = &link {
-                            span { class: "inline-flex items-center gap-1 text-xs text-base-content/70 [overflow-wrap:anywhere]", title: "Linked: reads return the value of {link.source}",
-                                Icon { icon: LdLink, width: 12, height: 12 }
-                                "{link.source}"
-                            }
-                            if !env.locked() {
-                                if revealed().is_some_and(|(id, _)| id == env.id) {
-                                    code { class: "font-mono text-xs break-all", {revealed().map(|(_, value)| value).unwrap_or_default()} }
-                                    button { class: "btn btn-ghost btn-xs btn-square", title: "Hide", aria_label: format!("Hide {} in {}", secret.key, env.name), onclick: move |_| revealed.set(None),
-                                        Icon { icon: LdEyeOff, width: 14, height: 14 }
-                                    }
-                                } else {
-                                    RevealButton { project_id: project_id.clone(), secret_key: secret.key.clone(), environment_id: env.id.clone(), revealed }
-                                }
-                            }
-                        } else if env.locked() {
-                            if secret.set_in.contains(&env.id) {
-                                span { class: "font-mono text-sm text-base-content/60", "aria-hidden": "true", "••••••" }
-                            } else { span { class: "text-sm text-base-content/40", "aria-hidden": "true", "—" } }
-                        } else if secret.set_in.contains(&env.id) {
-                            if revealed().is_some_and(|(id, _)| id == env.id) {
-                                code { class: "font-mono text-xs break-all", {revealed().map(|(_, value)| value).unwrap_or_default()} }
-                                button { class: "btn btn-ghost btn-xs btn-square", title: "Hide", aria_label: format!("Hide {} in {}", secret.key, env.name), onclick: move |_| revealed.set(None),
-                                    Icon { icon: LdEyeOff, width: 14, height: 14 }
-                                }
-                            } else {
-                                span { class: "font-mono text-sm text-base-content/60", "aria-hidden": "true", "••••••" }
-                                RevealButton { project_id: project_id.clone(), secret_key: secret.key.clone(), environment_id: env.id.clone(), revealed }
-                            }
-                        } else { span { class: "text-sm text-base-content/40", "aria-hidden": "true", "—" } }
-                        if !env.locked() && link.is_none() { button {
-                            class: if secret.set_in.contains(&env.id) { "btn btn-ghost btn-xs btn-square" } else { "btn btn-ghost btn-xs text-primary" },
-                            title: if secret.set_in.contains(&env.id) { "Edit" } else { "Set value" },
-                            aria_label: format!("{} {} in {}", if secret.set_in.contains(&env.id) { "Edit" } else { "Set" }, secret.key, env.name),
-                            onclick: { let target = SecretTarget { key: secret.key.clone(), environment_id: env.id.clone(), replacing: secret.set_in.contains(&env.id) }; move |_| on_edit.call(target.clone()) },
-                            if secret.set_in.contains(&env.id) {
-                                Icon { icon: LdPencil, width: 14, height: 14 }
-                            } else {
-                                Icon { icon: LdPlus, width: 14, height: 14 }
-                                "Set"
-                            }
-                        } }
-                    }
-                }
-            }
-        }
-    }
-}
+mod workspace;
+use workspace::{ConnectCli, InspectSecret, SecretRow};
 
 #[component]
 fn SecretSettings(
@@ -819,11 +795,6 @@ fn SecretSettings(
     let stored_approval = secret.proxy_approval;
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
-    use_effect(move || {
-        document::eval(
-            "document.getElementById('secret-settings')?.scrollIntoView({block:'nearest'}); document.getElementById('proxy-hosts')?.focus({preventScroll:true});",
-        );
-    });
     let save = {
         let project_id = project_id.clone();
         let key = secret.key.clone();
@@ -882,16 +853,12 @@ fn SecretSettings(
         }
     };
     rsx! {
-        section { id: "secret-settings", class: "card bg-base-200 border border-base-300 mb-6",
-            div { class: "card-body gap-4",
-                div { class: "flex flex-wrap justify-between items-center gap-3",
-                    h2 { class: "card-title text-lg break-all", "Settings · {secret.key}" }
-                    button { class: "btn btn-ghost btn-sm", disabled: busy(), onclick: move |_| on_close.call(()), "Close" }
-                }
+        WorkspacePanel { title: "Settings · {secret.key}", on_close, busy: busy(),
+            div { class: "flex flex-col gap-4",
                 form { onsubmit: save,
                     label { class: "form-control",
                         span { class: "label-text", "Allowed proxy hosts" }
-                        input { id: "proxy-hosts", class: "input font-mono", placeholder: "api.stripe.com, api.example.com", value: "{hosts}", disabled: busy(), oninput: move |e| hosts.set(e.value()), }
+                        input { autofocus: true, class: "input font-mono", placeholder: "api.stripe.com, api.example.com", value: "{hosts}", disabled: busy(), oninput: move |e| hosts.set(e.value()), }
                     }
                     p { class: "text-sm text-base-content/70 mt-2", "Hosts that enveil run --proxy may send this secret to. Separate hosts with commas." }
                     label { class: "label cursor-pointer justify-start gap-3 mt-3",
@@ -1007,6 +974,40 @@ mod tests {
         assert!(secret_is_set(&secrets, "DATABASE_URL", "dev"));
         assert!(!secret_is_set(&secrets, "DATABASE_URL", "prod"));
         assert!(!secret_is_set(&secrets, "API_KEY", "dev"));
+    }
+
+    #[test]
+    fn linked_values_are_present_and_use_the_source_proxy_policy() {
+        let secret = SecretInfo {
+            key: "PAYMENTS".into(),
+            note: None,
+            set_in: vec!["dev".into()],
+            proxy_hosts: vec![],
+            proxy_approval: false,
+            expires_at: None,
+            links: vec![crate::secrets::LinkInfo {
+                environment_id: "prod".into(),
+                source: "shared/prod:PAYMENTS".into(),
+                proxy_hosts: vec!["api.example.test".into()],
+                proxy_approval: true,
+            }],
+        };
+        let envs = ["dev", "prod"].map(|id| EnvironmentInfo {
+            id: id.into(),
+            name: id.into(),
+            slug: id.into(),
+            protected: false,
+            can_manage: true,
+        });
+        assert!(!matches_filter(&secret, &envs, "Missing"));
+        assert!(matches_filter(&secret, &envs, "Linked"));
+        assert!(matches_filter(&secret, &envs, "Proxy"));
+        assert_eq!(secret.policy_in("staging"), None);
+        assert_eq!(secret.policy_in("dev"), Some(([].as_slice(), false)));
+        assert_eq!(
+            secret.policy_in("prod"),
+            Some((secret.links[0].proxy_hosts.as_slice(), true))
+        );
     }
 
     #[test]

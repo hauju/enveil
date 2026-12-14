@@ -12,13 +12,18 @@ use crate::components::toast::{ToastLevel, show_toast};
 use crate::orgs::SelectedOrg;
 
 #[component]
-pub fn Approvals() -> Element {
+pub fn Approvals(request: String, organization: String) -> Element {
     let org = use_context::<SelectedOrg>().0;
     let mut refresh = use_signal(|| 0u32);
-    let grants = use_resource(move || async move {
+    let grants = use_resource(use_reactive!(|organization| async move {
         refresh();
-        list_approvals(org()).await
-    });
+        let target = if organization.is_empty() {
+            org()
+        } else {
+            Some(organization)
+        };
+        list_approvals(target).await
+    }));
 
     rsx! {
         div { class: "max-w-5xl",
@@ -26,52 +31,63 @@ pub fn Approvals() -> Element {
             p { class: "text-base-content/70 mb-6",
                 {crate::i18n::tr("Agents ask here before the proxy injects a secret that needs approval. They never see the value either way.")}
             }
+            if !request.is_empty() {
+                Link { class: "link link-primary text-sm", to: crate::routes::Route::Approvals { request: String::new(), organization: String::new() }, "← All approvals" }
+            }
             match &*grants.read_unchecked() {
                 Some(Ok(list)) => {
-                    let pending: Vec<GrantInfo> = list.iter().filter(|g| g.status == "pending").cloned().collect();
-                    let active: Vec<GrantInfo> = list.iter().filter(|g| g.status == "approved").cloned().collect();
+                    let matching = list.iter().filter(|g| request.is_empty() || g.id == request);
+                    let pending: Vec<GrantInfo> = matching.clone().filter(|g| g.status == "pending").cloned().collect();
+                    let active: Vec<GrantInfo> = matching.filter(|g| g.status == "approved").cloned().collect();
                     rsx! {
-                        h2 { class: "text-lg font-semibold mb-3", "Pending" }
-                        if pending.is_empty() {
-                            p { class: "text-sm text-base-content/70 mb-8", "Nothing is waiting." }
-                        } else {
-                            div { class: "overflow-x-auto mb-8",
-                                table { class: "table record-table",
-                                    thead {
-                                        tr {
-                                            th { {crate::i18n::tr("Identity")} }
-                                            th { {crate::i18n::tr("Secret")} }
-                                            th { {crate::i18n::tr("Host")} }
-                                            th { {crate::i18n::tr("Requested")} }
-                                            th {}
+                        if !request.is_empty() && active.is_empty() && pending.is_empty() {
+                            p { role: "status", class: "mt-4", "This request is no longer pending or active." }
+                        }
+                        if request.is_empty() || !pending.is_empty() {
+                            h2 { class: "text-lg font-semibold mb-3 mt-4", "Pending" }
+                            if pending.is_empty() {
+                                p { class: "text-sm text-base-content/70 mb-8", "Nothing is waiting." }
+                            } else {
+                                div { class: "overflow-x-auto mb-8",
+                                    table { class: "table record-table",
+                                        thead {
+                                            tr {
+                                                th { {crate::i18n::tr("Identity")} }
+                                                th { {crate::i18n::tr("Secret")} }
+                                                th { {crate::i18n::tr("Host")} }
+                                                th { {crate::i18n::tr("Requested")} }
+                                                th {}
+                                            }
                                         }
-                                    }
-                                    tbody {
-                                        for grant in pending {
-                                            PendingRow { key: "{grant.id}", grant: grant.clone(), on_changed: move |_| refresh += 1 }
+                                        tbody {
+                                            for grant in pending {
+                                                PendingRow { key: "{grant.id}", grant: grant.clone(), on_changed: move |_| refresh += 1 }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                        h2 { class: "text-lg font-semibold mb-3", "Active grants" }
-                        if active.is_empty() {
-                            p { class: "text-sm text-base-content/70", "No agent holds an approval." }
-                        } else {
-                            div { class: "overflow-x-auto",
-                                table { class: "table record-table",
-                                    thead {
-                                        tr {
-                                            th { {crate::i18n::tr("Identity")} }
-                                            th { {crate::i18n::tr("Secret")} }
-                                            th { {crate::i18n::tr("Host")} }
-                                            th { {crate::i18n::tr("Expires")} }
-                                            th {}
+                        if request.is_empty() || !active.is_empty() {
+                            h2 { class: "text-lg font-semibold mb-3 mt-4", "Active grants" }
+                            if active.is_empty() {
+                                p { class: "text-sm text-base-content/70", "No agent holds an approval." }
+                            } else {
+                                div { class: "overflow-x-auto",
+                                    table { class: "table record-table",
+                                        thead {
+                                            tr {
+                                                th { {crate::i18n::tr("Identity")} }
+                                                th { {crate::i18n::tr("Secret")} }
+                                                th { {crate::i18n::tr("Host")} }
+                                                th { {crate::i18n::tr("Expires")} }
+                                                th {}
+                                            }
                                         }
-                                    }
-                                    tbody {
-                                        for grant in active {
-                                            ActiveRow { key: "{grant.id}", grant: grant.clone(), on_changed: move |_| refresh += 1 }
+                                        tbody {
+                                            for grant in active {
+                                                ActiveRow { key: "{grant.id}", grant: grant.clone(), on_changed: move |_| refresh += 1 }
+                                            }
                                         }
                                     }
                                 }

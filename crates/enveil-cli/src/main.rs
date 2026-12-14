@@ -13,6 +13,7 @@ mod keychain;
 mod kube;
 mod login;
 mod run;
+mod setup;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -59,7 +60,7 @@ struct Cli {
     server: Option<String>,
 
     /// Print one JSON document instead of text (list, deleted, history,
-    /// projects, environments, hosts, whoami). Values are never included.
+    /// projects, environments, hosts, whoami, doctor, diff). Values are never included.
     #[arg(long, global = true)]
     json: bool,
 
@@ -69,6 +70,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Connect this directory, choose a project and optionally import .env files.
+    Setup,
+    /// Check the selected server, identity and environment without fetching values.
+    Doctor,
+    /// Compare key names across two environments without fetching values.
+    Diff { from: String, to: String },
     /// Write .enveil.toml for a project in this directory.
     ///
     /// Takes the project from `--project`, the environment from
@@ -366,7 +373,14 @@ async fn main() {
     // what kind of failure it was.
     if let Err(error) = dispatch().await {
         eprintln!("Error: {error:?}");
-        std::process::exit(failure_code(&error));
+        let code = failure_code(&error);
+        match code {
+            3 => eprintln!("Check your identity and scope with `enveil whoami`."),
+            4 => eprintln!("Wait for the limit to reset before retrying."),
+            5 => eprintln!("Check the target with `enveil projects` and `enveil environments`."),
+            _ => {}
+        }
+        std::process::exit(code);
     }
 }
 
@@ -426,7 +440,10 @@ async fn dispatch() -> Result<()> {
         return Ok(());
     }
 
-    // `init` is the one command that runs without an existing config.
+    if let Command::Setup = cli.command {
+        return setup::setup(cli.server, cli.project, cli.environment).await;
+    }
+
     if let Command::Init { create, agents } = &cli.command {
         let path = std::env::current_dir()?.join(config::FILE_NAME);
         if path.exists() {
@@ -592,7 +609,8 @@ async fn dispatch() -> Result<()> {
     let project = resolved.project.as_str();
 
     match cli.command {
-        Command::Init { .. }
+        Command::Setup
+        | Command::Init { .. }
         | Command::Login { .. }
         | Command::Logout
         | Command::Projects
@@ -600,6 +618,76 @@ async fn dispatch() -> Result<()> {
         | Command::Whoami
         | Command::Completions { .. }
         | Command::Skill { .. } => unreachable!("handled above"),
+
+        Command::Doctor => {
+            let identity = client.whoami().await?;
+            let proxy = is_proxy_only(&identity, project, &environment);
+            let keys = if proxy {
+                client.proxy_secrets(project, &environment).await
+            } else {
+                client.secrets(project, &environment).await
+            }
+            .with_context(|| format!("Cannot list {project}/{environment}. Run `enveil doctor` with the intended -p and -e flags."))?;
+            let proxied = keys.iter().filter(|s| !s.proxy_hosts.is_empty()).count();
+            let server = reqwest::Url::parse(&resolved.server)?
+                .origin()
+                .ascii_serialization();
+            if cli.json {
+                return print_json(&serde_json::json!({
+                    "server": server, "project": project, "environment": environment,
+                    "identity": identity, "proxy_only": proxy, "visible_keys": keys.len(),
+                    "proxy_keys": proxied,
+                }));
+            }
+            println!("Server: {server}\nTarget: {project}/{environment}");
+            print!("{}", render_whoami(&identity));
+            if proxy {
+                println!(
+                    "Proxy only: {proxied} keys available. Use `enveil run --proxy -- <command>`."
+                );
+            } else {
+                println!(
+                    "{} keys visible, {proxied} available through the proxy.",
+                    keys.len()
+                );
+            }
+            if proxied == 0 {
+                println!(
+                    "To use proxy mode, ask an admin to configure allowed hosts in key settings."
+                );
+            }
+        }
+        Command::Diff { from, to } => {
+            let left = client
+                .secrets(project, &from)
+                .await?
+                .into_iter()
+                .map(|s| s.key)
+                .collect::<BTreeSet<_>>();
+            let right = client
+                .secrets(project, &to)
+                .await?
+                .into_iter()
+                .map(|s| s.key)
+                .collect::<BTreeSet<_>>();
+            let removed: Vec<_> = left.difference(&right).collect();
+            let added: Vec<_> = right.difference(&left).collect();
+            if cli.json {
+                return print_json(&serde_json::json!({
+                    "project": project, "from": from, "to": to, "only_in_from": removed, "only_in_to": added,
+                }));
+            }
+            println!("{project}: {from} → {to} (key names only)");
+            if left == right {
+                println!("Same key names.");
+            }
+            for key in removed {
+                println!("- {key}");
+            }
+            for key in added {
+                println!("+ {key}");
+            }
+        }
 
         Command::Environments => {
             let environments = client.environments(project).await?;
@@ -936,7 +1024,18 @@ async fn dispatch() -> Result<()> {
         }
 
         Command::Push { file, dry_run } => {
-            push_file(&client, project, &environment, &file, dry_run).await?;
+            push_file(
+                &client,
+                project,
+                &environment,
+                &file,
+                if dry_run {
+                    Publish::Preview
+                } else {
+                    Publish::Apply
+                },
+            )
+            .await?;
         }
 
         Command::Import { dry_run } => {
@@ -956,7 +1055,18 @@ async fn dispatch() -> Result<()> {
                 match import_target(&name, &environment, &known) {
                     Some(target) => {
                         println!("== {name} -> {project}/{target}");
-                        push_file(&client, project, &target, &dir.join(&name), dry_run).await?;
+                        push_file(
+                            &client,
+                            project,
+                            &target,
+                            &dir.join(&name),
+                            if dry_run {
+                                Publish::Preview
+                            } else {
+                                Publish::Apply
+                            },
+                        )
+                        .await?;
                     }
                     None if is_template(&name) => println!("== {name}: skipped, a template"),
                     None => println!("== {name}: skipped, no matching environment"),
@@ -1041,13 +1151,19 @@ async fn dispatch() -> Result<()> {
     Ok(())
 }
 
+enum Publish {
+    Preview,
+    Ask,
+    Apply,
+}
+
 /// Publish a .env file into one environment, writing only what differs.
 async fn push_file(
     client: &Client,
     project: &str,
     environment: &str,
     file: &std::path::Path,
-    dry_run: bool,
+    mode: Publish,
 ) -> Result<()> {
     let text =
         std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
@@ -1077,8 +1193,16 @@ async fn push_file(
         println!("{verb} {key}");
     }
 
-    if dry_run {
+    if matches!(mode, Publish::Preview) {
         println!("\n--dry-run: nothing was written.");
+        return Ok(());
+    }
+    if matches!(mode, Publish::Ask)
+        && !setup::confirm(&format!(
+            "Apply {} change(s) to {project}/{environment}?",
+            changes.len()
+        ))?
+    {
         return Ok(());
     }
 
@@ -1197,19 +1321,24 @@ async fn proxy_only(
     client
         .whoami()
         .await
-        .is_ok_and(|whoami| has_proxy_scope(&whoami, project, environment))
+        .is_ok_and(|whoami| is_proxy_only(&whoami, project, environment))
 }
 
-/// Whether `whoami` grants proxy use of `project`/`environment`.
-fn has_proxy_scope(whoami: &client::Whoami, project: &str, environment: &str) -> bool {
-    whoami.scopes.iter().flatten().any(|scope| {
-        scope.project == project
-            && scope
-                .environment
-                .as_deref()
-                .is_none_or(|scoped| scoped == environment)
-            && scope.capability == enveil_core::identity::Capability::Proxy
-    })
+/// The strongest matching grant determines whether the identity is proxy-only.
+fn is_proxy_only(whoami: &client::Whoami, project: &str, environment: &str) -> bool {
+    whoami
+        .scopes
+        .iter()
+        .flatten()
+        .filter(|s| {
+            s.project == project
+                && s.environment
+                    .as_deref()
+                    .is_none_or(|env| env == environment)
+        })
+        .map(|s| s.capability)
+        .max()
+        == Some(enveil_core::identity::Capability::Proxy)
 }
 
 /// `run --proxy`: only placeholders reach this process; the server holds values.
@@ -1234,7 +1363,7 @@ async fn run_proxied(
             by_key,
             only,
             &format!("proxied secrets of {project}/{environment}"),
-        )?;
+        ).context("Check the key name and its allowed hosts in key settings. Proxy mode skips keys without allowed hosts.")?;
         let unselected: Vec<String> = all_keys
             .into_iter()
             .filter(|k| !selected.contains_key(k))
@@ -1558,7 +1687,7 @@ fn warn_if_unignored(written: &std::path::Path, config_path: &std::path::Path) {
 mod tests {
     use super::{
         AGENT_NOTES, HostsJson, LinkSource, append_agent_notes, budget_arg, failure_code,
-        has_proxy_scope, import_target, is_template, link_source_arg, parse_expiry,
+        import_target, is_proxy_only, is_template, link_source_arg, parse_expiry,
         render_environment, render_example, render_whoami, write_private,
     };
     use crate::client::{ApiError, Environment, Whoami};
@@ -1633,18 +1762,24 @@ mod tests {
         let dev = whoami(serde_json::json!([
             { "project": "acme", "environment": "dev", "capability": "proxy" }
         ]));
-        assert!(has_proxy_scope(&dev, "acme", "dev"));
-        assert!(!has_proxy_scope(&dev, "acme", "prod"));
-        assert!(!has_proxy_scope(&dev, "other", "dev"));
+        assert!(is_proxy_only(&dev, "acme", "dev"));
+        assert!(!is_proxy_only(&dev, "acme", "prod"));
+        assert!(!is_proxy_only(&dev, "other", "dev"));
         let all = whoami(serde_json::json!([
             { "project": "acme", "environment": null, "capability": "proxy" }
         ]));
-        assert!(has_proxy_scope(&all, "acme", "prod"));
+        assert!(is_proxy_only(&all, "acme", "prod"));
         let read = whoami(serde_json::json!([
             { "project": "acme", "environment": "dev", "capability": "read" }
         ]));
-        assert!(!has_proxy_scope(&read, "acme", "dev"));
-        assert!(!has_proxy_scope(
+        let mixed = whoami(serde_json::json!([
+            { "project": "acme", "environment": null, "capability": "proxy" },
+            { "project": "acme", "environment": "prod", "capability": "read" }
+        ]));
+        assert!(is_proxy_only(&mixed, "acme", "dev"));
+        assert!(!is_proxy_only(&mixed, "acme", "prod"));
+        assert!(!is_proxy_only(&read, "acme", "dev"));
+        assert!(!is_proxy_only(
             &whoami(serde_json::Value::Null),
             "acme",
             "dev"

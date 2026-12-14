@@ -49,7 +49,10 @@ impl ProjectConfig {
 
     pub fn write(&self, path: &Path) -> Result<()> {
         let text = toml::to_string_pretty(self)?;
-        std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
+        use std::io::Write;
+        std::fs::File::create_new(path)
+            .and_then(|mut file| file.write_all(text.as_bytes()))
+            .with_context(|| format!("writing {}", path.display()))?;
         Ok(())
     }
 }
@@ -104,7 +107,7 @@ pub fn resolve(
     let Some(project) = project.or_else(|| config.map(|c| c.project.clone())) else {
         bail!(
             "No {FILE_NAME} found here or in any parent directory. Pass `-p <project>` or run \
-             `enveil init` first."
+             `enveil setup` first."
         );
     };
     Ok(Resolved {

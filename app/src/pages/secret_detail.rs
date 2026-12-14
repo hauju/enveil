@@ -6,7 +6,10 @@
 //! it back". Both avoid fetching values until someone asks for one.
 
 use dioxus::prelude::*;
-use dioxus_free_icons::{Icon, icons::ld_icons::LdEye};
+use dioxus_free_icons::{
+    Icon,
+    icons::ld_icons::{LdEye, LdEyeOff},
+};
 
 use crate::orgs::SelectedOrg;
 
@@ -65,7 +68,6 @@ pub fn SecretDetail(slug: String, secret: String) -> Element {
 #[component]
 fn History(project_id: String, project_slug: String, secret_key: String) -> Element {
     let org = use_context::<SelectedOrg>().0;
-    let mut refresh = use_signal(|| 0u32);
     let mut environment_id = use_signal(String::new);
 
     let environments = use_resource({
@@ -82,23 +84,6 @@ fn History(project_id: String, project_slug: String, secret_key: String) -> Elem
             && let Some(first) = list.first()
         {
             environment_id.set(first.id.clone());
-        }
-    });
-
-    let versions = use_resource({
-        let project_id = project_id.clone();
-        let secret_key = secret_key.clone();
-        move || {
-            let project_id = project_id.clone();
-            let secret_key = secret_key.clone();
-            async move {
-                refresh();
-                let environment = environment_id();
-                if environment.is_empty() {
-                    return Ok(Vec::<VersionInfo>::new());
-                }
-                list_versions(org(), project_id, environment, secret_key).await
-            }
         }
     });
 
@@ -136,6 +121,36 @@ fn History(project_id: String, project_slug: String, secret_key: String) -> Elem
             }
         }
 
+        if !environment_id().is_empty() {
+            VersionList { key: "{environment_id}", project_id, environment_id: environment_id(), secret_key, locked }
+        }
+    }
+}
+
+#[component]
+pub(super) fn VersionList(
+    project_id: String,
+    environment_id: String,
+    secret_key: String,
+    locked: bool,
+) -> Element {
+    let org = use_context::<SelectedOrg>().0;
+    let mut refresh = use_signal(|| 0u32);
+    let versions = use_resource({
+        let project_id = project_id.clone();
+        let secret_key = secret_key.clone();
+        let environment_id = environment_id.clone();
+        move || {
+            refresh();
+            list_versions(
+                org(),
+                project_id.clone(),
+                environment_id.clone(),
+                secret_key.clone(),
+            )
+        }
+    });
+    rsx! {
         match &*versions.read_unchecked() {
             Some(Ok(list)) if list.is_empty() => rsx! {
                 div { class: "text-base-content/60 py-8 text-center",
@@ -157,10 +172,10 @@ fn History(project_id: String, project_slug: String, secret_key: String) -> Elem
                         tbody {
                             for entry in list.clone() {
                                 VersionRow {
-                                    key: "{environment_id()}-{entry.version}-{refresh()}",
+                                    key: "{entry.version}-{refresh()}",
                                     entry: entry.clone(),
                                     project_id: project_id.clone(),
-                                    environment_id: environment_id(),
+                                    environment_id: environment_id.clone(),
                                     secret_key: secret_key.clone(),
                                     locked,
                                     on_changed: move |_| refresh += 1,
@@ -260,6 +275,9 @@ fn VersionRow(
                     },
                     Some(value) => rsx! {
                         code { class: "font-mono text-xs break-all", "{value}" }
+                        button { class: "btn btn-ghost btn-xs btn-square", aria_label: "Hide version {entry.version}", onclick: move |_| revealed.set(None),
+                            Icon { icon: LdEyeOff, width: 14, height: 14 }
+                        }
                     },
                     None => rsx! {
                         button { class: "btn btn-ghost btn-xs btn-square", title: crate::i18n::tr("Reveal"), aria_label: crate::i18n::tr("Reveal"), onclick: reveal,

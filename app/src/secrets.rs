@@ -58,12 +58,28 @@ pub struct SecretInfo {
     pub links: Vec<LinkInfo>,
 }
 
+impl SecretInfo {
+    /// None means missing. A linked value uses the source's policy.
+    pub fn policy_in(&self, environment_id: &str) -> Option<(&[String], bool)> {
+        if self.set_in.iter().any(|id| id == environment_id) {
+            Some((&self.proxy_hosts, self.proxy_approval))
+        } else {
+            self.links
+                .iter()
+                .find(|l| l.environment_id == environment_id)
+                .map(|l| (l.proxy_hosts.as_slice(), l.proxy_approval))
+        }
+    }
+}
+
 /// One environment where a key is a link. Never the value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LinkInfo {
     pub environment_id: String,
     /// `project/environment:KEY`, where reads take the value from.
     pub source: String,
+    pub proxy_hosts: Vec<String>,
+    pub proxy_approval: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -142,6 +158,39 @@ pub async fn list_projects(org_id: Option<String>) -> Result<Vec<ProjectInfo>, S
             name: p.name,
             description: p.description,
             created_at: p.created_at.to_rfc3339(),
+        })
+        .collect())
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExpiryInfo {
+    pub project: String,
+    pub key: String,
+    pub expires_at: String,
+}
+
+#[post("/api/secrets/expiring", session: auth::UserSession)]
+pub async fn expiring_secrets(org_id: Option<String>) -> Result<Vec<ExpiryInfo>, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let rows = sqlx::query_as::<_, (String, String, chrono::DateTime<chrono::Utc>)>(
+        "SELECT p.slug, s.key, s.expires_at
+         FROM secrets s JOIN projects p ON p.id = s.project_id
+         WHERE p.org_id = $1 AND s.expires_at <= NOW() + make_interval(days => $2)
+           AND EXISTS (SELECT 1 FROM secret_values v
+                       WHERE v.secret_id = s.id AND v.deleted_at IS NULL)
+         ORDER BY s.expires_at, p.slug, s.key",
+    )
+    .bind(ctx.org_id())
+    .bind(crate::server::notify::EXPIRY_WARNING_DAYS)
+    .fetch_all(&state.db.pool)
+    .await
+    .map_err(AppError::from)?;
+    Ok(rows
+        .into_iter()
+        .map(|(project, key, at)| ExpiryInfo {
+            project,
+            key,
+            expires_at: at.to_rfc3339(),
         })
         .collect())
 }
@@ -306,6 +355,8 @@ pub async fn list_secrets(
                 .map(|l| LinkInfo {
                     environment_id: l.environment_id.to_string(),
                     source: l.source(),
+                    proxy_hosts: l.proxy_hosts.clone(),
+                    proxy_approval: l.proxy_approval,
                 })
                 .collect(),
         })

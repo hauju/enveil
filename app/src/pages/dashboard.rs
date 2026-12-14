@@ -2,8 +2,9 @@ use dioxus::prelude::*;
 
 use crate::orgs::SelectedOrg;
 
+use crate::approvals::list_approvals;
 use crate::routes::Route;
-use crate::secrets::{list_identities, list_projects, recent_audit};
+use crate::secrets::{expiring_secrets, list_identities, list_projects, recent_audit};
 
 /// Dashboard page — main authenticated landing page.
 #[component]
@@ -24,6 +25,23 @@ fn Stats() -> Element {
     let mut projects = use_resource(move || async move { list_projects(org()).await });
     let mut identities = use_resource(move || async move { list_identities(org()).await });
     let mut events = use_resource(move || async move { recent_audit(org(), 100).await });
+
+    let mut approvals = use_resource(move || async move { list_approvals(org()).await });
+    let mut expiry = use_resource(move || async move { expiring_secrets(org()).await });
+    let mut recent = projects
+        .read()
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .cloned()
+        .unwrap_or_default();
+    if let Some(Ok(activity)) = &*events.read() {
+        recent.sort_by_key(|project| {
+            activity
+                .iter()
+                .position(|e| e.project_id.as_ref() == Some(&project.id))
+                .unwrap_or(usize::MAX)
+        });
+    }
 
     let project_count = count(&projects.read_unchecked());
     let live_identities = identities
@@ -48,11 +66,11 @@ fn Stats() -> Element {
     let events_failed = matches!(&*events.read_unchecked(), Some(Err(_)));
 
     rsx! {
-        if project_failed || identities_failed || events_failed {
+        if project_failed || identities_failed || events_failed || matches!(&*expiry.read(), Some(Err(_))) || matches!(&*approvals.read(), Some(Err(_))) {
             div { role: "alert", class: "alert alert-error mb-6",
                 span { "Some dashboard data could not be loaded." }
                 button { class: "btn btn-sm", onclick: move |_| {
-                    projects.restart(); identities.restart(); events.restart();
+                    projects.restart(); identities.restart(); events.restart(); approvals.restart(); expiry.restart();
                 }, "Try again" }
             }
         }
@@ -62,6 +80,32 @@ fn Stats() -> Element {
                     h2 { class: "card-title", "Start with a project" }
                     p { class: "text-base-content/70 mb-3", "Create a project, add secrets, then give your agents access with a machine identity." }
                     Link { to: Route::Projects {}, class: "btn btn-primary", "Create your first project" }
+                }
+            }
+        }
+        if let Some(Ok(list)) = &*approvals.read() && list.iter().any(|g| g.status == "pending") {
+            section { class: "mb-6",
+                h2 { class: "text-lg font-semibold mb-2", "Pending approvals" }
+                for grant in list.iter().filter(|g| g.status == "pending") {
+                    Link {
+                        to: Route::Approvals { request: grant.id.clone(), organization: org().unwrap_or_default() },
+                        class: "flex flex-wrap justify-between gap-2 py-2 text-sm link-hover",
+                        span { class: "break-all", "{grant.identity_name} · {grant.project_name} / {grant.environment_name} · " code { "{grant.secret_key}" } " → {grant.host}" }
+                        span { class: "text-primary", "Review →" }
+                    }
+                }
+            }
+        }
+        if let Some(Ok(list)) = &*expiry.read() && !list.is_empty() {
+            section { class: "mb-6",
+                h2 { class: "text-lg font-semibold mb-2", "Expired or due within 7 days" }
+                for item in list {
+                    Link {
+                        to: Route::SecretDetail { slug: item.project.clone(), secret: item.key.clone() },
+                        class: "flex flex-wrap justify-between gap-2 py-2 text-sm link-hover",
+                        span { class: "break-all", "{item.project} / " code { "{item.key}" } }
+                        time { class: "text-warning", datetime: "{item.expires_at}", {crate::i18n::date(&item.expires_at)} }
+                    }
                 }
             }
         }
@@ -88,21 +132,19 @@ fn Stats() -> Element {
                 to: Route::Audit { secret_key: String::new(), project: String::new() },
             }
         }
-        if let Some(Ok(list)) = &*projects.read() {
-            if !list.is_empty() {
-                section { class: "mt-8",
-                    div { class: "flex items-center justify-between gap-4 mb-3",
-                        h2 { class: "text-lg font-semibold", "Your projects" }
-                        Link { to: Route::Projects {}, class: "link link-hover text-sm", "View all projects" }
-                    }
-                    div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3",
-                        for project in list.iter().take(6) {
-                            Link {
-                                to: Route::ProjectDetail { slug: project.slug.clone() },
-                                class: "card link-card group flex-row items-center justify-between gap-3 p-4",
-                                span { class: "font-medium break-all", "{project.name}" }
-                                span { class: "link-card-arrow text-sm shrink-0", "→" }
-                            }
+        if !recent.is_empty() {
+            section { class: "mt-8",
+                div { class: "flex items-center justify-between gap-4 mb-3",
+                    h2 { class: "text-lg font-semibold", "Recent projects" }
+                    Link { to: Route::Projects {}, class: "link link-hover text-sm", "View all projects" }
+                }
+                div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3",
+                    for project in recent.iter().take(6) {
+                        Link {
+                            to: Route::ProjectDetail { slug: project.slug.clone() },
+                            class: "card link-card group flex-row items-center justify-between gap-3 p-4",
+                            span { class: "font-medium break-all", "{project.name}" }
+                            span { class: "link-card-arrow text-sm shrink-0", "→" }
                         }
                     }
                 }
