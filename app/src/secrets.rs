@@ -227,7 +227,7 @@ pub async fn expiring_secrets(org_id: Option<String>) -> Result<Vec<ExpiryInfo>,
          FROM secrets s JOIN projects p ON p.id = s.project_id
          WHERE p.org_id = $1 AND s.expires_at <= NOW() + make_interval(days => $2)
            AND EXISTS (SELECT 1 FROM secret_values v
-                       WHERE v.secret_id = s.id AND v.deleted_at IS NULL)
+                       WHERE v.secret_id = s.id)
          ORDER BY s.expires_at, p.slug, s.key",
     )
     .bind(ctx.org_id())
