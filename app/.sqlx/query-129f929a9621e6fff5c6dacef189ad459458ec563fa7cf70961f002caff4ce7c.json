@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT p.id, p.org_id, p.name, p.slug, p.description, p.created_at as \"created_at: Ts\",\n                  s.total as \"secrets!\", s.expiring as \"expiring_secrets!\",\n                  e.total as \"environments!\", e.protected as \"protected!\"\n           FROM projects p\n           CROSS JOIN LATERAL (\n               SELECT COUNT(*) AS total,\n                      COUNT(*) FILTER (WHERE expires_at > NOW()\n                           AND expires_at <= NOW() + make_interval(days => $2)) AS expiring\n               FROM secrets WHERE project_id = p.id\n           ) s\n           CROSS JOIN LATERAL (\n               SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE protected) AS protected\n               FROM environments WHERE project_id = p.id\n           ) e\n           WHERE p.org_id = $1\n           ORDER BY LOWER(p.name), p.slug",
+  "query": "SELECT p.id, p.org_id, p.name, p.slug, p.description, p.created_at as \"created_at: Ts\",\n                  s.total as \"secrets!\", s.expiring as \"expiring_secrets!\",\n                  e.total as \"environments!\", e.protected as \"protected!\"\n           FROM projects p\n           CROSS JOIN LATERAL (\n               SELECT COUNT(*) AS total,\n                      COUNT(*) FILTER (WHERE expires_at > NOW()\n                           AND expires_at <= NOW() + make_interval(days => $2)) AS expiring\n               FROM secrets k WHERE k.project_id = p.id\n                 AND (EXISTS (SELECT 1 FROM secret_values v WHERE v.secret_id = k.id AND v.deleted_at IS NULL)\n                      OR EXISTS (SELECT 1 FROM secret_links l WHERE l.secret_id = k.id))\n           ) s\n           CROSS JOIN LATERAL (\n               SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE protected) AS protected\n               FROM environments WHERE project_id = p.id\n           ) e\n           WHERE p.org_id = $1\n           ORDER BY LOWER(p.name), p.slug",
   "describe": {
     "columns": [
       {
@@ -73,5 +73,5 @@
       null
     ]
   },
-  "hash": "ceccb965fd276c2e3b210910d6d6bb78d67a36dec687639c3caf77e22cab4b50"
+  "hash": "129f929a9621e6fff5c6dacef189ad459458ec563fa7cf70961f002caff4ce7c"
 }

@@ -212,6 +212,8 @@ pub async fn activity_context(
            LEFT JOIN projects p ON p.id = a.project_id AND p.org_id = a.org_id
            LEFT JOIN environments e ON e.id = a.environment_id AND e.project_id = p.id
            LEFT JOIN secrets s ON s.project_id = p.id AND s.key = a.secret_key
+             AND (EXISTS (SELECT 1 FROM secret_values v WHERE v.secret_id = s.id AND v.deleted_at IS NULL)
+                  OR EXISTS (SELECT 1 FROM secret_links l WHERE l.secret_id = s.id))
            WHERE a.org_id = $1 AND a.id = ANY($2)"#,
         ctx.org_id(),
         event_ids,

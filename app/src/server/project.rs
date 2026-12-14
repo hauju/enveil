@@ -139,7 +139,9 @@ pub async fn summaries(db: &Database, ctx: &OrgContext) -> Result<Vec<ProjectSum
                SELECT COUNT(*) AS total,
                       COUNT(*) FILTER (WHERE expires_at > NOW()
                            AND expires_at <= NOW() + make_interval(days => $2)) AS expiring
-               FROM secrets WHERE project_id = p.id
+               FROM secrets k WHERE k.project_id = p.id
+                 AND (EXISTS (SELECT 1 FROM secret_values v WHERE v.secret_id = k.id AND v.deleted_at IS NULL)
+                      OR EXISTS (SELECT 1 FROM secret_links l WHERE l.secret_id = k.id))
            ) s
            CROSS JOIN LATERAL (
                SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE protected) AS protected
@@ -483,6 +485,17 @@ mod tests {
         .await
         .unwrap();
 
+        let dev = environment_by_slug(&db, &ctx, project.id, "dev")
+            .await
+            .unwrap();
+        for key in ["EXPIRED", "LATER", "NO_EXPIRY"] {
+            secret::set(
+                &db, &ctx, actor, project.id, dev.id, key, "fixture", &master, None,
+            )
+            .await
+            .unwrap();
+        }
+
         audit::record(
             &db,
             Record {
@@ -538,6 +551,17 @@ mod tests {
         );
         assert_eq!(audit::list(&db, &ctx, 100).await.unwrap(), events);
         assert!(events.iter().all(|event| !event.action.discloses_secrets()));
+
+        secret::delete(&db, &ctx, actor, project.id, None, "API_TOKEN", None)
+            .await
+            .unwrap();
+        let projects = summaries(&db, &ctx).await.unwrap();
+        assert_eq!(projects[0].secrets, 3);
+        assert_eq!(projects[0].expiring_secrets, 0);
+        let context = audit::activity_context(&db, &ctx, &[production.id])
+            .await
+            .unwrap();
+        assert!(!context[0].secret_exists);
     }
 
     #[sqlx::test]
