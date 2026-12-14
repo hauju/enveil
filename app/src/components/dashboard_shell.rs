@@ -12,8 +12,29 @@ pub fn DashboardShell() -> Element {
     let user_auth = use_context::<Memo<UserAuthState>>();
     let nav = use_navigator();
     let mut drawer_open = use_signal(|| false);
-    use_context_provider(|| crate::orgs::SelectedOrg(Signal::new(None)));
     let route = use_route::<Route>();
+    let linked_org = match &route {
+        Route::Approvals { organization, .. } if !organization.is_empty() => {
+            Some(organization.clone())
+        }
+        _ => None,
+    };
+    let mut selected =
+        use_context_provider(|| crate::orgs::SelectedOrg(Signal::new(linked_org.clone()))).0;
+    let orgs = use_resource(move || async move {
+        if matches!(&*user_auth.read(), UserAuthState::Authenticated(_)) {
+            crate::orgs::list_orgs().await
+        } else {
+            Ok(Vec::new())
+        }
+    });
+    use_context_provider(|| orgs);
+    let redirect = route.to_string();
+    use_effect(use_reactive!(|linked_org| {
+        if linked_org.is_some() {
+            selected.set(linked_org);
+        }
+    }));
     use_effect(use_reactive!(|route| {
         let _ = route;
         drawer_open.set(false);
@@ -23,7 +44,7 @@ pub fn DashboardShell() -> Element {
     use_effect(move || {
         if matches!(&*user_auth.read(), UserAuthState::NotAuthenticated) {
             nav.push(Route::LoginPage {
-                redirect_url: "/dashboard".to_string(),
+                redirect_url: redirect.clone(),
             });
         }
     });
@@ -39,7 +60,7 @@ pub fn DashboardShell() -> Element {
         UserAuthState::NotAuthenticated => rsx! {
             div { class: "flex items-center justify-center min-h-screen",
                 Link {
-                    to: Route::LoginPage { redirect_url: "/dashboard".to_string() },
+                    to: Route::LoginPage { redirect_url: route.to_string() },
                     class: "link link-primary",
                     {crate::i18n::tr("Sign in to continue")}
                 }
@@ -115,6 +136,8 @@ pub fn DashboardShell() -> Element {
                                 }
                             }
 
+                            OrganizationPicker { on_switch: move |_| drawer_open.set(false) }
+
                             // Navigation
                             nav { id: "dashboard-navigation", aria_label: "Dashboard", class: "flex-1 flex flex-col gap-0.5 px-3 py-4",
                                 NavItem {
@@ -134,7 +157,7 @@ pub fn DashboardShell() -> Element {
                                     label: "Identities",
                                 }
                                 NavItem {
-                                    to: Route::Approvals {},
+                                    to: Route::Approvals { request: String::new(), organization: String::new() },
                                     icon: rsx! { Icon { icon: LdShieldCheck, width: 16, height: 16 } },
                                     label: "Approvals",
                                 }
@@ -164,6 +187,33 @@ pub fn DashboardShell() -> Element {
     }
 }
 
+#[component]
+fn OrganizationPicker(on_switch: EventHandler<()>) -> Element {
+    let mut selected = use_context::<crate::orgs::SelectedOrg>().0;
+    let nav = use_navigator();
+    let orgs = use_context::<crate::orgs::Organizations>();
+    rsx! {
+        if let Some(Ok(list)) = &*orgs.read() {
+            div { class: "px-3 mt-3",
+                select {
+                    aria_label: "Switch organization", class: "select select-sm w-full",
+                    onchange: move |e| {
+                        selected.set(Some(e.value()));
+                        nav.push(Route::Dashboard {});
+                        on_switch.call(());
+                    },
+                    for org in list {
+                        option {
+                            value: "{org.id}", selected: selected().as_ref().map_or(org.personal, |id| id == &org.id),
+                            "{org.name}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Sidebar navigation link with icon + active-route highlighting.
 #[component]
 fn NavItem(to: Route, icon: Element, label: &'static str) -> Element {
@@ -175,6 +225,7 @@ fn NavItem(to: Route, icon: Element, label: &'static str) -> Element {
                 Route::Projects {},
                 Route::ProjectDetail { .. } | Route::SecretDetail { .. }
             ) | (Route::Audit { .. }, Route::Audit { .. })
+                | (Route::Approvals { .. }, Route::Approvals { .. })
         );
     rsx! {
         Link {

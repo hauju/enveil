@@ -6,7 +6,8 @@ use crate::pages::identities::MintForm;
 use crate::pages::projects::{ProjectCounts, ProjectCreateForm};
 use crate::routes::Route;
 use crate::secrets::{
-    ActivityEntry, IdentityInfo, dashboard_activity, list_identities, project_summaries,
+    ActivityEntry, IdentityInfo, dashboard_activity, expiring_secrets, list_identities,
+    project_summaries,
 };
 
 /// Dashboard page — main authenticated landing page.
@@ -17,6 +18,7 @@ pub fn Dashboard() -> Element {
     let mut identities = use_resource(move || async move { list_identities(org()).await });
     let mut events = use_resource(move || async move { dashboard_activity(org()).await });
     let mut approvals = use_resource(move || async move { list_approvals(org()).await });
+    let mut expiry = use_resource(move || async move { expiring_secrets(org()).await });
     let mut adding_project = use_signal(|| false);
     let mut adding_identity = use_signal(|| false);
 
@@ -41,23 +43,21 @@ pub fn Dashboard() -> Element {
         .as_ref()
         .and_then(|result| result.as_ref().ok())
         .map(|activity| activity.disclosures);
-    let pending = approvals_result
-        .as_ref()
-        .and_then(|result| result.as_ref().ok())
-        .map_or(0, |list| {
-            list.iter()
-                .filter(|grant| grant.status == "pending")
-                .count()
-        });
     let expiring_identities = identity_list.map_or(0, |list| {
         list.iter()
             .filter(|identity| identity_expires_soon(identity, now))
             .count()
     });
-    let expiring_secrets: i64 = project_list.map_or(0, |list| {
-        list.iter().map(|summary| summary.expiring_secrets).sum()
-    });
-
+    let mut recent = project_list.into_iter().flatten().collect::<Vec<_>>();
+    if let Some(Ok(activity)) = &*events_result {
+        recent.sort_by_key(|summary| {
+            activity
+                .entries
+                .iter()
+                .position(|entry| entry.project_slug.as_ref() == Some(&summary.project.slug))
+                .unwrap_or(usize::MAX)
+        });
+    }
     let project_failed = matches!(&*projects_result, Some(Err(_)));
     let identities_failed = matches!(&*identities_result, Some(Err(_)));
     let events_failed = matches!(&*events_result, Some(Err(_)));
@@ -78,11 +78,11 @@ pub fn Dashboard() -> Element {
             }
             p { class: "text-base-content/70 mb-6", "Your projects, agent access, and recent activity." }
 
-            if project_failed || identities_failed || events_failed || approvals_failed {
+            if project_failed || identities_failed || events_failed || approvals_failed || matches!(&*expiry.read(), Some(Err(_))) {
                 div { role: "alert", class: "alert alert-error mb-6",
                     span { "Some dashboard data could not be loaded." }
                     button { class: "btn btn-sm", onclick: move |_| {
-                        projects.restart(); identities.restart(); events.restart(); approvals.restart();
+                        projects.restart(); identities.restart(); events.restart(); approvals.restart(); expiry.restart();
                     }, "Try again" }
                 }
             }
@@ -107,7 +107,7 @@ pub fn Dashboard() -> Element {
                 }
             }
             if adding_identity() {
-                if let Some(list) = project_list {
+                if let Some(list) = project_list && !list.is_empty() {
                     MintForm {
                         projects: list.iter().map(|summary| summary.project.clone()).collect(),
                         on_created: move |_| { identities.restart(); events.restart(); },
@@ -115,33 +115,36 @@ pub fn Dashboard() -> Element {
                     }
                 }
             }
-            if pending > 0 || expiring_identities > 0 || expiring_secrets > 0 {
-                section { class: "card bg-base-200 border border-base-300 mb-6",
-                    div { class: "card-body p-5",
-                        h2 { class: "text-lg font-semibold", "Needs attention" }
-                        ul { class: "space-y-2 text-sm",
-                            if pending > 0 {
-                                li {
-                                    Link { to: Route::Approvals {}, class: "link link-hover",
-                                        if pending == 1 { "1 pending approval" } else { "{pending} pending approvals" }
-                                    }
-                                }
-                            }
-                            if expiring_identities > 0 {
-                                li {
-                                    Link { to: Route::Identities {}, class: "link link-hover",
-                                        if expiring_identities == 1 { "1 identity expires within 7 days" } else { "{expiring_identities} identities expire within 7 days" }
-                                    }
-                                }
-                            }
-                            if expiring_secrets > 0 {
-                                li {
-                                    Link { to: Route::Projects {}, class: "link link-hover",
-                                        if expiring_secrets == 1 { "1 secret expires within 7 days" } else { "{expiring_secrets} secrets expire within 7 days" }
-                                    }
-                                }
-                            }
+            if let Some(Ok(list)) = &*approvals_result && list.iter().any(|g| g.status == "pending") {
+                section { class: "mb-6",
+                    h2 { class: "text-lg font-semibold mb-2", "Pending approvals" }
+                    for grant in list.iter().filter(|g| g.status == "pending") {
+                        Link {
+                            to: Route::Approvals { request: grant.id.clone(), organization: org().unwrap_or_default() },
+                            class: "flex flex-wrap justify-between gap-2 py-2 text-sm link-hover",
+                            span { class: "break-all", "{grant.identity_name} · {grant.project_name} / {grant.environment_name} · " code { "{grant.secret_key}" } " → {grant.host}" }
+                            span { class: "text-primary", "Review →" }
                         }
+                    }
+                }
+            }
+            if let Some(Ok(list)) = &*expiry.read() && !list.is_empty() {
+                section { class: "mb-6",
+                    h2 { class: "text-lg font-semibold mb-2", "Expired or due within 7 days" }
+                    for item in list {
+                        Link {
+                            to: Route::SecretDetail { slug: item.project.clone(), secret: item.key.clone() },
+                            class: "flex flex-wrap justify-between gap-2 py-2 text-sm link-hover",
+                            span { class: "break-all", "{item.project} / " code { "{item.key}" } }
+                            time { class: "text-warning", datetime: "{item.expires_at}", {crate::i18n::date(&item.expires_at)} }
+                        }
+                    }
+                }
+            }
+            if expiring_identities > 0 {
+                div { class: "mb-6 text-sm",
+                    Link { to: Route::Identities {}, class: "link link-hover",
+                        if expiring_identities == 1 { "1 identity expires within 7 days" } else { "{expiring_identities} identities expire within 7 days" }
                     }
                 }
             }
@@ -168,25 +171,23 @@ pub fn Dashboard() -> Element {
                     to: Route::Audit { secret_key: String::new(), project: String::new() },
                 }
             }
-            if let Some(list) = project_list {
-                if !list.is_empty() {
-                    section { class: "mt-8",
-                        div { class: "flex items-center justify-between gap-4 mb-3",
-                            h2 { class: "text-lg font-semibold", "Your projects" }
-                            Link { to: Route::Projects {}, class: "link link-hover text-sm", "View all projects" }
-                        }
-                        div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3",
-                            for summary in list.iter().take(6) {
-                                Link {
-                                    key: "{summary.project.id}",
-                                    to: Route::ProjectDetail { slug: summary.project.slug.clone() },
-                                    class: "card link-card group flex-row items-center justify-between gap-3 p-4",
-                                    div {
-                                        span { class: "font-medium break-all", "{summary.project.name}" }
-                                        ProjectCounts { secrets: summary.secrets, environments: summary.environments, protected: summary.protected, expiring_secrets: summary.expiring_secrets }
-                                    }
-                                    span { class: "link-card-arrow text-sm shrink-0", "→" }
+            if !recent.is_empty() {
+                section { class: "mt-8",
+                    div { class: "flex items-center justify-between gap-4 mb-3",
+                        h2 { class: "text-lg font-semibold", "Recent projects" }
+                        Link { to: Route::Projects {}, class: "link link-hover text-sm", "View all projects" }
+                    }
+                    div { class: "grid grid-cols-1 sm:grid-cols-2 gap-3",
+                        for summary in recent.into_iter().take(6) {
+                            Link {
+                                key: "{summary.project.id}",
+                                to: Route::ProjectDetail { slug: summary.project.slug.clone() },
+                                class: "card link-card group flex-row items-center justify-between gap-3 p-4",
+                                div {
+                                    span { class: "font-medium break-all", "{summary.project.name}" }
+                                    ProjectCounts { secrets: summary.secrets, environments: summary.environments, protected: summary.protected, expiring_secrets: summary.expiring_secrets }
                                 }
+                                span { class: "link-card-arrow text-sm shrink-0", "→" }
                             }
                         }
                     }

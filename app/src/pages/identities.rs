@@ -10,12 +10,14 @@ use crate::orgs::SelectedOrg;
 
 use crate::components::confirm_action::ConfirmAction;
 use crate::components::toast::{ToastLevel, show_toast};
+use crate::components::workspace::{CommandBlock, WorkspacePanel};
 use crate::routes::Route;
 use crate::secrets::{
     EnvironmentInfo, IdentityInfo, NewPolicy, PolicyInfo, ProjectInfo, ScopeInput, create_identity,
     create_policy, delete_policy, list_environments, list_identities, list_policies, list_projects,
     revoke_identity,
 };
+use crate::secrets::{SecretInfo, list_secrets};
 use enveil_core::identity::{DEFAULT_MAX_READS_PER_HOUR, DEFAULT_MAX_READS_PER_MINUTE};
 
 /// TTL choices. "Never" is last and not the default: an agent credential that
@@ -154,7 +156,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
     let mut audience = use_signal(String::new);
     let mut project_id = use_signal(String::new);
     let mut environment_id = use_signal(String::new);
-    let mut capability = use_signal(|| "read".to_string());
+    let mut capability = use_signal(|| "proxy".to_string());
     let mut creating = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
 
@@ -190,7 +192,12 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
         let aud = audience.peek().trim().to_string();
         let project = project_id.peek().clone();
         let environment = environment_id.peek().clone();
-        if label.is_empty() || subject_pattern.is_empty() || aud.is_empty() || project.is_empty() {
+        if environment.is_empty()
+            || label.is_empty()
+            || subject_pattern.is_empty()
+            || aud.is_empty()
+            || project.is_empty()
+        {
             return;
         }
         if creating() {
@@ -201,8 +208,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
         spawn(async move {
             let scope = ScopeInput {
                 project_id: project,
-                // An empty picker value means "every environment".
-                environment_id: (!environment.is_empty()).then_some(environment),
+                environment_id: (environment != "*").then_some(environment),
                 environment: None,
                 capability: capability.peek().clone(),
             };
@@ -309,10 +315,11 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
                                 value: "{environment_id}",
                                 disabled: !environments_ready,
                                 onchange: move |e| environment_id.set(e.value()),
-                                option { value: "", if environments_ready { "All environments" } else { "Loading environments…" } }
+                                option { value: "", disabled: true, if environments_ready { "Choose an environment" } else { "Loading environments…" } }
                                 for environment in env_list.clone() {
                                     option { value: "{environment.id}", "{environment.name}" }
                                 }
+                                option { value: "*", "All environments (including future ones)" }
                             }
                         }
                         label { class: "form-control",
@@ -331,7 +338,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
                     div { class: "flex justify-end mt-3",
                         button {
                             class: "btn btn-primary",
-                            disabled: creating() || !environments_ready,
+                            disabled: creating() || !environments_ready || environment_id().is_empty(),
                             r#type: "submit",
                             if creating() { {crate::i18n::tr("Creating…")} } else { {crate::i18n::tr("Add policy")} }
                         }
@@ -461,56 +468,92 @@ fn PolicyRow(
     }
 }
 
+fn access_preview(env: &EnvironmentInfo, secrets: &[SecretInfo], proxy: bool) -> Element {
+    let (available, omitted): (Vec<_>, Vec<_>) = secrets.iter().partition(|s| {
+        s.policy_in(&env.id)
+            .is_some_and(|(hosts, _)| !proxy || !hosts.is_empty())
+    });
+    rsx! {
+        section { class: "border-t border-base-300 pt-4 text-sm", aria_live: "polite",
+            h3 { class: "font-semibold mb-2", "{env.name} · {available.len()} " if available.len() == 1 { "key" } else { "keys" }
+                if env.protected { span { class: "text-warning", " · Protected" } }
+            }
+            if proxy && available.is_empty() {
+                p { class: "text-warning", "No keys have allowed hosts here. Configure a host in key settings before running the agent." }
+            }
+            for secret in available {
+                div { class: "flex flex-wrap justify-between gap-2 py-2",
+                    code { class: "break-all", "{secret.key}" }
+                    if proxy && let Some((hosts, approval)) = secret.policy_in(&env.id) {
+                        span { class: "text-base-content/70 break-all",
+                            {hosts.join(", ")}
+                            if approval { span { class: "text-warning", " · Approval required" } }
+                        }
+                    }
+                }
+            }
+            if !omitted.is_empty() {
+                details { class: "mt-2 text-base-content/70",
+                    summary { class: "cursor-pointer", "Unavailable · {omitted.len()}" }
+                    for secret in omitted {
+                        p { class: "break-all", code { "{secret.key}" }
+                            if secret.policy_in(&env.id).is_none() { " · Missing" } else { " · No allowed hosts" }
+                        }
+                    }
+                }
+            }
+            p { class: "text-base-content/70 mt-2", "Access also applies to future keys in this environment." }
+        }
+    }
+}
+
 #[component]
 pub(super) fn MintForm(
     projects: Vec<ProjectInfo>,
+    initial_environment: Option<String>,
     on_created: EventHandler<()>,
     on_close: EventHandler<()>,
 ) -> Element {
     let org = use_context::<SelectedOrg>().0;
     let mut name = use_signal(String::new);
-    let mut project_id = use_signal(String::new);
-    let mut environment_id = use_signal(String::new);
-    let mut capability = use_signal(|| "read".to_string());
+    let mut project_id = use_signal(|| projects[0].id.clone());
+    let mut environment_id = use_signal(|| initial_environment.unwrap_or_default());
+    let mut capability = use_signal(|| "proxy".to_string());
     let mut ttl_label = use_signal(|| "30 days".to_string());
     let mut reads_per_minute = use_signal(String::new);
     let mut reads_per_hour = use_signal(String::new);
     let mut minting = use_signal(|| false);
     let mut minted = use_signal(|| None::<String>);
+    let mut token_copy = use_signal(|| "Copy token");
     let mut error = use_signal(|| None::<String>);
 
-    // `projects` is a prop, so it is not reactive on its own; re-running when it
-    // changes is what a memo of it gives us.
-    let first_project = use_memo(use_reactive!(|projects| projects
-        .first()
-        .map(|p: &ProjectInfo| p.id.clone())));
-    use_effect(move || {
-        if project_id.peek().is_empty()
-            && let Some(first) = first_project()
-        {
-            project_id.set(first);
-        }
-    });
-
-    let environments = use_resource(move || async move {
+    let metadata = use_resource(move || async move {
         let id = project_id();
-        if id.is_empty() {
-            return Ok(Vec::<EnvironmentInfo>::new());
-        }
-        list_environments(org(), id).await
+        let envs = list_environments(org(), id.clone()).await?;
+        let secrets = list_secrets(org(), id.clone()).await?;
+        Ok::<_, ServerFnError>((id, envs, secrets))
     });
-
-    let env_list = environments
-        .read_unchecked()
+    let data = metadata.read();
+    let loaded = data
         .as_ref()
-        .and_then(|r| r.as_ref().ok().cloned())
+        .and_then(|r| r.as_ref().ok())
+        .filter(|(id, _, _)| *id == project_id());
+    let env_list = loaded
+        .map(|(_, envs, _)| envs.as_slice())
+        .unwrap_or_default();
+    let selected = env_list.iter().find(|e| e.id == environment_id());
+    let ready = loaded.is_some() && (selected.is_some() || environment_id() == "*");
+    let slug = projects
+        .iter()
+        .find(|p| p.id == project_id())
+        .map(|p| p.slug.as_str())
         .unwrap_or_default();
 
     let mint = move |event: FormEvent| {
         event.prevent_default();
         let label = name.peek().trim().to_string();
         let project = project_id.peek().clone();
-        if minting() || minted().is_some() {
+        if !ready || minting() || minted().is_some() {
             return;
         }
         if label.is_empty() || project.is_empty() {
@@ -539,15 +582,13 @@ pub(super) fn MintForm(
         spawn(async move {
             let scope = ScopeInput {
                 project_id: project,
-                // An empty picker value means "every environment".
-                environment_id: (!environment.is_empty()).then_some(environment),
+                environment_id: (environment != "*").then_some(environment),
                 environment: None,
                 capability,
             };
             match create_identity(org(), label, vec![scope], ttl, per_minute, per_hour).await {
                 Ok(created) => {
                     minted.set(Some(created.token));
-                    name.set(String::new());
                     on_created.call(());
                     show_toast("Identity created — copy the token now", ToastLevel::Success);
                 }
@@ -557,156 +598,176 @@ pub(super) fn MintForm(
         });
     };
 
-    let environments_ready = matches!(&*environments.read_unchecked(), Some(Ok(_)));
-
     rsx! {
-        form { class: "card bg-base-200 border border-base-300 mb-8", onsubmit: mint,
-            div { class: "card-body gap-6",
-                h2 { class: "card-title text-lg", "New identity" }
-
-                fieldset { class: "grid grid-cols-1 md:grid-cols-2 gap-4", disabled: minting(),
-                    legend { class: "font-semibold text-sm mb-3", "Identity details" }
-                    label { class: "form-control",
-                        span { class: "label-text", "Name" }
-                        input {
-                            r#type: "text", required: true,
-                            class: "input input-bordered", placeholder: "e.g. claude-code",
-                            value: "{name}", oninput: move |e| name.set(e.value()),
-                        }
-                    }
-                    label { class: "form-control",
-                        span { class: "label-text", "Expires after" }
-                        select {
-                            class: "select select-bordered", value: "{ttl_label}",
-                            onchange: move |e| ttl_label.set(e.value()),
-                            for (label, _) in TTL_CHOICES {
-                                option { value: "{label}", {crate::i18n::tr(label)} }
-                            }
-                        }
-                    }
-                }
-
-                fieldset { class: "grid grid-cols-1 md:grid-cols-2 gap-4", disabled: minting(),
-                    legend { class: "font-semibold text-sm mb-3", "Access" }
-                    label { class: "form-control",
-                        span { class: "label-text", "Project" }
-                        select {
-                            class: "select select-bordered", required: true, value: "{project_id}",
-                            onchange: move |e| {
-                                project_id.set(e.value());
-                                environment_id.set(String::new());
-                            },
-                            for project in projects.clone() {
-                                option { value: "{project.id}", "{project.name}" }
-                            }
-                        }
-                    }
-                    label { class: "form-control",
-                        span { class: "label-text", "Environment" }
-                        select {
-                            class: "select select-bordered", value: "{environment_id}",
-                            disabled: !environments_ready,
-                            onchange: move |e| environment_id.set(e.value()),
-                            option { value: "", if environments_ready { "All environments" } else { "Loading environments…" } }
-                            for environment in env_list.clone() {
-                                option { value: "{environment.id}", "{environment.name}" }
-                            }
-                        }
-                    }
-                    label { class: "form-control",
-                        span { class: "label-text", "Permissions" }
-                        select {
-                            class: "select select-bordered", value: "{capability}",
-                            onchange: move |e| capability.set(e.value()),
-                            option { value: "proxy", "Proxy only" }
-                            option { value: "read", "Read only" }
-                            option { value: "write", "Read and write" }
-                        }
-                    }
-                    p { class: "text-sm text-base-content/70 self-end", "All environments includes current and future environments in this project." }
-                    if let Some(Err(e)) = &*environments.read_unchecked() {
-                        p { role: "alert", class: "text-error md:col-span-2", "Could not load environments: {e}" }
-                    }
-                }
-
-                details {
-                    summary { class: "cursor-pointer text-sm font-medium py-2", "Read limits · optional" }
-                    fieldset { class: "grid grid-cols-1 md:grid-cols-2 gap-4 mt-3", disabled: minting(),
-                        legend { class: "sr-only", "Read limits" }
+        WorkspacePanel {
+            title: if minted().is_some() { "Save agent token" } else { "Give agent access" },
+            on_close, busy: minting() || minted().is_some(),
+            if minted().is_none() {
+                form { class: "flex flex-col gap-4", onsubmit: mint,
+                    fieldset { class: "grid grid-cols-1 md:grid-cols-2 gap-4", disabled: minting(),
+                        legend { class: "font-semibold text-sm mb-3", "Identity details" }
                         label { class: "form-control",
-                            span { class: "label-text", "Secrets per minute" }
+                            span { class: "label-text", "Name" }
                             input {
-                                r#type: "number", min: "1", max: "2147483647", step: "1",
-                                class: "input input-bordered", placeholder: "{DEFAULT_MAX_READS_PER_MINUTE}",
-                                value: "{reads_per_minute}", oninput: move |e| reads_per_minute.set(e.value()),
-                                aria_describedby: "read-limits-help",
+                                r#type: "text", required: true, autofocus: true, maxlength: 64,
+                                class: "input input-bordered", placeholder: "e.g. claude-code",
+                                value: "{name}", oninput: move |e| name.set(e.value()),
                             }
                         }
                         label { class: "form-control",
-                            span { class: "label-text", "Secrets per hour" }
-                            input {
-                                r#type: "number", min: "1", max: "2147483647", step: "1",
-                                class: "input input-bordered", placeholder: "{DEFAULT_MAX_READS_PER_HOUR}",
-                                value: "{reads_per_hour}", oninput: move |e| reads_per_hour.set(e.value()),
-                                aria_describedby: "read-limits-help",
+                            span { class: "label-text", "Expires after" }
+                            select {
+                                class: "select select-bordered", value: "{ttl_label}",
+                                onchange: move |e| ttl_label.set(e.value()),
+                                for (label, _) in TTL_CHOICES {
+                                    option { value: "{label}", {crate::i18n::tr(label)} }
+                                }
                             }
                         }
-                        p { id: "read-limits-help", class: "text-sm text-base-content/70 md:col-span-2",
-                            "Leave blank for {DEFAULT_MAX_READS_PER_MINUTE} per minute and {DEFAULT_MAX_READS_PER_HOUR} per hour. Limits cap repeated reads; choose a specific environment to restrict access."
+                    }
+
+                    fieldset { class: "grid grid-cols-1 md:grid-cols-2 gap-4", disabled: minting(),
+                        legend { class: "font-semibold text-sm mb-3", "Access" }
+                        label { class: "form-control",
+                            span { class: "label-text", "Project" }
+                            select {
+                                class: "select select-bordered", required: true, value: "{project_id}",
+                                onchange: move |e| {
+                                    project_id.set(e.value());
+                                    environment_id.set(String::new());
+                                },
+                                for project in projects.clone() {
+                                    option { value: "{project.id}", "{project.name}" }
+                                }
+                            }
+                        }
+                        label { class: "form-control",
+                            span { class: "label-text", "Environment" }
+                            select {
+                                class: "select select-bordered", value: "{environment_id}",
+                                required: true, disabled: loaded.is_none(),
+                                onchange: move |e| environment_id.set(e.value()),
+                                option { value: "", disabled: true, if loaded.is_some() { "Choose an environment" } else { "Loading environments…" } }
+                                for environment in env_list {
+                                    option { value: "{environment.id}", selected: environment.id == environment_id(), "{environment.name}" }
+                                }
+                                option { value: "*", "All environments" }
+                            }
+                        }
+                        label { class: "form-control",
+                            span { class: "label-text", "Permissions" }
+                            select {
+                                class: "select select-bordered", value: "{capability}",
+                                onchange: move |e| capability.set(e.value()),
+                                option { value: "proxy", "Proxy only" }
+                                option { value: "read", "Read only" }
+                                option { value: "write", "Read and write" }
+                            }
+                        }
+                        p { class: "text-sm text-base-content/70 self-end",
+                            match capability().as_str() {
+                                "proxy" => "Use allowed hosts without seeing credentials.",
+                                "read" => "The agent can read and export secret values.",
+                                _ => "The agent can read, export and change secret values.",
+                            }
                         }
                     }
-                }
-                div { class: "flex flex-wrap justify-end gap-2 border-t border-base-300 pt-4",
-                    if minted().is_none() {
+                    if let Some(Err(e)) = &*data {
+                        p { role: "alert", class: "text-error", "Could not load access preview: {e}" }
+                    }
+                    if let Some((_, envs, secrets)) = loaded && ready {
+                        if environment_id() == "*" {
+                            p { class: "text-warning text-sm", "This grants access to all current and future environments, including protected ones." }
+                        }
+                        for env in envs.iter().filter(|e| environment_id() == "*" || e.id == environment_id()) {
+                            {access_preview(env, secrets, capability() == "proxy")}
+                        }
+                    }
+
+                    details {
+                        summary { class: "cursor-pointer text-sm font-medium py-2", "Read limits · optional" }
+                        fieldset { class: "grid grid-cols-1 md:grid-cols-2 gap-4 mt-3", disabled: minting(),
+                            legend { class: "sr-only", "Read limits" }
+                            label { class: "form-control",
+                                span { class: "label-text", "Secrets per minute" }
+                                input {
+                                    r#type: "number", min: "1", max: "2147483647", step: "1",
+                                    class: "input input-bordered", placeholder: "{DEFAULT_MAX_READS_PER_MINUTE}",
+                                    value: "{reads_per_minute}", oninput: move |e| reads_per_minute.set(e.value()),
+                                    aria_describedby: "read-limits-help",
+                                }
+                            }
+                            label { class: "form-control",
+                                span { class: "label-text", "Secrets per hour" }
+                                input {
+                                    r#type: "number", min: "1", max: "2147483647", step: "1",
+                                    class: "input input-bordered", placeholder: "{DEFAULT_MAX_READS_PER_HOUR}",
+                                    value: "{reads_per_hour}", oninput: move |e| reads_per_hour.set(e.value()),
+                                    aria_describedby: "read-limits-help",
+                                }
+                            }
+                            p { id: "read-limits-help", class: "text-sm text-base-content/70 md:col-span-2",
+                                "Leave blank for {DEFAULT_MAX_READS_PER_MINUTE} per minute and {DEFAULT_MAX_READS_PER_HOUR} per hour. Limits cap repeated reads; choose a specific environment to restrict access."
+                            }
+                        }
+                    }
+                    div { class: "flex flex-wrap justify-end gap-2 border-t border-base-300 pt-4",
                         button { r#type: "button", class: "btn btn-ghost", disabled: minting(), onclick: move |_| on_close.call(()), "Cancel" }
+                        button {
+                            r#type: "submit", class: "btn btn-primary w-full sm:w-auto",
+                            disabled: minting() || !ready || name().trim().is_empty(),
+                            if minting() { "Creating…" } else { "Create identity" }
+                        }
                     }
-                    button {
-                        r#type: "submit", class: "btn btn-primary w-full sm:w-auto",
-                        disabled: minting() || !environments_ready || project_id().is_empty() || minted().is_some(),
-                        if minting() { "Creating…" } else { "Create identity" }
+
+                    if let Some(message) = error() {
+                        div { role: "alert", class: "alert alert-error mt-4", span { "{message}" } }
                     }
                 }
-
-                if let Some(token) = minted() {
-                    // One child, not four: a DaisyUI alert lays multiple
-                    // children out in a row, which squeezes the token into a
-                    // narrow column exactly when it needs to be readable.
-                    div { class: "alert alert-success mt-4",
-                        div { class: "flex flex-col items-start gap-2 w-full",
-                            span { class: "font-semibold",
-                                {crate::i18n::tr("Copy this token now — it is not stored and will not be shown again:")}
+            } else if let Some(token) = minted() {
+                p { class: "font-medium break-all", "{name} · {slug} · {capability}" }
+                if let Some(env) = selected {
+                    p { class: "text-sm mt-2", "Set ENVEIL_TOKEN in the agent’s environment. Try this example from the connected repository." }
+                    if capability() == "proxy" {
+                        CommandBlock { command: "enveil -p {slug} -e {env.slug} run --proxy -- bun run test" }
+                    } else {
+                        CommandBlock { command: "enveil -p {slug} -e {env.slug} list" }
+                    }
+                }
+                // One child, not four: a DaisyUI alert lays multiple
+                // children out in a row, which squeezes the token into a
+                // narrow column exactly when it needs to be readable.
+                div { class: "alert alert-success mt-4",
+                    div { class: "flex flex-col items-start gap-2 w-full",
+                        span { class: "font-semibold",
+                            {crate::i18n::tr("Copy this token now — it is not stored and will not be shown again:")}
+                        }
+                        code { class: "font-mono text-xs break-all w-full", "{token}" }
+                        span { class: "text-xs",
+                            {crate::i18n::tr("Give it to the agent as ENVEIL_TOKEN.")}
+                        }
+                        div { class: "flex flex-wrap gap-2",
+                            button {
+                                r#type: "button", class: "btn btn-sm",
+                                onclick: move |_| {
+                                    let mut eval = document::eval("const token = await dioxus.recv(); try { await navigator.clipboard.writeText(token); dioxus.send(true); } catch (_) { dioxus.send(false); }");
+                                    if eval.send(token.clone()).is_ok() {
+                                        spawn(async move {
+                                            if eval.recv::<bool>().await.unwrap_or(false) {
+                                                token_copy.set("Copied");
+                                            } else {
+                                                token_copy.set("Copy failed. Select the token manually.");
+                                            }
+                                        });
+                                    }
+                                },
+                                "{token_copy}"
                             }
-                            code { class: "font-mono text-xs break-all w-full", "{token}" }
-                            span { class: "text-xs",
-                                {crate::i18n::tr("Give it to the agent as ENVEIL_TOKEN.")}
-                            }
-                            div { class: "flex flex-wrap gap-2",
-                                button {
-                                    r#type: "button", class: "btn btn-sm",
-                                    onclick: move |_| {
-                                        let mut eval = document::eval("const token = await dioxus.recv(); try { await navigator.clipboard.writeText(token); dioxus.send(true); } catch (_) { dioxus.send(false); }");
-                                        if eval.send(token.clone()).is_ok() {
-                                            spawn(async move {
-                                                if eval.recv::<bool>().await.unwrap_or(false) {
-                                                    show_toast("Token copied", ToastLevel::Success);
-                                                } else {
-                                                    show_toast("Could not copy. Select the token and copy it manually.", ToastLevel::Error);
-                                                }
-                                            });
-                                        }
-                                    },
-                                    "Copy token"
-                                }
-                                button { r#type: "button", class: "btn btn-ghost btn-sm", onclick: move |_| { minted.set(None); on_close.call(()); },
-                                    "I’ve saved the token"
-                                }
+                            button { r#type: "button", class: "btn btn-ghost btn-sm", onclick: move |_| { minted.set(None); on_close.call(()); },
+                                "I’ve saved the token"
                             }
                         }
                     }
-                }
-
-                if let Some(message) = error() {
-                    div { role: "alert", class: "alert alert-error mt-4", span { "{message}" } }
                 }
             }
         }

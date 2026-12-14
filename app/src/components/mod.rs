@@ -7,3 +7,4 @@ pub mod legal_page;
 pub mod navbar;
 pub mod theme_toggle;
 pub mod toast;
+pub mod workspace;

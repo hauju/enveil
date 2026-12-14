@@ -132,7 +132,13 @@ pub async fn forward(
     {
         Ok(rules) => rules,
         Err(AppError::ApprovalPending { id, key, host }) => {
-            return approval_pending(&id, &key, &host, &state.config.base_url);
+            return approval_pending(
+                &id,
+                &key,
+                &host,
+                &state.config.base_url,
+                caller.org().org_id(),
+            );
         }
         Err(error) => return fail(error),
     };
@@ -157,11 +163,17 @@ pub async fn forward(
 /// The refusal for a secret that waits for a person. Plain text the agent can
 /// relay as it is. Without the refused marker: renewing the login would not
 /// help, and the relay would send the request twice.
-fn approval_pending(id: &str, key: &str, host: &str, base_url: &str) -> Response {
+fn approval_pending(
+    id: &str,
+    key: &str,
+    host: &str,
+    base_url: &str,
+    org_id: uuid::Uuid,
+) -> Response {
     let mut response = (
         StatusCode::FORBIDDEN,
         format!(
-            "Approval needed to use {key} at {host}: {}/approvals",
+            "Approval needed to use {key} at {host}: {}/approvals?request={id}&organization={org_id}",
             base_url.trim_end_matches('/')
         ),
     )
@@ -449,7 +461,10 @@ mod tests {
         assert_eq!(refused.headers()[APPROVAL_HEADER], id.as_str());
         assert_eq!(
             refused.text().await.unwrap(),
-            "Approval needed to use API_TOKEN at api.example.test: http://localhost:8099/approvals"
+            format!(
+                "Approval needed to use API_TOKEN at api.example.test: http://localhost:8099/approvals?request={id}&organization={}",
+                org.id
+            )
         );
         server.abort();
     }

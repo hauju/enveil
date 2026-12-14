@@ -54,8 +54,8 @@ pub enum Route {
         SecretDetail { slug: String, secret: String },
         #[route("/identities")]
         Identities {},
-        #[route("/approvals")]
-        Approvals {},
+        #[route("/approvals?:request&:organization")]
+        Approvals { request: String, organization: String },
         // Both query parameters empty means the unfiltered feed.
         #[route("/audit?:secret_key&:project")]
         Audit { secret_key: String, project: String },

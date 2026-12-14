@@ -232,23 +232,19 @@ pub async fn accept_invite(token: String) -> Result<OrgInfo, ServerFnError> {
 
 /// The organization the dashboard acts in; `None` is the personal one.
 ///
-/// Provided by the dashboard shell so every page uses the one chosen in
-/// Settings, not just Settings itself.
+/// Shared by the sidebar, Settings and the active page.
 #[derive(Clone, Copy)]
 pub struct SelectedOrg(pub Signal<Option<String>>);
+
+pub type Organizations = Resource<Result<Vec<OrgInfo>, ServerFnError>>;
 
 /// Settings card: switch organization, manage members and invitations.
 #[component]
 pub fn OrganizationCard() -> Element {
-    let mut refresh = use_signal(|| 0u32);
+    let mut orgs = use_context::<Organizations>();
     let mut selected = use_context::<SelectedOrg>().0;
     let mut error = use_signal(|| None::<String>);
     let mut notice = use_signal(|| None::<String>);
-
-    let orgs = use_resource(move || async move {
-        let _ = refresh();
-        list_orgs().await
-    });
 
     // Default to the first organization once the list arrives.
     use_effect(move || {
@@ -283,7 +279,7 @@ pub fn OrganizationCard() -> Element {
                             orgs: list.clone(),
                             selected: selected(),
                             on_select: move |id| selected.set(Some(id)),
-                            on_created: move |_| refresh += 1,
+                            on_created: move |_| orgs.restart(),
                             on_error: move |e| error.set(Some(e)),
                         }
                     },
