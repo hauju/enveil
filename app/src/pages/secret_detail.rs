@@ -6,15 +6,13 @@
 //! it back". Both avoid fetching values until someone asks for one.
 
 use dioxus::prelude::*;
-use dioxus_free_icons::{
-    Icon,
-    icons::ld_icons::{LdEye, LdEyeOff},
-};
+use dioxus_free_icons::{Icon, icons::ld_icons::LdEye};
 
 use crate::orgs::SelectedOrg;
 
 use crate::components::confirm_action::ConfirmAction;
 use crate::components::toast::{ToastLevel, show_toast};
+use crate::components::workspace::RevealedValue;
 use crate::routes::Route;
 use crate::secrets::{
     EnvironmentInfo, VersionInfo, list_environments, list_projects, list_versions, reveal_version,
@@ -210,6 +208,10 @@ fn VersionRow(
         let secret_key = secret_key.clone();
         let version = entry.version;
         move |_| {
+            if busy() {
+                return;
+            }
+            busy.set(true);
             let project_id = project_id.clone();
             let environment_id = environment_id.clone();
             let secret_key = secret_key.clone();
@@ -218,6 +220,7 @@ fn VersionRow(
                     Ok(value) => revealed.set(Some(value)),
                     Err(e) => show_toast(e.to_string(), ToastLevel::Error),
                 }
+                busy.set(false);
             });
         }
     };
@@ -274,13 +277,10 @@ fn VersionRow(
                         span { class: "font-mono text-sm text-base-content/60", "aria-hidden": "true", "••••••" }
                     },
                     Some(value) => rsx! {
-                        code { class: "font-mono text-xs break-all", "{value}" }
-                        button { class: "btn btn-ghost btn-xs btn-square", aria_label: "Hide version {entry.version}", onclick: move |_| revealed.set(None),
-                            Icon { icon: LdEyeOff, width: 14, height: 14 }
-                        }
+                        RevealedValue { value, label: "Hide version {entry.version}", on_hide: move |_| revealed.set(None) }
                     },
                     None => rsx! {
-                        button { class: "btn btn-ghost btn-xs btn-square", title: crate::i18n::tr("Reveal"), aria_label: crate::i18n::tr("Reveal"), onclick: reveal,
+                        button { class: "btn btn-ghost btn-xs btn-square", title: crate::i18n::tr("Reveal"), aria_label: "Reveal version {entry.version}", disabled: busy(), onclick: reveal,
                             Icon { icon: LdEye, width: 14, height: 14 }
                         }
                     },

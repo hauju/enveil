@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::workspace::RevealedValue;
 
 #[component]
 pub(super) fn ConnectCli(
@@ -54,6 +55,9 @@ pub(super) fn ConnectCli(
 
 #[component]
 pub(super) fn SecretRow(
+    project_id: String,
+    on_cancel: EventHandler<()>,
+    on_saved: EventHandler<()>,
     project_slug: String,
     secret: SecretInfo,
     environments: Vec<EnvironmentInfo>,
@@ -84,25 +88,47 @@ pub(super) fn SecretRow(
                     p { class: "text-xs {tone}", "{label}" }
                 }
             }
-            for env in environments {
-                td { "data-label": "{env.name}",
-                    if let Some(link) = secret.links.iter().find(|l| l.environment_id == env.id) {
-                        button { class: "secret-cell text-primary", title: "{link.source}", aria_label: "{secret.key} in {env.name}, linked to {link.source}",
-                            onclick: { let secret = secret.clone(); let env = env.clone(); move |_| panel.set(Some(Panel::Inspect(secret.clone(), env.clone()))) },
-                            Icon { icon: LdLink, width: 15, height: 15 } "Linked"
-                        }
-                    } else if secret.set_in.contains(&env.id) {
-                        button { class: "secret-cell", aria_label: "Inspect {secret.key} in {env.name}",
-                            onclick: { let secret = secret.clone(); let env = env.clone(); move |_| panel.set(Some(Panel::Inspect(secret.clone(), env.clone()))) },
-                            Icon { icon: LdCircleCheck, class: "text-success", width: 15, height: 15 } "Set"
-                        }
-                    } else {
-                        button { class: "secret-cell text-warning", disabled: env.locked(), aria_label: "Set {secret.key} in {env.name}",
-                            onclick: {
-                                let key = secret.key.clone();
-                                move |_| panel.set(Some(Panel::Edit(Some(SecretTarget { key: key.clone(), environment_id: env.id.clone(), replacing: false }))))
-                            },
-                            Icon { icon: LdCircleMinus, width: 15, height: 15 } "Missing"
+            if let Some(Panel::Edit(target)) = &*panel.read() && target.key == secret.key {
+                td { colspan: "{environments.len()}", class: "secret-edit-cell",
+                    SecretEditor {
+                        key: "{target.environment_id}", project_id, environments: environments.clone(),
+                        target: target.clone(), secrets: vec![secret.clone()],
+                        on_cancel, on_saved,
+                    }
+                }
+            } else {
+                for env in environments {
+                    td { "data-label": "{env.name}",
+                        if let Some(link) = secret.links.iter().find(|l| l.environment_id == env.id) {
+                            button { class: "secret-cell text-primary", title: "{link.source}", aria_label: "{secret.key} in {env.name}, linked to {link.source}",
+                                onclick: { let secret = secret.clone(); let env = env.clone(); move |_| panel.set(Some(Panel::Inspect(secret.clone(), env.clone()))) },
+                                Icon { icon: LdLink, width: 15, height: 15 } "Linked"
+                            }
+                        } else if secret.set_in.contains(&env.id) {
+                            div { class: "secret-cell-actions",
+                                button { class: "secret-cell", aria_label: "Inspect {secret.key} in {env.name}",
+                                    onclick: { let secret = secret.clone(); let env = env.clone(); move |_| panel.set(Some(Panel::Inspect(secret.clone(), env.clone()))) },
+                                    Icon { icon: LdCircleCheck, class: "text-success", width: 15, height: 15 } "Set"
+                                }
+                                if !env.locked() {
+                                    button {
+                                        id: "edit-{secret.key}-{env.id}", class: "secret-icon", title: "Edit value", aria_label: "Edit {secret.key} in {env.name}",
+                                        onclick: {
+                                            let target = SecretTarget { key: secret.key.clone(), environment_id: env.id.clone(), replacing: true };
+                                            move |_| panel.set(Some(Panel::Edit(target.clone())))
+                                        },
+                                        Icon { icon: LdPencil, width: 15, height: 15 }
+                                    }
+                                }
+                            }
+                        } else {
+                            button { id: "edit-{secret.key}-{env.id}", class: "secret-cell text-warning", disabled: env.locked(), aria_label: "Set {secret.key} in {env.name}",
+                                onclick: {
+                                    let key = secret.key.clone();
+                                    move |_| panel.set(Some(Panel::Edit(SecretTarget { key: key.clone(), environment_id: env.id.clone(), replacing: false })))
+                                },
+                                Icon { icon: LdCircleMinus, width: 15, height: 15 } "Missing"
+                            }
                         }
                     }
                 }
@@ -127,7 +153,7 @@ pub(super) fn InspectSecret(
                     button { class: "btn btn-primary btn-sm",
                         onclick: {
                             let target = SecretTarget { key: secret.key.clone(), environment_id: env.id.clone(), replacing: true };
-                            move |_| panel.set(Some(Panel::Edit(Some(target.clone()))))
+                            move |_| panel.set(Some(Panel::Edit(target.clone())))
                         },
                         "Edit value"
                     }
@@ -142,10 +168,7 @@ pub(super) fn InspectSecret(
                 p { class: "text-sm break-all", "Linked to " code { "{link.source}" } ". Manage the value and proxy rules at the source." }
                 if !env.locked() {
                     if let Some((_, value)) = revealed() {
-                        code { class: "text-xs break-all", "{value}" }
-                        button { class: "btn btn-ghost btn-sm", onclick: move |_| revealed.set(None),
-                            Icon { icon: LdEyeOff, width: 14, height: 14 } "Hide"
-                        }
+                        RevealedValue { value, label: "Hide linked value", on_hide: move |_| revealed.set(None) }
                     } else {
                         RevealButton { project_id: project.id.clone(), secret_key: secret.key.clone(), environment_id: env.id.clone(), revealed }
                     }

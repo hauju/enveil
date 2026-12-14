@@ -546,3 +546,70 @@ html:has(#workspace-panel[open]) { overflow: hidden; }
     .secret-filters button { font-size: .8125rem; }
     .secret-filters button span { display: none; }
 }
+
+.secret-cell-actions, .secret-editor-actions, .revealed-value {
+    display: flex;
+    align-items: center;
+    gap: .25rem;
+}
+.secret-icon {
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: .5rem;
+    color: color-mix(in srgb, currentColor 70%, transparent);
+}
+.secret-icon:hover, .secret-icon:focus-visible {
+    color: var(--color-primary);
+    background: color-mix(in srgb, var(--color-primary) 10%, transparent);
+}
+.secret-field {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+}
+.secret-field .input {
+    width: 100%;
+    min-width: 0;
+    height: 2.75rem;
+    padding-right: 2.875rem;
+}
+.secret-field .secret-icon {
+    position: absolute;
+    top: .125rem;
+    right: .125rem;
+}
+.secret-field input:focus {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 1px;
+}
+.secret-destination, .page-frame .secret-table thead th.active-environment {
+    color: var(--color-primary);
+    font-weight: 600;
+}
+.secret-destination { margin-right: .4rem; }
+.secret-field input::-ms-reveal { display: none; }
+.secret-editor-actions { justify-content: flex-end; }
+.secret-expiry { font-size: .8125rem; }
+.secret-expiry summary { cursor: pointer; padding: .375rem 0; width: fit-content; }
+.secret-expiry label { padding-block: .375rem; }
+.secret-table tr:has(.secret-edit-cell) { background: color-mix(in srgb, var(--color-primary) 5%, transparent); }
+.inline-secret-editor {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: .375rem .75rem;
+    padding-block: .5rem;
+}
+.inline-secret-editor > :is(label, .secret-field, p, details[open]) { grid-column: 1 / -1; }
+.inline-secret-editor .secret-editor-actions { grid-column: 2; }
+.revealed-value { flex-wrap: wrap; justify-content: end; min-width: 0; }
+.revealed-value code { flex: 1 1 8rem; overflow-wrap: anywhere; white-space: pre-wrap; font-size: .8rem; }
+@media (max-width: 767px) {
+    .inline-secret-editor { display: flex; flex-direction: column; align-items: stretch; }
+    .secret-field .input { font-size: 1rem; }
+    .secret-table .secret-cell-actions { max-width: none; }
+    .inline-secret-editor .secret-editor-actions .btn-primary { flex: 1; }
+}

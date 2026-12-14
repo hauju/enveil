@@ -10,7 +10,7 @@ use crate::orgs::SelectedOrg;
 
 use crate::components::confirm_action::ConfirmAction;
 use crate::components::toast::{ToastLevel, show_toast};
-use crate::components::workspace::{CommandBlock, WorkspacePanel};
+use crate::components::workspace::{CommandBlock, CopyButton, SecretField, WorkspacePanel};
 use crate::routes::Route;
 use crate::secrets::{
     EnvironmentInfo, IdentityInfo, NewPolicy, PolicyInfo, ProjectInfo, ScopeInput, create_identity,
@@ -524,7 +524,6 @@ pub(super) fn MintForm(
     let mut reads_per_hour = use_signal(String::new);
     let mut minting = use_signal(|| false);
     let mut minted = use_signal(|| None::<String>);
-    let mut token_copy = use_signal(|| "Copy token");
     let mut error = use_signal(|| None::<String>);
 
     let metadata = use_resource(move || async move {
@@ -726,6 +725,14 @@ pub(super) fn MintForm(
                 }
             } else if let Some(token) = minted() {
                 p { class: "font-medium break-all", "{name} · {slug} · {capability}" }
+                div { class: "mt-4",
+                    label { r#for: "agent-token", class: "label-text", "Agent token" }
+                    div { class: "secret-cell-actions my-2",
+                        SecretField { id: "agent-token", value: token.clone() }
+                        CopyButton { text: token, label: "Copy token" }
+                    }
+                    p { class: "text-sm mb-4", "Copy this token before closing. You won’t be able to view it again." }
+                }
                 if let Some(env) = selected {
                     p { class: "text-sm mt-2", "Set ENVEIL_TOKEN in the agent’s environment. Try this example from the connected repository." }
                     if capability() == "proxy" {
@@ -734,40 +741,8 @@ pub(super) fn MintForm(
                         CommandBlock { command: "enveil -p {slug} -e {env.slug} list" }
                     }
                 }
-                // One child, not four: a DaisyUI alert lays multiple
-                // children out in a row, which squeezes the token into a
-                // narrow column exactly when it needs to be readable.
-                div { class: "alert alert-success mt-4",
-                    div { class: "flex flex-col items-start gap-2 w-full",
-                        span { class: "font-semibold",
-                            {crate::i18n::tr("Copy this token now — it is not stored and will not be shown again:")}
-                        }
-                        code { class: "font-mono text-xs break-all w-full", "{token}" }
-                        span { class: "text-xs",
-                            {crate::i18n::tr("Give it to the agent as ENVEIL_TOKEN.")}
-                        }
-                        div { class: "flex flex-wrap gap-2",
-                            button {
-                                r#type: "button", class: "btn btn-sm",
-                                onclick: move |_| {
-                                    let mut eval = document::eval("const token = await dioxus.recv(); try { await navigator.clipboard.writeText(token); dioxus.send(true); } catch (_) { dioxus.send(false); }");
-                                    if eval.send(token.clone()).is_ok() {
-                                        spawn(async move {
-                                            if eval.recv::<bool>().await.unwrap_or(false) {
-                                                token_copy.set("Copied");
-                                            } else {
-                                                token_copy.set("Copy failed. Select the token manually.");
-                                            }
-                                        });
-                                    }
-                                },
-                                "{token_copy}"
-                            }
-                            button { r#type: "button", class: "btn btn-ghost btn-sm", onclick: move |_| { minted.set(None); on_close.call(()); },
-                                "I’ve saved the token"
-                            }
-                        }
-                    }
+                button { r#type: "button", class: "btn btn-primary", onclick: move |_| { minted.set(None); on_close.call(()); },
+                    "I’ve saved the token"
                 }
             }
         }

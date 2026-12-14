@@ -9,14 +9,14 @@ use dioxus::prelude::*;
 use dioxus_free_icons::{
     Icon,
     icons::ld_icons::{
-        LdArrowRight, LdBot, LdCircleCheck, LdCircleMinus, LdEye, LdEyeOff, LdFolderLock, LdLink,
-        LdLock, LdLockOpen, LdPencil, LdSettings, LdTerminal,
+        LdArrowRight, LdBot, LdCircleCheck, LdCircleMinus, LdEye, LdFolderLock, LdLink, LdLock,
+        LdLockOpen, LdPencil, LdSettings, LdTerminal,
     },
 };
 
 use super::identities::MintForm;
 use super::secret_detail::VersionList;
-use crate::components::workspace::{CommandBlock, WorkspacePanel};
+use crate::components::workspace::{CommandBlock, SecretField, WorkspacePanel};
 use crate::orgs::SelectedOrg;
 
 use crate::components::confirm_action::ConfirmAction;
@@ -377,7 +377,8 @@ struct SecretTarget {
 #[derive(Clone, PartialEq)]
 enum Panel {
     Connect(bool),
-    Edit(Option<SecretTarget>),
+    Add,
+    Edit(SecretTarget),
     Settings(SecretInfo),
     Inspect(SecretInfo, EnvironmentInfo),
     Agent(Option<String>),
@@ -440,9 +441,17 @@ fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
         .and_then(|r| r.as_ref().ok())
         .cloned()
         .unwrap_or_default();
-    let close = move |_| panel.set(None);
-    let saved = move |_| {
+    let mut close = move |_| {
+        if let Some(Panel::Edit(target)) = &*panel.peek() {
+            let focus = document::eval(
+                "const id = await dioxus.recv(); requestAnimationFrame(() => document.getElementById(id)?.focus())",
+            );
+            let _ = focus.send(format!("edit-{}-{}", target.key, target.environment_id));
+        }
         panel.set(None);
+    };
+    let saved = move |_| {
+        close(());
         refresh += 1;
     };
 
@@ -460,17 +469,18 @@ fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
                             Icon { icon: LdBot, width: 16, height: 16 } "Give agent access"
                         }
                     }
-                    button { class: "btn btn-sm btn-primary", onclick: move |_| panel.set(Some(Panel::Edit(None))), "Add secret" }
+                    button { class: "btn btn-sm btn-primary", onclick: move |_| panel.set(Some(Panel::Add)), "Add secret" }
                 }
             }
         }
 
         if let Some(active) = panel() {
             match active {
-                Panel::Edit(target) => rsx! {
+                Panel::Edit(_) => rsx! {},
+                Panel::Add => rsx! {
                     SecretEditor {
                         project_id: project.id.clone(), environments: envs.clone(),
-                        target, secrets: secrets.read().as_ref().and_then(|r| r.as_ref().ok()).cloned().unwrap_or_default(),
+                        secrets: secrets.read().as_ref().and_then(|r| r.as_ref().ok()).cloned().unwrap_or_default(),
                         on_cancel: close, on_saved: saved,
                     }
                 },
@@ -499,7 +509,7 @@ fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
                         div { class: "flex flex-wrap gap-2 mt-3",
                             button { class: "btn btn-primary", onclick: move |_| panel.set(Some(Panel::Connect(true))), "Import .env" }
                             button { class: "btn", onclick: move |_| panel.set(Some(Panel::Connect(false))), "Connect CLI" }
-                            button { class: "btn", onclick: move |_| panel.set(Some(Panel::Edit(None))), "Add secret" }
+                            button { class: "btn", onclick: move |_| panel.set(Some(Panel::Add)), "Add secret" }
                         }
                     }
                 }
@@ -540,6 +550,7 @@ fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
                                     th { class: "w-[34%]", "Secret" }
                                     for environment in &envs {
                                         th {
+                                            class: if matches!(&*panel.read(), Some(Panel::Edit(t)) if t.environment_id == environment.id) { "active-environment" },
                                             "{environment.name} "
                                             if environment.can_manage {
                                                 ProtectionToggle { environment: environment.clone(), on_changed: move |_| refresh += 1 }
@@ -557,7 +568,10 @@ fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
                                 } }
                                 tbody {
                                     for secret in visible {
-                                        SecretRow { key: "{secret.key}", project_slug: project.slug.clone(), secret: secret.clone(), environments: envs.clone(), panel }
+                                        SecretRow {
+                                            key: "{secret.key}", project_id: project.id.clone(), project_slug: project.slug.clone(),
+                                            secret: secret.clone(), environments: envs.clone(), panel, on_cancel: close, on_saved: saved,
+                                        }
                                     }
                                 }
                             }
@@ -688,18 +702,10 @@ fn SecretEditor(
     let mut value = use_signal(String::new);
     let initial_expiry = use_hook(|| current_expiry(&secrets, &name.peek()));
     let mut expiry = use_signal(|| initial_expiry.clone().unwrap_or_default());
-    let mut visible = use_signal(|| false);
     let mut saving = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let fixed = target.is_some();
     let replacing = target.as_ref().is_some_and(|t| t.replacing);
-    let title = if replacing {
-        "Edit secret"
-    } else if fixed {
-        "Set secret"
-    } else {
-        "Add secret"
-    };
     let environment_name = environments
         .iter()
         .find(|e| e.id == environment())
@@ -729,80 +735,91 @@ fn SecretEditor(
         saving.set(true);
         error.set(None);
         spawn(async move {
-            let mut saved = set_secret(org(), project_id.clone(), env, key.clone(), new_value)
-                .await
-                .map(|_| ());
-            if let (Ok(()), Some(date)) = (&saved, changed_expiry) {
-                saved = set_secret_expiry(
+            if let Err(e) = set_secret(org(), project_id.clone(), env, key.clone(), new_value).await
+            {
+                error.set(Some(e.to_string()));
+                saving.set(false);
+                return;
+            }
+            value.set(String::new());
+            if let Some(date) = changed_expiry
+                && let Err(e) = set_secret_expiry(
                     org(),
                     project_id,
                     key.clone(),
                     date.map(|d| format!("{d}T00:00:00Z")),
                 )
-                .await;
+                .await
+            {
+                show_toast(
+                    format!("{key} saved, but expiry was not updated. {e}"),
+                    ToastLevel::Error,
+                );
+            } else {
+                show_toast(format!("{key} saved"), ToastLevel::Success);
             }
-            match saved {
-                Ok(()) => {
-                    value.set(String::new());
-                    visible.set(false);
-                    on_saved.call(());
-                    show_toast(format!("{key} saved"), ToastLevel::Success);
-                }
-                Err(e) => error.set(Some(e.to_string())),
-            }
-            saving.set(false);
+            on_saved.call(());
         });
     };
 
-    rsx! {
-        WorkspacePanel { title, on_close: on_cancel, busy: saving(),
-            form { class: "flex flex-col gap-4", onsubmit: save,
-                if fixed {
-                    p { class: "text-sm", code { class: "font-mono break-all", "{name}" } " · {environment_name}" }
-                } else {
-                    div { class: "grid grid-cols-1 md:grid-cols-2 gap-4",
-                        label { class: "form-control",
-                            span { class: "label-text", "Secret key" }
-                            input { autofocus: true, class: "input font-mono", required: true, disabled: saving(),
-                                placeholder: "DATABASE_URL", value: "{name}", oninput: move |e| name.set(e.value()), }
-                        }
-                        label { class: "form-control",
-                            span { class: "label-text", "Environment" }
-                            select { class: "select", required: true, disabled: saving(), value: "{environment}", onchange: move |e| environment.set(e.value()),
-                                for env in environments.iter().filter(|e| !e.locked()) { option { value: "{env.id}", "{env.name}" } }
-                            }
+    let form = rsx! {
+        form {
+            class: if fixed { "inline-secret-editor" } else { "flex flex-col gap-4" },
+            onsubmit: save,
+            onkeydown: move |event| {
+                if fixed && event.key() == Key::Escape && !saving() {
+                    event.prevent_default();
+                    on_cancel.call(());
+                }
+            },
+            if !fixed {
+                div { class: "grid grid-cols-1 md:grid-cols-2 gap-4",
+                    label { class: "form-control",
+                        span { class: "label-text", "Secret key" }
+                        input { autofocus: true, class: "input font-mono", required: true, disabled: saving(),
+                            placeholder: "DATABASE_URL", value: "{name}", oninput: move |e| name.set(e.value()), }
+                    }
+                    label { class: "form-control",
+                        span { class: "label-text", "Environment" }
+                        select { class: "select", required: true, disabled: saving(), value: "{environment}", onchange: move |e| environment.set(e.value()),
+                            for env in environments.iter().filter(|e| !e.locked()) { option { value: "{env.id}", "{env.name}" } }
                         }
                     }
                 }
-                label { class: "form-control",
-                    span { class: "label-text", if replacing { "New value" } else { "Secret value" } }
-                    input { autofocus: fixed,
-                        r#type: if visible() { "text" } else { "password" }, autocomplete: "new-password",
-                        class: "input font-mono", required: true, disabled: saving(),
-                        value: "{value}", oninput: move |e| value.set(e.value()),
-                    }
+            }
+            label { r#for: "secret-draft", class: "label-text",
+                if fixed { span { class: "secret-destination", "{environment_name}" } " " }
+                if replacing { "New value" } else { "Secret value" }
+            }
+            SecretField {
+                id: "secret-draft", value: value(), focus: fixed, disabled: saving(),
+                oninput: move |text| value.set(text),
+            }
+            details { class: "secret-expiry",
+                summary {
+                    if expiry().is_empty() { "Add expiry" } else { "Expires {expiry}" }
                 }
                 label { class: "form-control",
-                    span { class: "label-text", "Expires (optional)" }
-                    input { r#type: "date", class: "input w-full sm:w-48", disabled: saving(),
+                    span { class: "label-text", "Expiry for all environments (UTC)" }
+                    input { r#type: "date", class: "input", disabled: saving(),
                         value: "{expiry}", oninput: move |e| expiry.set(e.value()),
                     }
                 }
-                div { class: "flex flex-wrap items-center justify-between gap-3",
-                    label { class: "flex items-center gap-2 text-sm cursor-pointer",
-                        input { r#type: "checkbox", class: "checkbox checkbox-sm", checked: visible(), onchange: move |e| visible.set(e.checked()), }
-                        "Show value"
-                    }
-                    div { class: "flex gap-2",
-                        button { r#type: "button", class: "btn btn-ghost", disabled: saving(), onclick: move |_| on_cancel.call(()), "Cancel" }
-                        button { r#type: "submit", class: "btn btn-primary", disabled: saving() || environment().is_empty(),
-                            if saving() { "Saving…" } else { "Save secret" }
-                        }
-                    }
-                }
-                if replacing { p { class: "text-sm text-base-content/70", "The previous value stays in version history." } }
-                if let Some(message) = error() { p { role: "alert", class: "text-error text-sm", "{message}" } }
             }
+            div { class: "secret-editor-actions",
+                button { r#type: "button", class: "btn btn-ghost", disabled: saving(), onclick: move |_| on_cancel.call(()), "Cancel" }
+                button { r#type: "submit", class: "btn btn-primary", disabled: saving() || value().is_empty() || environment().is_empty(),
+                    if saving() { "Saving…" } else if fixed { "Save to {environment_name}" } else { "Save secret" }
+                }
+            }
+            if let Some(message) = error() { p { role: "alert", class: "text-error text-sm", "{message}" } }
+        }
+    };
+    if fixed {
+        form
+    } else {
+        rsx! {
+            WorkspacePanel { title: "Add secret", on_close: on_cancel, busy: saving(), {form} }
         }
     }
 }
