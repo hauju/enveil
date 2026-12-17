@@ -148,7 +148,7 @@ enveil set STRIPE_SECRET_KEY --hosts api.stripe.com,files.stripe.com
 
 - Leave out `VALUE`. On a terminal you get a hidden prompt; otherwise the value is read from stdin, with one trailing newline dropped. A value passed as an argument ends up in shell history and the process list.
 - `--expires` takes RFC 3339 or a span from now: `30d`, `12w`, `1y`. Owners are emailed a week before and once it has passed. `--no-expiry` clears it. An expiry belongs to the key in every environment, so both need write access to the whole project; a token scoped to one environment is refused and the value is not written either.
-- `--hosts` accepts comma-separated hosts or exact routes. The CLI writes the value first and replaces the proxy rules in a separate request. If the second request fails, the new value keeps the previous rules. To narrow access before rotating an existing key, use `enveil hosts` first and verify with `enveil capabilities`.
+- `--hosts` accepts comma-separated hosts or exact routes and needs write access to the whole project. The server saves the value, rules and optional expiry in one transaction. If any change fails, all three stay as they were. Upgrade both the CLI and server for this guarantee. The new CLI refuses to split the operation on older servers.
 
 ### `link KEY --from PROJECT[/ENV][:KEY]`
 

@@ -430,9 +430,58 @@ pub async fn set(
     master: &[u8; 32],
     source_ip: Option<&str>,
 ) -> Result<i32, AppError> {
+    set_with_options(
+        db,
+        ctx,
+        actor,
+        project_id,
+        environment_id,
+        key,
+        plaintext,
+        master,
+        source_ip,
+        SetOptions::default(),
+    )
+    .await
+}
+
+#[derive(Default)]
+pub struct SetOptions<'a> {
+    pub proxy_hosts: Option<&'a [String]>,
+    /// Omit to keep the current expiry, pass Some(None) to clear it.
+    pub expires_at: Option<Option<Ts>>,
+}
+
+/// The caller must authorize project-wide writes for either setting.
+#[allow(clippy::too_many_arguments)]
+pub async fn set_with_options(
+    db: &Database,
+    ctx: &OrgContext,
+    actor: Principal,
+    project_id: Uuid,
+    environment_id: Uuid,
+    key: &str,
+    plaintext: &str,
+    master: &[u8; 32],
+    source_ip: Option<&str>,
+    options: SetOptions<'_>,
+) -> Result<i32, AppError> {
     ctx.require_role(Role::Member)?;
-    require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
+    let project_wide = options.proxy_hosts.is_some() || options.expires_at.is_some();
+    require_unprotected(
+        db,
+        ctx,
+        actor,
+        project_id,
+        (!project_wide).then_some(environment_id),
+    )
+    .await?;
     let key = validate_key(key).map_err(|e| AppError::Validation(e.to_string()))?;
+    let hosts = options
+        .proxy_hosts
+        .map(validate_policy)
+        .transpose()
+        .map_err(|e| AppError::Validation(e.to_string()))?;
 
     // Resolves through the org filter, so an id from another tenant stops here.
     let dek = project::data_key(db, ctx, project_id, master).await?;
@@ -548,22 +597,31 @@ pub async fn set(
     .execute(&mut *tx)
     .await?;
 
+    if let Some(hosts) = &hosts {
+        update_proxy_hosts(&mut *tx, project_id, &key, hosts).await?;
+    }
+    if let Some(expiry) = options.expires_at {
+        update_expiry(&mut *tx, project_id, &key, expiry).await?;
+    }
     tx.commit().await?;
 
-    audit::record(
-        db,
-        Record {
-            org_id: ctx.org_id(),
-            actor,
-            action,
-            project_id: Some(project_id),
-            environment_id: Some(environment_id),
-            secret_key: Some(&key),
-            secret_version: Some(version),
-            source_ip,
-        },
-    )
-    .await;
+    let event = |action, environment_id, secret_version| Record {
+        org_id: ctx.org_id(),
+        actor,
+        action,
+        project_id: Some(project_id),
+        environment_id,
+        secret_key: Some(&key),
+        secret_version,
+        source_ip,
+    };
+    audit::record(db, event(action, Some(environment_id), Some(version))).await;
+    if hosts.is_some() {
+        audit::record(db, event(AuditAction::SecretProxyHostsChanged, None, None)).await;
+    }
+    if options.expires_at.is_some() {
+        audit::record(db, event(AuditAction::SecretExpiryChanged, None, None)).await;
+    }
 
     Ok(version)
 }
@@ -845,19 +903,7 @@ pub async fn set_proxy_hosts(
 
     let clean = validate_policy(hosts).map_err(|e| AppError::Validation(e.to_string()))?;
 
-    let updated = sqlx::query!(
-        r#"UPDATE secrets SET proxy_hosts = $1, updated_at = NOW()
-           WHERE project_id = $2 AND key = $3"#,
-        &clean,
-        project_id,
-        key
-    )
-    .execute(&db.pool)
-    .await?
-    .rows_affected();
-    if updated == 0 {
-        return Err(AppError::NotFound);
-    }
+    update_proxy_hosts(&db.pool, project_id, key, &clean).await?;
 
     audit::record(
         db,
@@ -873,6 +919,29 @@ pub async fn set_proxy_hosts(
         },
     )
     .await;
+
+    Ok(())
+}
+
+async fn update_proxy_hosts<'a>(
+    executor: impl sqlx::PgExecutor<'a>,
+    project_id: Uuid,
+    key: &str,
+    clean: &[String],
+) -> Result<(), AppError> {
+    let updated = sqlx::query!(
+        r#"UPDATE secrets SET proxy_hosts = $1, updated_at = NOW()
+           WHERE project_id = $2 AND key = $3"#,
+        clean,
+        project_id,
+        key
+    )
+    .execute(executor)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(AppError::NotFound);
+    }
 
     Ok(())
 }
@@ -956,22 +1025,7 @@ pub async fn set_expiry(
     require_unprotected(db, ctx, actor, project_id, None).await?;
     refuse_only_linked(db, project_id, key).await?;
 
-    let updated = sqlx::query!(
-        r#"UPDATE secrets
-           SET expiry_notified_stage = CASE WHEN expires_at IS DISTINCT FROM $1
-                                            THEN 0 ELSE expiry_notified_stage END,
-               expires_at = $1, updated_at = NOW()
-           WHERE project_id = $2 AND key = $3"#,
-        expires_at as Option<Ts>,
-        project_id,
-        key
-    )
-    .execute(&db.pool)
-    .await?
-    .rows_affected();
-    if updated == 0 {
-        return Err(AppError::NotFound);
-    }
+    update_expiry(&db.pool, project_id, key, expires_at).await?;
 
     audit::record(
         db,
@@ -987,6 +1041,32 @@ pub async fn set_expiry(
         },
     )
     .await;
+
+    Ok(())
+}
+
+async fn update_expiry<'a>(
+    executor: impl sqlx::PgExecutor<'a>,
+    project_id: Uuid,
+    key: &str,
+    expires_at: Option<Ts>,
+) -> Result<(), AppError> {
+    let updated = sqlx::query!(
+        r#"UPDATE secrets
+           SET expiry_notified_stage = CASE WHEN expires_at IS DISTINCT FROM $1
+                                            THEN 0 ELSE expiry_notified_stage END,
+               expires_at = $1, updated_at = NOW()
+           WHERE project_id = $2 AND key = $3"#,
+        expires_at as Option<Ts>,
+        project_id,
+        key
+    )
+    .execute(executor)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(AppError::NotFound);
+    }
 
     Ok(())
 }

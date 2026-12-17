@@ -481,19 +481,21 @@ impl Client {
         key: &str,
         value: &str,
         expires_at: Option<Option<DateTime<Utc>>>,
+        proxy_hosts: Option<&[String]>,
     ) -> Result<()> {
+        let mut path =
+            format!("/api/v1/projects/{project}/environments/{environment}/secrets/{key}");
         let mut body = serde_json::json!({ "value": value });
+        if let Some(hosts) = proxy_hosts {
+            // A legacy server could ignore an extra field on the plain PUT.
+            path.push_str("/with-proxy-hosts");
+            body["proxy_hosts"] = serde_json::json!(hosts);
+        }
         if let Some(expires_at) = expires_at {
             body["expires_at"] = serde_json::json!(expires_at.map(|t| t.to_rfc3339()));
         }
         let response = self
-            .send(
-                self.http
-                    .put(self.url(&format!(
-                        "/api/v1/projects/{project}/environments/{environment}/secrets/{key}"
-                    )))
-                    .json(&body),
-            )
+            .send(self.http.put(self.url(&path)).json(&body))
             .await?;
         Self::check(response, &format!("writing {key}")).await?;
         Ok(())

@@ -680,7 +680,14 @@ async fn dispatch() -> Result<()> {
                 expires.map(Some)
             };
             client
-                .set(project, &environment, &key, &value, expires_at)
+                .set(
+                    project,
+                    &environment,
+                    &key,
+                    &value,
+                    expires_at,
+                    hosts.as_deref(),
+                )
                 .await?;
             println!("Wrote {key} to {project}/{environment}.");
             match expires_at {
@@ -689,7 +696,6 @@ async fn dispatch() -> Result<()> {
                 None => {}
             }
             if let Some(hosts) = hosts {
-                client.set_proxy_hosts(project, &key, &hosts).await?;
                 println!("{key} is proxied to {}.", hosts.join(", "));
             }
         }
@@ -1017,7 +1023,9 @@ async fn push_file(
     }
 
     for (key, value) in &changes {
-        client.set(project, environment, key, value, None).await?;
+        client
+            .set(project, environment, key, value, None, None)
+            .await?;
     }
     println!(
         "\nWrote {} secret(s) to {project}/{environment}.",

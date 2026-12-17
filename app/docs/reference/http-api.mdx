@@ -72,7 +72,7 @@ Some calls return secret values. Those are recorded in the audit trail against t
 | `GET …/versions/{version}` | yes | yes, metered |
 | `GET …/export` | yes | yes, metered per secret |
 | `GET …/manifest` | yes | yes, metered per secret |
-| `PUT` / `DELETE …/secrets/{key}`, `PUT …/link`, `POST …/rollback`, `PUT …/proxy-hosts` | no | yes |
+| `PUT` / `DELETE …/secrets/{key}`, `PUT …/link`, `POST …/rollback`, `PUT …/proxy-hosts`, `PUT …/with-proxy-hosts` | no | yes |
 | `POST` / `DELETE /api/v1/identities` | no | yes |
 | `GET …/secrets`, `GET …/versions`, `GET /projects`, `GET …/environments`, `GET /whoami` | no | no |
 
@@ -233,6 +233,18 @@ curl -X PUT -H "Authorization: Bearer $ENVEIL_TOKEN" -H "Content-Type: applicati
 ```
 
 `PUT` on a linked key is refused with `409 conflict` naming the source; change the value there.
+
+### `PUT …/secrets/{key}/with-proxy-hosts`
+
+Save the environment value, project-wide proxy rules and optional expiry in one transaction. Requires project-wide `write` and role Member or above. Returns the new version and records each change.
+
+Send the same fields as the value PUT plus a required `proxy_hosts` array of bare hosts or exact routes. An empty array disables proxying. Use the plain value PUT to keep the current rules.
+
+```json
+{ "value": "example", "proxy_hosts": ["GET api.example.com/status"], "expires_at": null }
+```
+
+If the server lacks this endpoint, upgrade it before rotating. Sending separate requests can expose the new value under the old rules.
 
 ### `PUT …/secrets/{key}/link`
 

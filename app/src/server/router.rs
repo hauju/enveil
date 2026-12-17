@@ -1343,6 +1343,133 @@ mod tests {
         assert_eq!(recorded, 1);
     }
 
+    #[sqlx::test]
+    async fn rotation_commits_the_value_rules_and_expiry_together(pool: PgPool) {
+        use serde_json::json;
+        let (token, project) =
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Write).await;
+        let base = serve(pool.clone()).await;
+        let url = format!("{base}/api/v1/projects/{project}/environments/dev/secrets/DATABASE_URL");
+        let put = |suffix: &str, body: serde_json::Value| {
+            client()
+                .put(format!("{url}{suffix}"))
+                .bearer_auth(&token)
+                .json(&body)
+                .send()
+        };
+        let route = "/with-proxy-hosts";
+        let rotation = json!({
+            "value": "rotated", "proxy_hosts": ["GET api.example.test/status"],
+            "expires_at": "2030-01-31T00:00:00Z"
+        });
+        let clear = json!({"value": "next", "proxy_hosts": []});
+        assert_eq!(put(route, clear.clone()).await.unwrap().status(), 401);
+        sqlx::query("UPDATE machine_identity_scopes SET environment_id = NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Neither endpoint may silently ignore a missing or misplaced policy.
+        assert_eq!(put("", rotation.clone()).await.unwrap().status(), 422);
+        assert_eq!(
+            put(route, json!({"value": "bad"})).await.unwrap().status(),
+            422
+        );
+        let typo = json!({"value": "bad", "proxy_hosts": [], "expiresAt": null});
+        assert_eq!(put(route, typo).await.unwrap().status(), 422);
+        let invalid = json!({"value": "bad", "proxy_hosts": ["https://invalid"]});
+        assert_eq!(put(route, invalid).await.unwrap().status(), 400);
+
+        // Force the last UPDATE to fail after archiving and changing the rules.
+        sqlx::query("ALTER TABLE secrets ADD CONSTRAINT reject_expiry CHECK (expires_at IS NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let state = || async {
+            sqlx::query_as::<_, (i32, String, Vec<String>, bool)>(
+                "SELECT v.version, v.ciphertext, s.proxy_hosts, s.expires_at IS NOT NULL
+                 FROM secret_values v JOIN secrets s ON s.id = v.secret_id
+                 JOIN environments e ON e.id = v.environment_id WHERE e.slug = 'dev'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let before = state().await;
+        assert_eq!(before.0, 1);
+        assert_eq!(put(route, rotation.clone()).await.unwrap().status(), 500);
+        assert_eq!(state().await, before);
+        let history: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM secret_versions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(history, 0);
+
+        sqlx::query("ALTER TABLE secrets DROP CONSTRAINT reject_expiry")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(put(route, rotation).await.unwrap().status(), 200);
+        let (version, ciphertext, hosts, expires) = state().await;
+        assert_eq!(version, 2);
+        assert_ne!(ciphertext, before.1);
+        assert_eq!(hosts, ["GET api.example.test/status"]);
+        assert!(expires);
+        let actions: Vec<String> = sqlx::query_scalar(
+            "SELECT action FROM audit_events WHERE actor_kind = 'machine'
+             AND secret_key = 'DATABASE_URL' ORDER BY action",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            actions,
+            [
+                "secret_expiry_changed",
+                "secret_proxy_hosts_changed",
+                "secret_updated"
+            ]
+        );
+
+        assert_eq!(
+            put("", json!({"value": "plain"})).await.unwrap().status(),
+            200
+        );
+        assert_eq!(state().await.2, hosts);
+        assert_eq!(put(route, clear).await.unwrap().status(), 200);
+        assert!(state().await.2.is_empty());
+    }
+
+    #[sqlx::test]
+    async fn mcp_rejects_bad_proxy_rules_without_rotating_the_value(pool: PgPool) {
+        let (token, project) =
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Write).await;
+        sqlx::query("UPDATE machine_identity_scopes SET environment_id = NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let base = serve(pool.clone()).await;
+        let session = mcp_handshake(&base, &token, "2025-06-18").await;
+        let (_, _, body) = mcp_call(
+            &base,
+            &token,
+            Some(&session),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "set_secret", "arguments": {
+                    "project": project, "environment": "dev", "key": "DATABASE_URL",
+                    "value": "rotated", "proxy_hosts": ["https://invalid"]
+                }}
+            }),
+        )
+        .await;
+        assert!(!body.unwrap()["error"].is_null());
+        let version: i32 = sqlx::query_scalar("SELECT MAX(version) FROM secret_values")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 1);
+    }
+
     /// The expiry is the key's in every environment, so Write on one
     /// environment cannot change it, and a refused request writes nothing.
     #[sqlx::test]
