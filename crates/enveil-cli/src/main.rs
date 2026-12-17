@@ -625,20 +625,23 @@ async fn dispatch() -> Result<()> {
         Command::Doctor => {
             let identity = client.whoami().await?;
             let proxy = is_proxy_only(&identity, project, &environment);
-            let keys = if proxy {
-                client.proxy_secrets(project, &environment).await
+            let (visible, proxied) = if proxy {
+                // The proxy manifest only lists keys with rules.
+                client.proxy_secrets(project, &environment).await.map(|keys| (keys.len(), keys.len()))
             } else {
-                client.secrets(project, &environment).await
+                client.secrets(project, &environment).await.map(|keys| {
+                    let proxied = keys.iter().filter(|s| !s.proxy_hosts.is_empty()).count();
+                    (keys.len(), proxied)
+                })
             }
             .with_context(|| format!("Cannot list {project}/{environment}. Run `enveil doctor` with the intended -p and -e flags."))?;
-            let proxied = keys.iter().filter(|s| !s.proxy_hosts.is_empty()).count();
             let server = reqwest::Url::parse(&resolved.server)?
                 .origin()
                 .ascii_serialization();
             if cli.json {
                 return print_json(&serde_json::json!({
                     "server": server, "project": project, "environment": environment,
-                    "identity": identity, "proxy_only": proxy, "visible_keys": keys.len(),
+                    "identity": identity, "proxy_only": proxy, "visible_keys": visible,
                     "proxy_keys": proxied,
                 }));
             }
@@ -649,10 +652,7 @@ async fn dispatch() -> Result<()> {
                     "Proxy only: {proxied} keys available. Use `enveil run --proxy -- <command>`."
                 );
             } else {
-                println!(
-                    "{} keys visible, {proxied} available through the proxy.",
-                    keys.len()
-                );
+                println!("{visible} keys visible, {proxied} available through the proxy.");
             }
             if proxied == 0 {
                 println!(
@@ -1389,7 +1389,7 @@ async fn run_proxied(
     let (secrets, unselected, allowed_keys) = if only.is_empty() {
         (all_secrets, Vec::new(), None)
     } else {
-        let by_key: BTreeMap<String, client::Secret> = all_secrets
+        let by_key: BTreeMap<String, client::ProxySecret> = all_secrets
             .into_iter()
             .map(|s| (s.key.clone(), s))
             .collect();

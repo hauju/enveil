@@ -52,3 +52,36 @@ async fn discovery_uses_only_metadata_and_prints_known_fields() {
     }
     server.abort();
 }
+
+#[tokio::test]
+async fn doctor_counts_proxy_keys_without_read_access() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new()
+        .route("/api/v1/whoami", get(|| async {
+            Json(json!({
+                "kind":"machine", "id":"agent", "via":"api_key", "org":{"id":"org","name":"Demo"},
+                "scopes":[{"project":"shop","environment":"dev","capability":"proxy"}]
+            }))
+        }))
+        .route("/api/v1/projects/shop/environments/dev/proxy", get(|| async {
+            Json(json!([{"key":"TOKEN","proxy_hosts":["api.example.test"],
+                "proxy_rules":["GET api.example.test/status", "POST api.example.test/check"]}]))
+        }));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_enveil"))
+        .env("ENVEIL_TOKEN", "evl_test")
+        .env("NO_PROXY", "127.0.0.1")
+        .args([
+            "--server", &base, "-p", "shop", "-e", "dev", "doctor", "--json",
+        ])
+        .output()
+        .await
+        .unwrap();
+    server.abort();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let doctor: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(doctor["proxy_only"], true);
+    assert_eq!(doctor["visible_keys"], 1);
+    assert_eq!(doctor["proxy_keys"], 1);
+}
