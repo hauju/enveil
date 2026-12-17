@@ -113,17 +113,19 @@ print them. For a secret that is only ever sent to known HTTPS APIs, restrict it
 to those hosts and run through the proxy:
 
 ```sh
-enveil hosts STRIPE_SECRET_KEY api.stripe.com   # set allowed hosts
+enveil capabilities --json                      # works with proxy-only access
+enveil hosts STRIPE_SECRET_KEY 'GET api.stripe.com/v1/balance'  # replace with one exact rule
 enveil hosts STRIPE_SECRET_KEY                  # show them
 enveil hosts STRIPE_SECRET_KEY --clear          # stop proxying
 enveil hosts STRIPE_SECRET_KEY --approval on    # a person approves each agent first
 enveil set KEY --hosts a.com,b.com              # set value and hosts together
-enveil run --proxy -- npm run dev
+enveil run --proxy -- bun run dev
 ```
 
 With `--proxy` the child sees `__enveil_KEY_…__` instead of the value, and a
-local proxy swaps it in only on HTTPS requests to the allowed hosts: headers,
-path, query string and Basic auth. **Request bodies are never substituted**, so
+server injects the credential on allowed HTTPS requests. A bare host permits all
+routes. An exact rule requires the listed method and path, without query strings.
+Use headers or Basic auth for these requests. **Request bodies are never substituted**, so
 an API that wants the key in a JSON body won't work this way. Secrets without
 hosts are left out entirely; the command has to get them some other way.
 
@@ -141,9 +143,7 @@ Prefer `--proxy` whenever the project has proxied secrets. The startup lines it
 prints (which key is proxied to which hosts) are safe to show; individual
 requests are not logged locally.
 
-`hosts` and `run --proxy` need a server that stores per-secret hosts. If either
-fails with a 404, the server is older than the CLI. Fall back to plain `run`
-and tell the user.
+`hosts` and `run --proxy` need a server that stores per-secret hosts. If proxy mode is unavailable, stop and report it. Keep the credential out of the child process.
 
 ## Getting an identity for an agent
 

@@ -787,10 +787,10 @@ fn SecretSettings(
                 }
                 form { onsubmit: save,
                     label { class: "form-control",
-                        span { class: "label-text", "Allowed proxy hosts" }
-                        input { id: "proxy-hosts", class: "input font-mono", placeholder: "api.stripe.com, api.example.com", value: "{hosts}", disabled: busy(), oninput: move |e| hosts.set(e.value()), }
+                        span { class: "label-text", "Allowed proxy hosts or exact routes" }
+                        input { id: "proxy-hosts", class: "input font-mono", placeholder: "GET api.stripe.com/v1/balance", value: "{hosts}", disabled: busy(), oninput: move |e| hosts.set(e.value()), }
                     }
-                    p { class: "text-sm text-base-content/70 mt-2", "Hosts that enveil run --proxy may send this secret to. Separate hosts with commas." }
+                    p { class: "text-sm text-base-content/70 mt-2", "Separate rules with commas. A bare host allows all routes. Use METHOD host/path for an exact route without a query string." }
                     label { class: "label cursor-pointer justify-start gap-3 mt-3",
                         input { r#type: "checkbox", class: "checkbox checkbox-sm", checked: approval(), disabled: busy(), onchange: move |e| approval.set(e.checked()) }
                         span { class: "label-text", "Require approval for machine identities" }

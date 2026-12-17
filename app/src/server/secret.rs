@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 use enveil_core::audit::AuditAction;
 use enveil_core::identity::{Principal, ReadLimits};
-use enveil_core::proxy::validate_host;
+use enveil_core::proxy::{policy_host, validate_policy};
 use enveil_core::secret::{SecretVersion, validate_key};
 use uuid::Uuid;
 
@@ -843,13 +843,7 @@ pub async fn set_proxy_hosts(
     require_unprotected(db, ctx, actor, project_id, None).await?;
     refuse_only_linked(db, project_id, key).await?;
 
-    let mut clean: Vec<String> = Vec::with_capacity(hosts.len());
-    for host in hosts {
-        let host = validate_host(host).map_err(|e| AppError::Validation(e.to_string()))?;
-        if !clean.contains(&host) {
-            clean.push(host);
-        }
-    }
+    let clean = validate_policy(hosts).map_err(|e| AppError::Validation(e.to_string()))?;
 
     let updated = sqlx::query!(
         r#"UPDATE secrets SET proxy_hosts = $1, updated_at = NOW()
@@ -1730,10 +1724,15 @@ pub async fn proxy_rules(
     project::get(db, ctx, project_id).await?;
     // Not shown to the caller, but used on their behalf: still a value.
     require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
-    let mut rows: Vec<(Uuid, String, bool, String, i32)> = sqlx::query_as(
-        "SELECT s.id, s.key, s.proxy_approval, v.ciphertext, v.version FROM secrets s
+    // Include all rules for this host so a second, less restricted key cannot
+    // cause a disallowed placeholder to be silently forwarded.
+    let mut rows = sqlx::query_as::<_, (Uuid, String, bool, String, i32, Vec<String>)>(
+        "SELECT s.id, s.key, s.proxy_approval, v.ciphertext, v.version, s.proxy_hosts FROM secrets s
          JOIN secret_values v ON v.secret_id = s.id
-         WHERE s.project_id = $1 AND v.environment_id = $2 AND $3 = ANY(s.proxy_hosts)",
+         WHERE s.project_id = $1 AND v.environment_id = $2
+           AND ($3 = ANY(s.proxy_hosts) OR EXISTS (
+               SELECT FROM unnest(s.proxy_hosts) AS rule WHERE rule LIKE '% ' || $3 || '/%'
+           ))",
     )
     .bind(project_id)
     .bind(environment_id)
@@ -1744,13 +1743,18 @@ pub async fn proxy_rules(
     // rule, and decrypted from the source; its ciphertext is left empty here.
     let mut linked = Vec::new();
     for link in links(db, ctx, project_id, Some(environment_id), None).await? {
-        if link.proxy_hosts.contains(&metadata.host) {
+        if link
+            .proxy_hosts
+            .iter()
+            .any(|rule| policy_host(rule) == metadata.host)
+        {
             rows.push((
                 link.secret_id,
                 link.key.clone(),
                 link.proxy_approval,
                 String::new(),
                 0,
+                link.proxy_hosts.clone(),
             ));
             linked.push(link);
         }
@@ -1758,9 +1762,26 @@ pub async fn proxy_rules(
     if rows.is_empty() {
         return Err(AppError::Unauthorized);
     }
+    // Compare the entire original target. Exact routes admit no queries,
+    // escapes or placeholders in the path. Only headers can be substituted.
+    let route = format!("{} {}{}", request.method(), metadata.host, metadata.target);
+    let overrides = [
+        "x-http-method-override",
+        "x-http-method",
+        "x-method-override",
+        "x-original-url",
+        "x-rewrite-url",
+        "x-original-uri",
+        "x-forwarded-uri",
+    ]
+    .iter()
+    .any(|name| request.headers().contains_key(*name));
+    let denied = || AppError::Forbidden("Proxy policy does not allow this method and path".into());
+    let mut allowed_host = false;
     let mut used = Vec::new();
-    let mut pending = None;
-    for (secret_id, key, proxy_approval, ciphertext, version) in rows {
+    for (secret_id, key, proxy_approval, ciphertext, version, policy) in rows {
+        let permitted = policy.contains(&metadata.host) || (!overrides && policy.contains(&route));
+        allowed_host |= permitted;
         let rule = enveil_proxy::Rule {
             placeholder: enveil_proxy::relay::placeholder(&key, &metadata.nonce),
             key,
@@ -1776,7 +1797,18 @@ pub async fn proxy_rules(
         if probe.applied.is_empty() {
             continue;
         }
-        if proxy_approval
+        if !permitted {
+            return Err(denied());
+        }
+        used.push((secret_id, proxy_approval, rule, ciphertext, version));
+    }
+    if !allowed_host {
+        return Err(denied());
+    }
+    // Validate the entire request before opening even one approval prompt.
+    let mut pending = None;
+    for (secret_id, proxy_approval, rule, _, _) in &used {
+        if *proxy_approval
             && let Principal::Machine(identity_id) = actor
             && let Err(error) = approval::require(
                 db,
@@ -1784,7 +1816,7 @@ pub async fn proxy_rules(
                 identity_id,
                 project_id,
                 environment_id,
-                secret_id,
+                *secret_id,
                 &rule.key,
                 &metadata.host,
                 source_ip,
@@ -1792,16 +1824,14 @@ pub async fn proxy_rules(
             .await
         {
             pending.get_or_insert(error);
-            continue;
         }
-        used.push((rule, ciphertext, version));
     }
     if let Some(error) = pending {
         return Err(error);
     }
     let mut rules = Vec::new();
     let mut dek = None;
-    for (mut rule, ciphertext, mut version) in used {
+    for (_, _, mut rule, ciphertext, mut version) in used {
         meter(
             db,
             ctx,
@@ -3571,7 +3601,7 @@ mod tests {
 
         let nonce = enveil_proxy::relay::nonce();
         let placeholder = enveil_proxy::relay::placeholder("SMTP_PASSWORD", &nonce);
-        let meta = enveil_proxy::relay::Metadata {
+        let mut meta = enveil_proxy::relay::Metadata {
             host: "smtp.example.test".into(),
             method: "GET".into(),
             target: "/".into(),
@@ -3604,6 +3634,50 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(linked_from[0]["project_id"], serde_json::json!(f.shared));
+        // A changed source policy also governs the already linked target.
+        set_proxy_hosts(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.shared,
+            "SMTP_PASSWORD",
+            &["POST smtp.example.test/send".into()],
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            proxy_rules(
+                &db,
+                &f.ctx,
+                f.owner(),
+                f.app,
+                f.app_prod,
+                &f.master,
+                &meta,
+                &req,
+                None
+            )
+            .await,
+            Err(AppError::Forbidden(_))
+        ));
+        meta.method = "POST".into();
+        meta.target = "/send".into();
+        let req = meta.request().unwrap();
+        let rules = proxy_rules(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.app,
+            f.app_prod,
+            &f.master,
+            &meta,
+            &req,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(rules[0].value, "first");
     }
 
     #[sqlx::test]

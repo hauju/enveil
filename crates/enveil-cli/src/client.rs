@@ -70,6 +70,16 @@ pub struct Secret {
     pub link: Option<String>,
 }
 
+/// Only the proxy manifest can be read with a proxy-only credential.
+/// Older servers report hosts but omit the rules and approval requirement.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProxySecret {
+    pub key: String,
+    pub proxy_hosts: Vec<String>,
+    pub proxy_rules: Option<Vec<String>>,
+    pub proxy_approval: Option<bool>,
+}
+
 #[derive(Debug, Deserialize)]
 struct SecretValue {
     value: String,
@@ -376,7 +386,11 @@ impl Client {
     }
 
     /// Metadata only: this endpoint never returns plaintext values.
-    pub async fn proxy_secrets(&self, project: &str, environment: &str) -> Result<Vec<Secret>> {
+    pub async fn proxy_secrets(
+        &self,
+        project: &str,
+        environment: &str,
+    ) -> Result<Vec<ProxySecret>> {
         let response = self
             .send(self.http.get(self.url(&format!(
                 "/api/v1/projects/{project}/environments/{environment}/proxy"

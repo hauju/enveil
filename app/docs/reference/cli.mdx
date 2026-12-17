@@ -15,7 +15,7 @@ Every command accepts these. Most matter only to commands that talk to a project
 | `-e, --environment <ENV>` | Environment slug, overriding the one in `.enveil.toml`. |
 | `-p, --project <PROJECT>` | Project slug, overriding the one in `.enveil.toml`. |
 | `--server <URL>` | Server URL, overriding `.enveil.toml` and `ENVEIL_SERVER`. |
-| `--json` | Print one JSON document instead of text. Honoured by `list`, `history`, `projects`, `environments`, `hosts` and `whoami`; every other command ignores it. Values are never included. |
+| `--json` | Print one JSON document instead of text. Honoured by `list`, `history`, `projects`, `environments`, `hosts`, `capabilities` and `whoami`. Values are never included. |
 
 ### How the target is resolved
 
@@ -108,6 +108,7 @@ These fetch names and metadata only. They disclose nothing and cost no read budg
 | --- | --- |
 | `projects` | Projects this credential can reach: slug and name. Runs anywhere. |
 | `environments` | Environments of the project: slug, name, and `protected` on [protected](/docs/concepts/projects-and-environments#protected-environments) ones. |
+| `capabilities` | Proxy keys, routes and approval requirements. Available to proxy-only identities. |
 | `list` | Key names in the environment, with allowed hosts, note and expiry date when set. A linked key shows its source as `linked to project/environment:KEY`. |
 | `history KEY` | Every version of `KEY`: number, time, who wrote it, which one is current. |
 | `whoami` | Who this credential is (user or machine identity), how it authenticated, organization, role, scopes, expiry and read limits. Runs anywhere; use it first when unsure what you may do. |
@@ -147,7 +148,7 @@ enveil set STRIPE_SECRET_KEY --hosts api.stripe.com,files.stripe.com
 
 - Leave out `VALUE`. On a terminal you get a hidden prompt; otherwise the value is read from stdin, with one trailing newline dropped. A value passed as an argument ends up in shell history and the process list.
 - `--expires` takes RFC 3339 or a span from now: `30d`, `12w`, `1y`. Owners are emailed a week before and once it has passed. `--no-expiry` clears it. An expiry belongs to the key in every environment, so both need write access to the whole project; a token scoped to one environment is refused and the value is not written either.
-- `--hosts` (comma-separated) also replaces the hosts `run --proxy` may send the secret to.
+- `--hosts` accepts comma-separated hosts or exact routes. The CLI writes the value first and replaces the proxy rules in a separate request. If the second request fails, the new value keeps the previous rules. To narrow access before rotating an existing key, use `enveil hosts` first and verify with `enveil capabilities`.
 
 ### `link KEY --from PROJECT[/ENV][:KEY]`
 
@@ -172,12 +173,19 @@ Delete the secret from this environment, together with its history there. On a l
 
 Copy an archived version forward as the new current value. The value is never decrypted for you or printed, so a bad rotation can be undone without seeing the credential. Find the version with `history`.
 
-### `hosts KEY [HOST]...`
+### `capabilities`
+
+List proxy keys, effective routes and machine approval requirements for the current environment.
+Works with proxy-only credentials. `--json` prints an array of `key`, `proxy_hosts`, `proxy_rules`
+and `proxy_approval`. Older servers may only supply hosts, leaving the other two fields null.
+
+### `hosts KEY [RULE]...`
 
 Show or replace the hosts `run --proxy` may send a secret to.
 
 ```sh
-enveil hosts STRIPE_SECRET_KEY api.stripe.com   # replace the list
+enveil hosts STRIPE_SECRET_KEY api.stripe.com   # all routes on this host
+enveil hosts STRIPE_SECRET_KEY 'GET api.stripe.com/v1/balance'  # replace with one exact route
 enveil hosts STRIPE_SECRET_KEY                  # show it
 enveil hosts STRIPE_SECRET_KEY --clear          # take it out of proxy mode
 enveil hosts STRIPE_SECRET_KEY --approval on    # a person approves each agent first

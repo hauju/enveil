@@ -23,6 +23,27 @@ enveil set STRIPE_SECRET_KEY --hosts api.stripe.com,files.stripe.com
 
 Changing hosts needs write access to the whole project, and every change is recorded as `secret_proxy_hosts_changed`: adding a host widens where a credential can go.
 
+## Limit a key to exact routes
+
+```sh
+enveil hosts STRIPE_SECRET_KEY 'GET api.stripe.com/v1/balance' 'GET api.stripe.com/v1/account'
+enveil capabilities --json
+```
+
+Each update replaces the list. In Secret settings, separate entries with commas.
+A bare host permits every route, so it cannot appear alongside exact routes for the same host.
+Use uppercase `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE` or `OPTIONS`.
+Paths are case-sensitive. Use `/` or slash-separated segments of letters, digits and `-._~`.
+Queries, escapes, wildcards, dot segments, empty segments and path substitutions are refused.
+Put credentials in headers, including Basic auth, on restricted routes.
+
+The server checks all credentials in a request before approval or decryption. A host approval
+never overrides route restrictions. A link follows its source's rules immediately.
+
+`enveil capabilities` works with a proxy-only credential. It lists keys, rules and whether
+machine approval is required. It does not show values, trigger approval or call the provider.
+Keep sensitive data out of paths because the rules are visible to agents.
+
 ## Running with `--proxy`
 
 ```sh
@@ -97,6 +118,7 @@ Approval needed to use STRIPE_SECRET_KEY at api.stripe.com: https://enveil.examp
 The CLI prints the same line once on stderr, for whoever is watching the command. The request now waits on the **Approvals** page in the web app. Approve it for 1 hour, 1 day, 30 days or until revoked, or deny it; then the agent retries. Nothing is decrypted, metered or recorded as `secret_proxied` while it waits, and the agent never sees the value either way.
 
 - A grant covers one identity, one secret, one environment and one host. The same agent using the key in `prod`, or at another host, asks again.
+- Adding a route on an already approved host makes it available under the existing grant. Revoke that grant before widening access if you want a fresh approval.
 - Retries while a request waits update it rather than adding more. A denied, revoked or expired grant is asked for again on the next use.
 - Only machine identities are asked. Your own login is the person who would approve.
 - Turning approval on or off needs write access to the whole project and is recorded as `secret_proxy_approval_changed`. A machine identity can do neither, nor approve.
@@ -105,5 +127,5 @@ The CLI prints the same line once on stderr, for whoever is watching the command
 ## What it is not
 
 - **Not a sandbox.** The command still runs with your user's permissions and network.
-- **Not an operation allowlist.** A proxy-only identity can do anything at the allowed host that the key itself allows: create charges, delete data.
+- **Request bodies are unrestricted.** A bare host permits all routes. Even a single allowed route can perform many actions, especially with GraphQL. Limit the upstream token too.
 - **Not a guarantee the value stays hidden.** The proxy controls where a credential is sent. It cannot stop an upstream from reflecting it in a response, logging it or storing it. Only allow hosts you trust with the key.

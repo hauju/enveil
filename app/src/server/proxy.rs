@@ -59,16 +59,27 @@ pub async fn manifest(
                 .into_iter()
                 .filter_map(|s| {
                     // A link is proxied to its source's hosts.
-                    let hosts = if s.set_in.contains(&environment.id) {
-                        s.proxy_hosts
+                    let (rules, approval) = if s.set_in.contains(&environment.id) {
+                        (s.proxy_hosts, s.proxy_approval)
                     } else {
-                        s.links
+                        let link = s
+                            .links
                             .into_iter()
-                            .find(|l| l.environment_id == environment.id)?
-                            .proxy_hosts
+                            .find(|l| l.environment_id == environment.id)?;
+                        (link.proxy_hosts, link.proxy_approval)
                     };
-                    (!hosts.is_empty())
-                        .then(|| serde_json::json!({"key": s.key, "proxy_hosts": hosts}))
+                    if rules.is_empty() {
+                        return None;
+                    }
+                    // Older adapters still need bare DNS names for CONNECT routing.
+                    let hosts: std::collections::BTreeSet<_> = rules
+                        .iter()
+                        .map(|r| enveil_core::proxy::policy_host(r))
+                        .collect();
+                    Some(serde_json::json!({
+                        "key": s.key, "proxy_hosts": hosts,
+                        "proxy_rules": rules, "proxy_approval": approval
+                    }))
                 })
                 .collect::<Vec<_>>(),
         )
@@ -388,7 +399,10 @@ mod tests {
             person,
             project.id,
             "API_TOKEN",
-            &["api.example.test".into()],
+            &[
+                "GET api.example.test/".into(),
+                "POST api.example.test/status".into(),
+            ],
             None,
         )
         .await
@@ -396,6 +410,41 @@ mod tests {
         secret::set_proxy_approval(&db, &ctx, person, project.id, "API_TOKEN", true, None)
             .await
             .unwrap();
+        // A linked key follows its source policy, even for an identity with
+        // access only to the destination environment.
+        let prod = envs.iter().find(|e| e.slug == "prod").unwrap().id;
+        secret::set(
+            &db,
+            &ctx,
+            person,
+            project.id,
+            prod,
+            "SOURCE",
+            "private",
+            &TEST_MASTER_KEY,
+            None,
+        )
+        .await
+        .unwrap();
+        secret::set_proxy_hosts(
+            &db,
+            &ctx,
+            person,
+            project.id,
+            "SOURCE",
+            &["GET api.example.test/other".into()],
+            None,
+        )
+        .await
+        .unwrap();
+        secret::set_proxy_approval(&db, &ctx, person, project.id, "SOURCE", true, None)
+            .await
+            .unwrap();
+        secret::link(
+            &db, &ctx, person, project.id, dev, "LINKED", project.id, prod, "SOURCE", false, None,
+        )
+        .await
+        .unwrap();
         let minted = machine_identity::create(
             &db,
             &ctx,
@@ -422,7 +471,7 @@ mod tests {
             axum::serve(listener, router).await.unwrap();
         });
         let nonce = enveil_proxy::relay::nonce();
-        let meta = Metadata {
+        let mut meta = Metadata {
             host: "api.example.test".into(),
             method: "GET".into(),
             target: "/".into(),
@@ -433,7 +482,77 @@ mod tests {
             nonce,
         };
 
-        let refused = reqwest::Client::new()
+        let client = reqwest::Client::new();
+        let manifest: serde_json::Value = client
+            .get(&url)
+            .bearer_auth(&minted.token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            manifest,
+            serde_json::json!([{
+                "key": "API_TOKEN",
+                "proxy_hosts": ["api.example.test"],
+                "proxy_rules": ["GET api.example.test/", "POST api.example.test/status"],
+                "proxy_approval": true
+            }, {
+                "key": "LINKED",
+                "proxy_hosts": ["api.example.test"],
+                "proxy_rules": ["GET api.example.test/other"],
+                "proxy_approval": true
+            }])
+        );
+        for (method, target) in [
+            ("POST", "/"),
+            ("GET", "/status"),
+            ("GET", "/?query=1"),
+            ("GET", "/%2e"),
+            ("GET", "/a/.."),
+            ("GET", "/other"),
+        ] {
+            meta.method = method.into();
+            meta.target = target.into();
+            let response = client
+                .post(&url)
+                .bearer_auth(&minted.token)
+                .header(METADATA_HEADER, meta.encode().unwrap())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 403, "{method} {target}");
+            assert!(!response.headers().contains_key(APPROVAL_HEADER));
+        }
+        // API_TOKEN alone would prompt. The denied linked key must stop
+        // the whole request before the first approval or disclosure.
+        meta.target = "/".into();
+        meta.method = "GET".into();
+        meta.headers.push((
+            "x-other".into(),
+            enveil_proxy::relay::placeholder("LINKED", &meta.nonce).into_bytes(),
+        ));
+        let blocked = client
+            .post(&url)
+            .bearer_auth(&minted.token)
+            .header(METADATA_HEADER, meta.encode().unwrap())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), 403);
+        assert!(!blocked.headers().contains_key(APPROVAL_HEADER));
+        let counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM proxy_grants),
+                    (SELECT COUNT(*) FROM audit_events WHERE action = 'secret_proxied')",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 0));
+        meta.headers.pop();
+        let refused = client
             .post(url)
             .bearer_auth(&minted.token)
             .header(METADATA_HEADER, meta.encode().unwrap())
@@ -522,7 +641,10 @@ mod tests {
                 format!("Bearer {placeholder}").into_bytes(),
             )],
         };
-        let req = meta.request().unwrap();
+        // A whole-host rule keeps its previous header behavior.
+        let mut req = meta.request().unwrap();
+        req.headers_mut()
+            .insert("x-http-method-override", "DELETE".parse().unwrap());
         for value in ["original", "rotated"] {
             secret::set(
                 &db,
@@ -555,6 +677,60 @@ mod tests {
             assert_eq!(out.headers["authorization"], format!("Bearer {value}"));
             assert_eq!(out.path_and_query, format!("/v1?key={value}"));
         }
+        // A broad permission for UNUSED must not mask a denial for API_TOKEN.
+        secret::set_proxy_hosts(
+            &db,
+            &ctx,
+            actor,
+            project.id,
+            "API_TOKEN",
+            &["GET api.example.test/v1".into()],
+            None,
+        )
+        .await
+        .unwrap();
+        let mut meta = meta;
+        meta.headers.push((
+            "x-other".into(),
+            enveil_proxy::relay::placeholder("UNUSED", &meta.nonce).into_bytes(),
+        ));
+        for (method, target, override_header) in [
+            ("POST", "/v1", None),
+            ("GET", "/v2", None),
+            ("GET", "/v1", Some("x-http-method-override")),
+            ("GET", "/v1", Some("x-http-method")),
+            ("GET", "/v1", Some("x-method-override")),
+            ("GET", "/v1", Some("x-original-url")),
+            ("GET", "/v1", Some("x-rewrite-url")),
+            ("GET", "/v1", Some("x-original-uri")),
+            ("GET", "/v1", Some("x-forwarded-uri")),
+        ] {
+            meta.method = method.into();
+            meta.target = target.into();
+            let mut request = meta.request().unwrap();
+            if let Some(name) = override_header {
+                request
+                    .headers_mut()
+                    .insert(name, "override".parse().unwrap());
+            }
+            assert!(matches!(
+                secret::proxy_rules(
+                    &db,
+                    &ctx,
+                    actor,
+                    project.id,
+                    dev,
+                    &TEST_MASTER_KEY,
+                    &meta,
+                    &request,
+                    None
+                )
+                .await,
+                Err(AppError::Forbidden(_))
+            ));
+        }
+        meta.headers.pop();
+        let req = meta.request().unwrap();
         let used: Vec<String> = sqlx::query_scalar(
             "SELECT secret_key FROM audit_events WHERE action = 'secret_proxied'",
         )
@@ -564,6 +740,21 @@ mod tests {
         assert_eq!(used, vec!["API_TOKEN", "API_TOKEN"]);
         let reads: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_events WHERE action IN ('secret_read','environment_exported')").fetch_one(&db.pool).await.unwrap();
         assert_eq!(reads, 0);
+        let allowed = secret::proxy_rules(
+            &db,
+            &ctx,
+            actor,
+            project.id,
+            dev,
+            &TEST_MASTER_KEY,
+            &meta,
+            &req,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(allowed.len(), 1);
+        assert_eq!(allowed[0].value, "rotated");
         secret::set_proxy_hosts(&db, &ctx, actor, project.id, "API_TOKEN", &[], None)
             .await
             .unwrap();

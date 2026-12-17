@@ -274,7 +274,20 @@ curl -X PUT -H "Authorization: Bearer $ENVEIL_TOKEN" -H "Content-Type: applicati
   https://enveil.oxidt.com/api/v1/projects/acme-api/secrets/STRIPE_SECRET_KEY/proxy-hosts
 ```
 
-See [Proxy mode](/docs/concepts/proxy-mode). The relay itself, `GET`/`POST …/environments/{environment}/proxy`, is internal to `enveil run --proxy` and not meant to be called by hand.
+Each `hosts` item accepts a bare hostname or an exact route such as `GET api.stripe.com/v1/balance`.
+A bare host and exact routes for that same host cannot be combined. See [Proxy mode](/docs/concepts/proxy-mode).
+
+### `GET …/environments/{environment}/proxy`
+
+Requires `proxy`. Returns the same metadata as `enveil capabilities --json` without fetching plaintext.
+`proxy_hosts` here contains bare names for TLS routing. `proxy_rules` is the effective allowlist.
+`proxy_approval` indicates whether a machine identity needs human approval.
+
+```json
+[{"key":"STRIPE_SECRET_KEY","proxy_hosts":["api.stripe.com"],"proxy_rules":["GET api.stripe.com/v1/balance"],"proxy_approval":true}]
+```
+
+The corresponding `POST` is internal to the relay.
 
 ## Versions and rollback
 
