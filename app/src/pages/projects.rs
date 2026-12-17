@@ -26,7 +26,7 @@ use crate::secrets::{
     DeletedSecretInfo, EnvironmentInfo, ProjectInfo, ProjectSummary, SecretInfo, create_project,
     delete_secret, list_deleted_secrets, list_environments, list_projects, list_secrets,
     project_summaries, rename_project, reveal_secret, set_environment_protected,
-    set_proxy_approval, set_proxy_hosts, set_secret, set_secret_expiry, undelete_secret,
+    set_proxy_settings, set_secret, undelete_secret,
 };
 
 #[component]
@@ -730,34 +730,28 @@ fn SecretEditor(
         let new_value = value();
         // Sent only when the field was changed, so saving a value, or adding
         // one to a key that already expires, leaves the expiry alone.
-        let wanted = Some(expiry().trim().to_string()).filter(|d| !d.is_empty());
-        let changed_expiry = (wanted != initial_expiry).then_some(wanted);
+        let wanted = expiry();
+        let changed_expiry =
+            (wanted != initial_expiry.as_deref().unwrap_or_default()).then_some(wanted);
         saving.set(true);
         error.set(None);
         spawn(async move {
-            if let Err(e) = set_secret(org(), project_id.clone(), env, key.clone(), new_value).await
+            if let Err(e) = set_secret(
+                org(),
+                project_id,
+                env,
+                key.clone(),
+                new_value,
+                changed_expiry,
+            )
+            .await
             {
                 error.set(Some(e.to_string()));
                 saving.set(false);
                 return;
             }
             value.set(String::new());
-            if let Some(date) = changed_expiry
-                && let Err(e) = set_secret_expiry(
-                    org(),
-                    project_id,
-                    key.clone(),
-                    date.map(|d| format!("{d}T00:00:00Z")),
-                )
-                .await
-            {
-                show_toast(
-                    format!("{key} saved, but expiry was not updated. {e}"),
-                    ToastLevel::Error,
-                );
-            } else {
-                show_toast(format!("{key} saved"), ToastLevel::Success);
-            }
+            show_toast(format!("{key} saved"), ToastLevel::Success);
             on_saved.call(());
         });
     };
@@ -883,6 +877,7 @@ fn SecretSettings(
     let save = {
         let project_id = project_id.clone();
         let key = secret.key.clone();
+        let stored_hosts = secret.proxy_hosts.clone();
         move |e: FormEvent| {
             e.prevent_default();
             if busy() {
@@ -890,20 +885,24 @@ fn SecretSettings(
             }
             let project_id = project_id.clone();
             let key = key.clone();
-            let allowed_hosts = hosts()
+            let allowed_hosts: Vec<_> = hosts()
                 .split(',')
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
                 .collect();
+            let changed_hosts = (allowed_hosts != stored_hosts).then_some(allowed_hosts);
+            let changed_approval = (approval() != stored_approval).then_some(approval());
+            if changed_hosts.is_none() && changed_approval.is_none() {
+                on_close.call(());
+                return;
+            }
             busy.set(true);
             error.set(None);
             spawn(async move {
-                let mut saved =
-                    set_proxy_hosts(org(), project_id.clone(), key.clone(), allowed_hosts).await;
-                if saved.is_ok() && approval() != stored_approval {
-                    saved = set_proxy_approval(org(), project_id, key, approval()).await;
-                }
+                let saved =
+                    set_proxy_settings(org(), project_id, key, changed_hosts, changed_approval)
+                        .await;
                 match saved {
                     Ok(()) => {
                         show_toast("Secret settings saved", ToastLevel::Success);

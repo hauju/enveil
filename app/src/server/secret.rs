@@ -942,31 +942,17 @@ pub async fn set_proxy_hosts(
     hosts: &[String],
     source_ip: Option<&str>,
 ) -> Result<(), AppError> {
-    ctx.require_role(Role::Member)?;
-    project::get(db, ctx, project_id).await?;
-    require_unprotected(db, ctx, actor, project_id, None).await?;
-    refuse_only_linked(db, project_id, key).await?;
-
-    let clean = validate_policy(hosts).map_err(|e| AppError::Validation(e.to_string()))?;
-
-    update_proxy_hosts(&db.pool, project_id, key, &clean).await?;
-
-    audit::record(
+    set_proxy_settings(
         db,
-        Record {
-            org_id: ctx.org_id(),
-            actor,
-            action: AuditAction::SecretProxyHostsChanged,
-            project_id: Some(project_id),
-            environment_id: None,
-            secret_key: Some(key),
-            secret_version: None,
-            source_ip,
-        },
+        ctx,
+        actor,
+        project_id,
+        key,
+        Some(hosts),
+        None,
+        source_ip,
     )
-    .await;
-
-    Ok(())
+    .await
 }
 
 async fn update_proxy_hosts<'a>(
@@ -1006,7 +992,33 @@ pub async fn set_proxy_approval(
     required: bool,
     source_ip: Option<&str>,
 ) -> Result<(), AppError> {
-    if actor.is_machine() {
+    set_proxy_settings(
+        db,
+        ctx,
+        actor,
+        project_id,
+        key,
+        None,
+        Some(required),
+        source_ip,
+    )
+    .await
+}
+
+/// Only the fields the user edited are written. A stale form must not undo
+/// a concurrent change to the other setting.
+#[allow(clippy::too_many_arguments)]
+pub async fn set_proxy_settings(
+    db: &Database,
+    ctx: &OrgContext,
+    actor: Principal,
+    project_id: Uuid,
+    key: &str,
+    hosts: Option<&[String]>,
+    approval: Option<bool>,
+    source_ip: Option<&str>,
+) -> Result<(), AppError> {
+    if approval.is_some() && actor.is_machine() {
         return Err(AppError::Forbidden(
             "Machine identities cannot change whether a secret needs approval. \
              A person has to."
@@ -1018,35 +1030,47 @@ pub async fn set_proxy_approval(
     require_unprotected(db, ctx, actor, project_id, None).await?;
     refuse_only_linked(db, project_id, key).await?;
 
-    let updated = sqlx::query!(
-        r#"UPDATE secrets SET proxy_approval = $1, updated_at = NOW()
-           WHERE project_id = $2 AND key = $3"#,
-        required,
-        project_id,
-        key
-    )
-    .execute(&db.pool)
-    .await?
-    .rows_affected();
-    if updated == 0 {
-        return Err(AppError::NotFound);
+    let clean = hosts
+        .map(validate_policy)
+        .transpose()
+        .map_err(|e| AppError::Validation(e.to_string()))?;
+    let mut tx = db.pool.begin().await?;
+    if let Some(hosts) = &clean {
+        update_proxy_hosts(&mut *tx, project_id, key, hosts).await?;
     }
+    if let Some(required) = approval {
+        let updated = sqlx::query!(
+            r#"UPDATE secrets SET proxy_approval = $1, updated_at = NOW()
+           WHERE project_id = $2 AND key = $3"#,
+            required,
+            project_id,
+            key
+        )
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if updated == 0 {
+            return Err(AppError::NotFound);
+        }
+    }
+    tx.commit().await?;
 
-    audit::record(
-        db,
-        Record {
-            org_id: ctx.org_id(),
-            actor,
-            action: AuditAction::SecretProxyApprovalChanged,
-            project_id: Some(project_id),
-            environment_id: None,
-            secret_key: Some(key),
-            secret_version: None,
-            source_ip,
-        },
-    )
-    .await;
-
+    let event = |action| Record {
+        org_id: ctx.org_id(),
+        actor,
+        action,
+        project_id: Some(project_id),
+        environment_id: None,
+        secret_key: Some(key),
+        secret_version: None,
+        source_ip,
+    };
+    if hosts.is_some() {
+        audit::record(db, event(AuditAction::SecretProxyHostsChanged)).await;
+    }
+    if approval.is_some() {
+        audit::record(db, event(AuditAction::SecretProxyApprovalChanged)).await;
+    }
     Ok(())
 }
 
@@ -2485,6 +2509,81 @@ mod tests {
             .await,
             Err(AppError::NotFound)
         ));
+    }
+
+    #[sqlx::test]
+    async fn proxy_settings_commit_and_audit_together(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (ctx, project, dev) = fixture(&db, &master).await;
+        let actor = Principal::User(ctx.user_id());
+        set(
+            &db, &ctx, actor, project, dev, "KEY", "fixture", &master, None,
+        )
+        .await
+        .unwrap();
+        let rules = ["GET api.example.test/status".to_owned()];
+        let change = |who| {
+            set_proxy_settings(
+                &db,
+                &ctx,
+                who,
+                project,
+                "KEY",
+                Some(&rules),
+                Some(true),
+                None,
+            )
+        };
+        let settings = || async {
+            sqlx::query_as::<_, (Vec<String>, bool)>(
+                "SELECT proxy_hosts, proxy_approval FROM secrets WHERE key = 'KEY'",
+            )
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+        };
+        let before = audit::list(&db, &ctx, 10).await.unwrap();
+        assert!(matches!(
+            change(Principal::Machine(Uuid::new_v4())).await,
+            Err(AppError::Forbidden(_))
+        ));
+
+        // Force the approval write to fail after the host list has changed.
+        sqlx::query(
+            "ALTER TABLE secrets ADD CONSTRAINT reject_approval CHECK (NOT proxy_approval)",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        assert!(matches!(change(actor).await, Err(AppError::Internal(_))));
+        assert_eq!(settings().await, (vec![], false));
+        assert_eq!(audit::list(&db, &ctx, 10).await.unwrap(), before);
+
+        sqlx::query("ALTER TABLE secrets DROP CONSTRAINT reject_approval")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        change(actor).await.unwrap();
+        assert_eq!(settings().await, (rules.to_vec(), true));
+        let events = audit::list(&db, &ctx, 10).await.unwrap();
+        assert_eq!(events.len(), before.len() + 2);
+        for action in [
+            AuditAction::SecretProxyHostsChanged,
+            AuditAction::SecretProxyApprovalChanged,
+        ] {
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e.action == action && e.secret_key.as_deref() == Some("KEY"))
+            );
+        }
+
+        // An approval-only edit leaves the current rules intact.
+        set_proxy_approval(&db, &ctx, actor, project, "KEY", false, None)
+            .await
+            .unwrap();
+        assert_eq!(settings().await, (rules.to_vec(), false));
     }
 
     /// What the dashboard's expiry server function calls: a project id from
