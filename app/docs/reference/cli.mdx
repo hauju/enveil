@@ -189,9 +189,12 @@ enveil hosts STRIPE_SECRET_KEY 'GET api.stripe.com/v1/balance'  # replace with o
 enveil hosts STRIPE_SECRET_KEY                  # show it
 enveil hosts STRIPE_SECRET_KEY --clear          # take it out of proxy mode
 enveil hosts STRIPE_SECRET_KEY --approval on    # a person approves each agent first
+enveil hosts STRIPE_SECRET_KEY 'GET api.stripe.com/v1/balance' --approval on
 ```
 
 The list lives on the server and applies in every environment of the project. Changing it needs write access to the whole project. `--approval on|off` sets whether a machine identity needs a person's approval, given in the web app, before the proxy injects the secret for it; `list` and `hosts` mark such a secret `(approval)`. A machine identity cannot change it. See [Proxy mode](/docs/concepts/proxy-mode#approvals).
+
+With CLI and server v0.5.1 or later, combining rules or `--clear` with `--approval` saves both settings in one transaction. If the server lacks the combined endpoint, the CLI stops without attempting separate writes. Older clients, including v0.5.0, issue separate requests.
 
 ## Running
 

@@ -442,35 +442,45 @@ impl Client {
         })
     }
 
-    /// Replace the hosts a secret may be sent to through the proxy, in every
-    /// environment of the project.
-    pub async fn set_proxy_hosts(&self, project: &str, key: &str, hosts: &[String]) -> Result<()> {
+    pub async fn set_proxy_settings(
+        &self,
+        project: &str,
+        key: &str,
+        hosts: Option<&[String]>,
+        approval: Option<bool>,
+    ) -> Result<()> {
+        // Keep single edits compatible with older servers. Never retry a
+        // combined edit as two writes if the server lacks this endpoint.
+        let (endpoint, body) = match (hosts, approval) {
+            (Some(hosts), Some(required)) => (
+                "proxy-settings",
+                serde_json::json!({ "hosts": hosts, "required": required }),
+            ),
+            (Some(hosts), None) => ("proxy-hosts", serde_json::json!({ "hosts": hosts })),
+            (None, Some(required)) => (
+                "proxy-approval",
+                serde_json::json!({ "required": required }),
+            ),
+            (None, None) => return Ok(()),
+        };
         let response = self
             .send(
                 self.http
                     .put(self.url(&format!(
-                        "/api/v1/projects/{project}/secrets/{key}/proxy-hosts"
+                        "/api/v1/projects/{project}/secrets/{key}/{endpoint}"
                     )))
-                    .json(&serde_json::json!({ "hosts": hosts })),
+                    .json(&body),
             )
             .await?;
-        Self::check(response, &format!("setting the proxy hosts of {key}")).await?;
-        Ok(())
-    }
-
-    /// Require, or stop requiring, a person's approval before the proxy
-    /// injects a secret for a machine identity, in every environment.
-    pub async fn set_proxy_approval(&self, project: &str, key: &str, required: bool) -> Result<()> {
-        let response = self
-            .send(
-                self.http
-                    .put(self.url(&format!(
-                        "/api/v1/projects/{project}/secrets/{key}/proxy-approval"
-                    )))
-                    .json(&serde_json::json!({ "required": required })),
-            )
-            .await?;
-        Self::check(response, &format!("setting whether {key} needs approval")).await?;
+        let response = Self::check(response, &format!("updating proxy settings for {key}")).await?;
+        if hosts.is_some()
+            && approval.is_some()
+            && response.status() != reqwest::StatusCode::NO_CONTENT
+        {
+            anyhow::bail!(
+                "Server did not confirm the combined proxy update for {key}. Check the server version."
+            );
+        }
         Ok(())
     }
 

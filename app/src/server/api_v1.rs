@@ -74,12 +74,21 @@ struct LinkBody {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProxyHostsBody {
     hosts: Vec<String>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProxyApprovalBody {
+    required: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProxySettingsBody {
+    hosts: Vec<String>,
     required: bool,
 }
 
@@ -289,6 +298,10 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
         .route(
             "/api/v1/projects/{project}/secrets/{key}/proxy-approval",
             axum::routing::put(set_proxy_approval),
+        )
+        .route(
+            "/api/v1/projects/{project}/secrets/{key}/proxy-settings",
+            axum::routing::put(set_proxy_settings),
         )
         .route(
             "/api/v1/projects/{project}/environments/{environment}/secrets/{key}",
@@ -898,49 +911,41 @@ async fn environment_manifest(
     }
 }
 
-/// Replace the hosts a secret may be sent to through the proxy. The list
-/// applies in every environment, so it needs Write on the whole project.
 async fn set_proxy_hosts(
     State(state): State<AppState>,
-    Path((project_slug, key)): Path<(String, String)>,
+    Path(path): Path<(String, String)>,
     headers: HeaderMap,
     Json(body): Json<ProxyHostsBody>,
 ) -> Response {
-    let caller = match caller(&state, &headers).await {
-        Ok(caller) => caller,
-        Err(response) => return response,
-    };
-    let project =
-        match access::project_for(&state.db, &caller, &project_slug, Capability::Write).await {
-            Ok(project) => project,
-            Err(error) => return fail(error),
-        };
-
-    let ip = source_ip(&headers, state.config.trust_proxy_headers);
-    match secret::set_proxy_hosts(
-        &state.db,
-        caller.org(),
-        caller.principal(),
-        project.id,
-        &key,
-        &body.hosts,
-        ip.as_deref(),
-    )
-    .await
-    {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => fail(error),
-    }
+    write_proxy_settings(state, path, headers, Some(body.hosts), None).await
 }
 
-/// Require, or stop requiring, approval before the proxy injects a secret for
-/// an agent. Applies in every environment, so it needs Write on the whole
-/// project, like the hosts; the store refuses machine identities outright.
 async fn set_proxy_approval(
     State(state): State<AppState>,
-    Path((project_slug, key)): Path<(String, String)>,
+    Path(path): Path<(String, String)>,
     headers: HeaderMap,
     Json(body): Json<ProxyApprovalBody>,
+) -> Response {
+    write_proxy_settings(state, path, headers, None, Some(body.required)).await
+}
+
+async fn set_proxy_settings(
+    State(state): State<AppState>,
+    Path(path): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<ProxySettingsBody>,
+) -> Response {
+    write_proxy_settings(state, path, headers, Some(body.hosts), Some(body.required)).await
+}
+
+/// Both settings affect every environment. The store also refuses approval
+/// changes from machine identities, including in a combined write.
+async fn write_proxy_settings(
+    state: AppState,
+    (project_slug, key): (String, String),
+    headers: HeaderMap,
+    hosts: Option<Vec<String>>,
+    approval: Option<bool>,
 ) -> Response {
     let caller = match caller(&state, &headers).await {
         Ok(caller) => caller,
@@ -953,13 +958,14 @@ async fn set_proxy_approval(
         };
 
     let ip = source_ip(&headers, state.config.trust_proxy_headers);
-    match secret::set_proxy_approval(
+    match secret::set_proxy_settings(
         &state.db,
         caller.org(),
         caller.principal(),
         project.id,
         &key,
-        body.required,
+        hosts.as_deref(),
+        approval,
         ip.as_deref(),
     )
     .await

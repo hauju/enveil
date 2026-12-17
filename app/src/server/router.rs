@@ -1344,6 +1344,99 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn combined_proxy_settings_require_a_person_and_both_fields(pool: PgPool) {
+        use serde_json::json;
+        let (agent, agent_project) =
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Write).await;
+        let (person, project) = seed_person_with_project(&pool).await;
+        let base = serve(pool.clone()).await;
+        let put = |token: &str, slug: &str, endpoint: &str, body: serde_json::Value| {
+            client()
+                .put(format!(
+                    "{base}/api/v1/projects/{slug}/secrets/DATABASE_URL/{endpoint}"
+                ))
+                .bearer_auth(token)
+                .json(&body)
+                .send()
+        };
+        let endpoint = "proxy-settings";
+        let both = json!({"hosts": ["GET api.example.test/status"], "required": true});
+        assert_eq!(
+            put(&agent, &agent_project, endpoint, both.clone())
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        sqlx::query("UPDATE machine_identity_scopes SET environment_id = NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            put(&agent, &agent_project, endpoint, both.clone())
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        for (route, body) in [
+            (endpoint, json!({"hosts": []})),
+            (endpoint, json!({"required": false})),
+            (
+                endpoint,
+                json!({"hosts": [], "required": true, "approval": false}),
+            ),
+            ("proxy-hosts", both.clone()),
+            ("proxy-approval", both.clone()),
+        ] {
+            assert_eq!(
+                put(&person, &project, route, body).await.unwrap().status(),
+                422
+            );
+        }
+        let invalid = json!({"hosts":["https://invalid"],"required":true});
+        assert_eq!(
+            put(&person, &project, endpoint, invalid)
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+        let changed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM secrets WHERE proxy_approval OR cardinality(proxy_hosts) > 0",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(changed, 0);
+
+        let settings = || async {
+            let list: serde_json::Value = client()
+                .get(format!(
+                    "{base}/api/v1/projects/{project}/environments/dev/secrets"
+                ))
+                .bearer_auth(&person)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            json!({"hosts":list[0]["proxy_hosts"], "required":list[0]["proxy_approval"]})
+        };
+        for body in [both, json!({"hosts":[],"required":false})] {
+            assert_eq!(
+                put(&person, &project, endpoint, body.clone())
+                    .await
+                    .unwrap()
+                    .status(),
+                204
+            );
+            assert_eq!(settings().await, body);
+        }
+    }
+
+    #[sqlx::test]
     async fn rotation_commits_the_value_rules_and_expiry_together(pool: PgPool) {
         use serde_json::json;
         let (token, project) =

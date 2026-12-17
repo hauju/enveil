@@ -933,6 +933,7 @@ pub async fn manifest(
 ///
 /// Project-wide, not per environment: the key is the same credential's name
 /// everywhere. Audited because adding a host widens where a value can go.
+#[cfg(test)]
 pub async fn set_proxy_hosts(
     db: &Database,
     ctx: &OrgContext,
@@ -983,6 +984,7 @@ async fn update_proxy_hosts<'a>(
 ///
 /// Project-wide, like the proxy hosts, and people only: an agent that could
 /// switch it off would no longer need anyone's approval.
+#[cfg(test)]
 pub async fn set_proxy_approval(
     db: &Database,
     ctx: &OrgContext,

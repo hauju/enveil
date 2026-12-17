@@ -134,7 +134,8 @@ enum Command {
     /// Show or replace proxy rules. Quote exact routes, e.g. 'GET api.stripe.com/v1/balance'.
     ///
     /// A bare host allows all routes. With no rules, print the list. It lives on the server
-    /// and applies in every environment of the project.
+    /// and applies in every environment of the project. Combine rules or --clear
+    /// with --approval to save both settings atomically.
     Hosts {
         key: String,
         #[arg(value_name = "RULE")]
@@ -817,16 +818,15 @@ async fn dispatch() -> Result<()> {
                 .into_iter()
                 .find(|s| s.key == key)
                 .with_context(|| format!("{key} has no value in {project}/{environment}"))?;
-            let current = if clear || !hosts.is_empty() {
-                let hosts = enveil_core::proxy::validate_policy(&hosts)?;
-                client.set_proxy_hosts(project, &key, &hosts).await?;
-                hosts
+            let rules = if clear || !hosts.is_empty() {
+                Some(enveil_core::proxy::validate_policy(&hosts)?)
             } else {
-                stored.proxy_hosts
+                None
             };
-            if let Some(required) = approval {
-                client.set_proxy_approval(project, &key, required).await?;
-            }
+            client
+                .set_proxy_settings(project, &key, rules.as_deref(), approval)
+                .await?;
+            let current = rules.unwrap_or(stored.proxy_hosts);
             let approval = approval.unwrap_or(stored.proxy_approval);
             if cli.json {
                 return print_json(&HostsJson {
