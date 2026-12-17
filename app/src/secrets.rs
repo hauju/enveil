@@ -23,6 +23,15 @@ pub struct ProjectInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectSummary {
+    pub project: ProjectInfo,
+    pub secrets: i64,
+    pub environments: i64,
+    pub protected: i64,
+    pub expiring_secrets: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EnvironmentInfo {
     pub id: String,
     pub slug: String,
@@ -58,12 +67,28 @@ pub struct SecretInfo {
     pub links: Vec<LinkInfo>,
 }
 
+impl SecretInfo {
+    /// None means missing. A linked value uses the source's policy.
+    pub fn policy_in(&self, environment_id: &str) -> Option<(&[String], bool)> {
+        if self.set_in.iter().any(|id| id == environment_id) {
+            Some((&self.proxy_hosts, self.proxy_approval))
+        } else {
+            self.links
+                .iter()
+                .find(|l| l.environment_id == environment_id)
+                .map(|l| (l.proxy_hosts.as_slice(), l.proxy_approval))
+        }
+    }
+}
+
 /// One environment where a key is a link. Never the value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LinkInfo {
     pub environment_id: String,
     /// `project/environment:KEY`, where reads take the value from.
     pub source: String,
+    pub proxy_hosts: Vec<String>,
+    pub proxy_approval: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80,6 +105,27 @@ pub struct AuditEntry {
     pub occurred_at: String,
     /// Whether this action disclosed secret material.
     pub disclosing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DashboardActivity {
+    pub disclosures: usize,
+    pub entries: Vec<ActivityEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActivityEntry {
+    pub id: String,
+    pub action: String,
+    pub actor_kind: String,
+    pub actor_id: String,
+    pub actor_name: Option<String>,
+    pub environment_name: Option<String>,
+    pub project_name: Option<String>,
+    pub project_slug: Option<String>,
+    pub secret_key: Option<String>,
+    pub secret_exists: bool,
+    pub occurred_at: String,
 }
 
 /// Resolve the caller and the organization they are acting in.
@@ -134,14 +180,67 @@ pub(crate) fn actor(
 pub async fn list_projects(org_id: Option<String>) -> Result<Vec<ProjectInfo>, ServerFnError> {
     let (state, ctx) = caller_org(session, org_id).await?;
     let projects = crate::server::project::list(&state.db, &ctx).await?;
-    Ok(projects
+    Ok(projects.into_iter().map(project_info).collect())
+}
+
+#[cfg(feature = "server")]
+fn project_info(project: enveil_core::project::Project) -> ProjectInfo {
+    ProjectInfo {
+        id: project.id.to_string(),
+        slug: project.slug,
+        name: project.name,
+        description: project.description,
+        created_at: project.created_at.to_rfc3339(),
+    }
+}
+
+#[post("/api/projects/summaries", session: auth::UserSession)]
+pub async fn project_summaries(
+    org_id: Option<String>,
+) -> Result<Vec<ProjectSummary>, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let summaries = crate::server::project::summaries(&state.db, &ctx).await?;
+    Ok(summaries
         .into_iter()
-        .map(|p| ProjectInfo {
-            id: p.id.to_string(),
-            slug: p.slug,
-            name: p.name,
-            description: p.description,
-            created_at: p.created_at.to_rfc3339(),
+        .map(|summary| ProjectSummary {
+            project: project_info(summary.project),
+            secrets: summary.secrets,
+            environments: summary.environments,
+            protected: summary.protected,
+            expiring_secrets: summary.expiring_secrets,
+        })
+        .collect())
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExpiryInfo {
+    pub project: String,
+    pub key: String,
+    pub expires_at: String,
+}
+
+#[post("/api/secrets/expiring", session: auth::UserSession)]
+pub async fn expiring_secrets(org_id: Option<String>) -> Result<Vec<ExpiryInfo>, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let rows = sqlx::query_as::<_, (String, String, chrono::DateTime<chrono::Utc>)>(
+        "SELECT p.slug, s.key, s.expires_at
+         FROM secrets s JOIN projects p ON p.id = s.project_id
+         WHERE p.org_id = $1 AND s.expires_at <= NOW() + make_interval(days => $2)
+           AND EXISTS (SELECT 1 FROM secret_values v
+                       WHERE v.secret_id = s.id AND v.deleted_at IS NULL)
+         ORDER BY s.expires_at, p.slug, s.key",
+    )
+    .bind(ctx.org_id())
+    .bind(crate::server::notify::EXPIRY_WARNING_DAYS)
+    .fetch_all(&state.db.pool)
+    .await
+    .map_err(AppError::from)?;
+    Ok(rows
+        .into_iter()
+        .map(|(project, key, at)| ExpiryInfo {
+            project,
+            key,
+            expires_at: at.to_rfc3339(),
         })
         .collect())
 }
@@ -306,6 +405,8 @@ pub async fn list_secrets(
                 .map(|l| LinkInfo {
                     environment_id: l.environment_id.to_string(),
                     source: l.source(),
+                    proxy_hosts: l.proxy_hosts.clone(),
+                    proxy_approval: l.proxy_approval,
                 })
                 .collect(),
         })
@@ -532,6 +633,66 @@ pub async fn rollback_secret(
     .await?)
 }
 
+/// A soft-deleted secret still within its recovery window. Never carries the value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeletedSecretInfo {
+    pub key: String,
+    pub environment_id: String,
+    pub environment_slug: String,
+    pub environment_name: String,
+    pub version: i32,
+    pub deleted_at: String,
+    pub purge_at: String,
+    /// Whether the caller can restore it (false for a Member on a protected env).
+    pub can_restore: bool,
+}
+
+#[post("/api/secrets/deleted", session: auth::UserSession)]
+pub async fn list_deleted_secrets(
+    org_id: Option<String>,
+    project_id: String,
+) -> Result<Vec<DeletedSecretInfo>, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    let is_admin = ctx.role().at_least(crate::models::org::Role::Admin);
+    let deleted = crate::server::secret::deleted(&state.db, &ctx, project_id, None).await?;
+    Ok(deleted
+        .into_iter()
+        .map(|d| DeletedSecretInfo {
+            key: d.key,
+            environment_id: d.environment_id.to_string(),
+            environment_slug: d.environment_slug,
+            environment_name: d.environment_name,
+            version: d.version,
+            deleted_at: d.deleted_at.to_rfc3339(),
+            purge_at: d.purge_at.to_rfc3339(),
+            can_restore: !d.protected || is_admin,
+        })
+        .collect())
+}
+
+#[post("/api/secrets/undelete", session: auth::UserSession)]
+pub async fn undelete_secret(
+    org_id: Option<String>,
+    project_id: String,
+    environment_id: String,
+    key: String,
+) -> Result<i32, ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    let environment_id = parse_id("environment id", &environment_id)?;
+    Ok(crate::server::secret::undelete(
+        &state.db,
+        &ctx,
+        actor(&ctx),
+        project_id,
+        environment_id,
+        &key,
+        None,
+    )
+    .await?)
+}
+
 #[post("/api/secrets/delete", session: auth::UserSession)]
 pub async fn delete_secret(
     org_id: Option<String>,
@@ -580,6 +741,46 @@ pub async fn recent_audit(
     let (state, ctx) = caller_org(session, org_id).await?;
     let events = crate::server::audit::list(&state.db, &ctx, limit).await?;
     Ok(events.into_iter().map(to_entry).collect())
+}
+
+#[post("/api/audit/dashboard", session: auth::UserSession)]
+pub async fn dashboard_activity(
+    org_id: Option<String>,
+) -> Result<DashboardActivity, ServerFnError> {
+    use crate::server::audit;
+
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let events = audit::list(&state.db, &ctx, 100).await?;
+    let disclosures = events
+        .iter()
+        .filter(|event| event.action.discloses_secrets())
+        .count();
+    let ids: Vec<_> = events.iter().take(5).map(|event| event.id).collect();
+    let context = audit::activity_context(&state.db, &ctx, &ids).await?;
+    let entries = events
+        .into_iter()
+        .take(5)
+        .map(|event| {
+            let context = context.iter().find(|row| row.id == event.id);
+            ActivityEntry {
+                id: event.id.to_string(),
+                action: event.action.as_db_str().to_string(),
+                actor_kind: event.actor.kind_str().to_string(),
+                actor_id: event.actor.id().to_string(),
+                actor_name: context.and_then(|row| row.actor_name.clone()),
+                environment_name: context.and_then(|row| row.environment_name.clone()),
+                project_name: context.and_then(|row| row.project_name.clone()),
+                project_slug: context.and_then(|row| row.project_slug.clone()),
+                secret_key: event.secret_key,
+                secret_exists: context.is_some_and(|row| row.secret_exists),
+                occurred_at: event.occurred_at.to_rfc3339(),
+            }
+        })
+        .collect();
+    Ok(DashboardActivity {
+        disclosures,
+        entries,
+    })
 }
 
 /// Who has read one secret — the question an incident starts with.

@@ -568,6 +568,101 @@ impl McpTools {
         ))]))
     }
 
+    /// List recently deleted secrets in one environment. Metadata only — no values.
+    #[tool(
+        description = "List recently deleted secrets in one environment that can still be restored with undelete_secret. Returns key names and deletion timestamps only, never values.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    pub async fn list_deleted_secrets(
+        &self,
+        Extension(parts): Extension<Parts>,
+        params: Parameters<EnvironmentInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let caller = self.authenticate(&parts).await?;
+        let (project, environment) = self
+            .resolve_environment(
+                &caller,
+                &params.0.project,
+                &params.0.environment,
+                Capability::Read,
+            )
+            .await?;
+
+        let deleted = crate::server::secret::deleted(
+            &self.state.db,
+            caller.org(),
+            project.id,
+            Some(environment.id),
+        )
+        .await
+        .map_err(to_mcp_error)?;
+
+        if deleted.is_empty() {
+            return Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+                "No recently deleted secrets in {}/{}.",
+                project.slug, environment.slug
+            ))]));
+        }
+
+        let text = deleted
+            .iter()
+            .map(|d| {
+                format!(
+                    "{} (v{}) — deleted {}, purges {}",
+                    d.key,
+                    d.version,
+                    d.deleted_at.to_rfc3339(),
+                    d.purge_at.to_rfc3339()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+    }
+
+    /// Restore a recently deleted secret without disclosing it.
+    #[tool(
+        description = "Restore a recently deleted secret in one environment. Does not return the value — undoing an accidental deletion never requires seeing the credential.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    pub async fn undelete_secret(
+        &self,
+        Extension(parts): Extension<Parts>,
+        params: Parameters<GetSecretInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let caller = self.authenticate(&parts).await?;
+        let (project, environment) = self
+            .resolve_environment(
+                &caller,
+                &params.0.project,
+                &params.0.environment,
+                Capability::Write,
+            )
+            .await?;
+
+        let version = crate::server::secret::undelete(
+            &self.state.db,
+            caller.org(),
+            caller.principal(),
+            project.id,
+            environment.id,
+            &params.0.key,
+            None,
+        )
+        .await
+        .map_err(to_mcp_error)?;
+
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
+            "Restored {} in {}/{} (v{}).",
+            params.0.key, project.slug, environment.slug, version
+        ))]))
+    }
+
     /// Export a whole environment as .env text. Recorded in the audit trail.
     #[tool(
         description = "Export every secret in one environment as .env text. This discloses every credential in that environment and is recorded as a single export event.",
@@ -1046,8 +1141,9 @@ impl ServerHandler for McpTools {
                  is refused; change the value at the source. link_secret creates \
                  a link and needs an admin's credential.\n\n\
                  Tools: whoami, list_projects, list_environments, list_secrets, \
-                 get_secret, set_secret, export_environment, secret_history, \
-                 rollback_secret, link_secret, trust_policy_list, trust_policy_create.",
+                 list_deleted_secrets, get_secret, set_secret, export_environment, \
+                 secret_history, rollback_secret, undelete_secret, \
+                 link_secret, trust_policy_list, trust_policy_create.",
             )
     }
 }

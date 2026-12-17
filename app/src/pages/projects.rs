@@ -9,33 +9,120 @@ use dioxus::prelude::*;
 use dioxus_free_icons::{
     Icon,
     icons::ld_icons::{
-        LdArrowRight, LdEye, LdEyeOff, LdFolderLock, LdHistory, LdLink, LdLock, LdLockOpen,
-        LdPencil, LdPlus, LdSettings,
+        LdArrowRight, LdBot, LdCircleCheck, LdCircleMinus, LdEye, LdFolderLock, LdLink, LdLock,
+        LdLockOpen, LdPencil, LdSettings, LdTerminal,
     },
 };
 
+use super::identities::MintForm;
+use super::secret_detail::VersionList;
+use crate::components::workspace::{CommandBlock, SecretField, WorkspacePanel};
 use crate::orgs::SelectedOrg;
 
 use crate::components::confirm_action::ConfirmAction;
 use crate::components::toast::{ToastLevel, show_toast};
 use crate::routes::Route;
 use crate::secrets::{
-    EnvironmentInfo, ProjectInfo, SecretInfo, create_project, delete_secret, list_environments,
-    list_projects, list_secrets, rename_project, reveal_secret, set_environment_protected,
-    set_proxy_approval, set_proxy_hosts, set_secret, set_secret_expiry,
+    DeletedSecretInfo, EnvironmentInfo, ProjectInfo, ProjectSummary, SecretInfo, create_project,
+    delete_secret, list_deleted_secrets, list_environments, list_projects, list_secrets,
+    project_summaries, rename_project, reveal_secret, set_environment_protected,
+    set_proxy_approval, set_proxy_hosts, set_secret, set_secret_expiry, undelete_secret,
 };
 
 #[component]
 pub fn Projects() -> Element {
     let org = use_context::<SelectedOrg>().0;
-    let mut refresh = use_signal(|| 0u32);
-    let projects = use_resource(move || async move {
-        refresh();
-        list_projects(org()).await
-    });
-
+    let mut projects = use_resource(move || async move { project_summaries(org()).await });
     let mut adding = use_signal(|| false);
+    let mut search = use_signal(String::new);
     let nav = use_navigator();
+    let empty = matches!(&*projects.read(), Some(Ok(list)) if list.is_empty());
+
+    rsx! {
+        div { class: "max-w-4xl",
+            div { class: "flex flex-wrap justify-between items-center gap-4 mb-2",
+                h1 { class: "text-3xl font-bold", "Projects" }
+                if !adding() && matches!(&*projects.read(), Some(Ok(list)) if !list.is_empty()) {
+                    button { class: "btn btn-primary", onclick: move |_| adding.set(true), "New project" }
+                }
+            }
+            p { class: "text-base-content/70 mb-6",
+                {crate::i18n::tr("Organize secrets by project, with separate dev, staging and prod environments.")}
+            }
+
+            if adding() || empty {
+                ProjectCreateForm {
+                    cancellable: !empty,
+                    on_close: move |_| adding.set(false),
+                    on_created: move |project: ProjectInfo| {
+                        projects.restart();
+                        nav.push(Route::ProjectDetail { slug: project.slug });
+                    },
+                }
+            }
+
+            match &*projects.read() {
+                Some(Ok(list)) if list.is_empty() => rsx! {
+                    div { class: "empty-state text-base-content/60 py-10 text-center",
+                        {crate::i18n::tr("No projects yet. Create one above.")}
+                    }
+                },
+                Some(Ok(list)) => {
+                    let query = if list.len() > 1 { search().trim().to_lowercase() } else { String::new() };
+                    let matches: Vec<_> = list.iter().filter(|summary| project_matches(&summary.project, &query)).collect();
+                    rsx! {
+                        if list.len() > 1 {
+                            div { role: "search", class: "form-control mb-4",
+                                label { r#for: "project-search", class: "label-text", "Search projects" }
+                                input {
+                                    id: "project-search", r#type: "search", name: "query",
+                                    class: "input input-bordered", autocapitalize: "none", spellcheck: "false",
+                                    value: "{search}", oninput: move |e| search.set(e.value()),
+                                }
+                            }
+                        }
+                        if matches.is_empty() {
+                            p { role: "status", class: "text-base-content/60 py-10 text-center", "No projects match your search." }
+                        } else {
+                            div { class: "grid grid-cols-1 md:grid-cols-2 gap-4",
+                                for summary in matches {
+                                    ProjectCard { key: "{summary.project.id}", summary: summary.clone() }
+                                }
+                            }
+                        }
+                    }
+                },
+                Some(Err(e)) => rsx! {
+                    div { role: "alert", class: "alert alert-error",
+                        span { "{e}" }
+                        button { class: "btn btn-sm", onclick: move |_| projects.restart(), "Try again" }
+                    }
+                },
+                None => rsx! {
+                    div { role: "status", aria_label: "Loading projects", class: "loading loading-spinner" }
+                },
+            }
+        }
+    }
+}
+
+fn project_matches(project: &ProjectInfo, query: &str) -> bool {
+    query.is_empty()
+        || project.name.to_lowercase().contains(query)
+        || project.slug.to_lowercase().contains(query)
+        || project
+            .description
+            .as_ref()
+            .is_some_and(|description| description.to_lowercase().contains(query))
+}
+
+#[component]
+pub(super) fn ProjectCreateForm(
+    cancellable: bool,
+    on_close: EventHandler<()>,
+    on_created: EventHandler<ProjectInfo>,
+) -> Element {
+    let org = use_context::<SelectedOrg>().0;
     let mut name = use_signal(String::new);
     let mut creating = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -53,86 +140,49 @@ pub fn Projects() -> Element {
         creating.set(true);
         error.set(None);
         spawn(async move {
-            match create_project(org(), label, None).await {
+            let result = create_project(org(), label, None).await;
+            creating.set(false);
+            match result {
                 Ok(project) => {
                     name.set(String::new());
-                    refresh += 1;
-                    nav.push(Route::ProjectDetail {
-                        slug: project.slug.clone(),
-                    });
                     show_toast(
                         format!("Created {} with dev, staging and prod", project.name),
                         ToastLevel::Success,
                     );
+                    on_created.call(project);
                 }
                 Err(e) => error.set(Some(e.to_string())),
             }
-            creating.set(false);
         });
     };
 
     rsx! {
-        div { class: "max-w-4xl",
-            div { class: "flex flex-wrap justify-between items-center gap-4 mb-2",
-                h1 { class: "text-3xl font-bold", "Projects" }
-                if !adding() && matches!(&*projects.read(), Some(Ok(list)) if !list.is_empty()) {
-                    button { class: "btn btn-primary", onclick: move |_| adding.set(true), "New project" }
+        form { class: "flex flex-col sm:flex-row sm:items-end gap-3 mb-6", onsubmit: create,
+            label { class: "form-control flex-1",
+                span { class: "label-text", "Project name" }
+                input {
+                    r#type: "text", required: true,
+                    class: "input input-bordered", placeholder: "e.g. Acme API",
+                    value: "{name}", oninput: move |e| name.set(e.value()),
                 }
             }
-            p { class: "text-base-content/70 mb-6",
-                {crate::i18n::tr("Organize secrets by project, with separate dev, staging and prod environments.")}
+            if cancellable {
+                button { r#type: "button", class: "btn btn-ghost", disabled: creating(), onclick: move |_| on_close.call(()), "Cancel" }
             }
-
-            if adding() || matches!(&*projects.read(), Some(Ok(list)) if list.is_empty()) {
-                form { class: "flex flex-col sm:flex-row sm:items-end gap-3 mb-6", onsubmit: create,
-                    label { class: "form-control flex-1",
-                        span { class: "label-text", "Project name" }
-                        input {
-                            r#type: "text", required: true,
-                            class: "input input-bordered", placeholder: "e.g. Acme API",
-                            value: "{name}", oninput: move |e| name.set(e.value()),
-                        }
-                    }
-                    if matches!(&*projects.read(), Some(Ok(list)) if !list.is_empty()) {
-                        button { r#type: "button", class: "btn btn-ghost", disabled: creating(), onclick: move |_| { adding.set(false); error.set(None); }, "Cancel" }
-                    }
-                    button {
-                        r#type: "submit", class: "btn btn-primary", disabled: creating(),
-                        if creating() { "Creating…" } else { "Create project" }
-                    }
-                }
-
+            button {
+                r#type: "submit", class: "btn btn-primary", disabled: creating(),
+                if creating() { "Creating…" } else { "Create project" }
             }
-            if let Some(message) = error() {
-                div { class: "alert alert-error mb-4", span { "{message}" } }
-            }
-
-            match &*projects.read_unchecked() {
-                Some(Ok(list)) if list.is_empty() => rsx! {
-                    div { class: "empty-state text-base-content/60 py-10 text-center",
-                        {crate::i18n::tr("No projects yet. Create one above.")}
-                    }
-                },
-                Some(Ok(list)) => rsx! {
-                    div { class: "grid grid-cols-1 md:grid-cols-2 gap-4",
-                        for project in list.clone() {
-                            ProjectCard { project }
-                        }
-                    }
-                },
-                Some(Err(e)) => rsx! {
-                    div { class: "alert alert-error", span { "{e}" } }
-                },
-                None => rsx! {
-                    div { class: "loading loading-spinner" }
-                },
-            }
+        }
+        if let Some(message) = error() {
+            div { role: "alert", class: "alert alert-error mb-4", span { "{message}" } }
         }
     }
 }
 
 #[component]
-fn ProjectCard(project: ProjectInfo) -> Element {
+fn ProjectCard(summary: ProjectSummary) -> Element {
+    let project = &summary.project;
     rsx! {
         Link {
             to: Route::ProjectDetail { slug: project.slug.clone() },
@@ -142,12 +192,34 @@ fn ProjectCard(project: ProjectInfo) -> Element {
                 div { class: "min-w-0 flex-1",
                     h2 { class: "font-medium truncate", "{project.name}" }
                     if project.slug != project.name { code { class: "text-xs text-base-content/60", "{project.slug}" } }
-                    if let Some(description) = project.description.clone() {
+                    if let Some(description) = &project.description {
                         p { class: "text-sm text-base-content/70 mt-1", "{description}" }
                     }
+                    ProjectCounts { secrets: summary.secrets, environments: summary.environments, protected: summary.protected, expiring_secrets: summary.expiring_secrets }
                 }
                 Icon { icon: LdArrowRight, width: 16, height: 16, class: "link-card-arrow" }
             }
+        }
+    }
+}
+
+#[component]
+pub(super) fn ProjectCounts(
+    secrets: i64,
+    environments: i64,
+    protected: i64,
+    expiring_secrets: i64,
+) -> Element {
+    rsx! {
+        p { class: "text-xs text-base-content/70 mt-1",
+            "{secrets} "
+            if secrets == 1 { "secret" } else { "secrets" }
+            " · {environments} "
+            if environments == 1 { "environment" } else { "environments" }
+            if protected > 0 { " ({protected} protected)" }
+        }
+        if expiring_secrets > 0 {
+            span { class: "badge badge-warning badge-sm mt-2", "{expiring_secrets} expiring soon" }
         }
     }
 }
@@ -302,14 +374,37 @@ struct SecretTarget {
     replacing: bool,
 }
 
+#[derive(Clone, PartialEq)]
+enum Panel {
+    Connect(bool),
+    Add,
+    Edit(SecretTarget),
+    Settings(SecretInfo),
+    Inspect(SecretInfo, EnvironmentInfo),
+    Agent(Option<String>),
+}
+
+fn matches_filter(secret: &SecretInfo, envs: &[EnvironmentInfo], filter: &str) -> bool {
+    match filter {
+        "Missing" => envs.iter().any(|e| secret.policy_in(&e.id).is_none()),
+        "Proxy" => envs.iter().any(|e| {
+            secret
+                .policy_in(&e.id)
+                .is_some_and(|(hosts, _)| !hosts.is_empty())
+        }),
+        "Linked" => !secret.links.is_empty(),
+        _ => true,
+    }
+}
+
 #[component]
 fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
     let org = use_context::<SelectedOrg>().0;
     let mut refresh = use_signal(|| 0u32);
-    let mut adding = use_signal(|| false);
-    let mut editing = use_signal(|| None::<SecretTarget>);
-    let mut settings = use_signal(|| None::<SecretInfo>);
-    let mut filter = use_signal(String::new);
+    let mut panel = use_signal(|| None::<Panel>);
+    let mut filter = use_signal(|| "All keys");
+    let mut search = use_signal(String::new);
+    let query = search().trim().to_lowercase();
     let environments = use_resource({
         let id = project.id.clone();
         move || {
@@ -330,87 +425,154 @@ fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
             }
         }
     });
+    let deleted = use_resource({
+        let id = project.id.clone();
+        move || {
+            let id = id.clone();
+            async move {
+                refresh();
+                list_deleted_secrets(org(), id).await
+            }
+        }
+    });
     let envs = environments
         .read()
         .as_ref()
         .and_then(|r| r.as_ref().ok())
         .cloned()
         .unwrap_or_default();
-    let empty = matches!(&*secrets.read(), Some(Ok(list)) if list.is_empty());
-    let loaded =
-        matches!(&*secrets.read(), Some(Ok(_))) && matches!(&*environments.read(), Some(Ok(_)));
-    let show_editor = loaded && (adding() || editing().is_some() || empty);
+    let mut close = move |_| {
+        if let Some(Panel::Edit(target)) = &*panel.peek() {
+            let focus = document::eval(
+                "const id = await dioxus.recv(); requestAnimationFrame(() => document.getElementById(id)?.focus())",
+            );
+            let _ = focus.send(format!("edit-{}-{}", target.key, target.environment_id));
+        }
+        panel.set(None);
+    };
+    let saved = move |_| {
+        close(());
+        refresh += 1;
+    };
 
     rsx! {
         Link { to: Route::Projects {}, class: "link link-hover text-sm", "← Projects" }
         div { class: "flex flex-wrap items-center justify-between gap-4 mt-2 mb-6",
             ProjectTitle { project: project.clone(), on_renamed }
-            if loaded && !show_editor {
-                button { class: "btn btn-primary", onclick: move |_| { settings.set(None); adding.set(true); }, "Add secret" }
+            if let (Some(Ok(_)), Some(Ok(list))) = (&*environments.read(), &*secrets.read()) && !list.is_empty() {
+                div { class: "project-actions flex flex-wrap gap-2",
+                    button { class: "btn btn-sm", onclick: move |_| panel.set(Some(Panel::Connect(false))),
+                        Icon { icon: LdTerminal, width: 16, height: 16 } "Connect CLI"
+                    }
+                    if envs.iter().any(|e| e.can_manage) {
+                        button { class: "btn btn-sm", onclick: move |_| panel.set(Some(Panel::Agent(None))),
+                            Icon { icon: LdBot, width: 16, height: 16 } "Give agent access"
+                        }
+                    }
+                    button { class: "btn btn-sm btn-primary", onclick: move |_| panel.set(Some(Panel::Add)), "Add secret" }
+                }
             }
         }
 
-        if show_editor {
-            SecretEditor {
-                key: "{editing():?}", project_id: project.id.clone(), environments: envs.clone(),
-                target: editing(), secrets: secrets.read().as_ref().and_then(|r| r.as_ref().ok()).cloned().unwrap_or_default(),
-                can_cancel: !empty,
-                on_cancel: move |_| { adding.set(false); editing.set(None); },
-                on_saved: move |_| { adding.set(false); editing.set(None); refresh += 1; },
-            }
-        }
-        if let Some(secret) = settings() {
-            SecretSettings {
-                key: "{secret.key}", project_id: project.id.clone(), secret,
-                on_close: move |_| settings.set(None),
-                on_changed: move |_| { settings.set(None); refresh += 1; },
+        if let Some(active) = panel() {
+            match active {
+                Panel::Edit(_) => rsx! {},
+                Panel::Add => rsx! {
+                    SecretEditor {
+                        project_id: project.id.clone(), environments: envs.clone(),
+                        secrets: secrets.read().as_ref().and_then(|r| r.as_ref().ok()).cloned().unwrap_or_default(),
+                        on_cancel: close, on_saved: saved,
+                    }
+                },
+                Panel::Settings(secret) => rsx! {
+                    SecretSettings { project_id: project.id.clone(), secret, on_close: close, on_changed: saved }
+                },
+                Panel::Inspect(secret, env) => rsx! {
+                    InspectSecret { project: project.clone(), secret, env, panel }
+                },
+                Panel::Connect(import) => rsx! {
+                    ConnectCli { project: project.clone(), environments: envs.clone(), import, on_close: saved }
+                },
+                Panel::Agent(environment) => rsx! {
+                    MintForm { projects: vec![project.clone()], initial_environment: environment, on_created: move |_| {}, on_close: close }
+                },
             }
         }
 
         match (&*environments.read(), &*secrets.read()) {
             (Some(Err(e)), _) | (_, Some(Err(e))) => rsx! { div { role: "alert", class: "alert alert-error", "Could not load secrets: {e}" } },
-            (Some(Ok(_)), Some(Ok(list))) if list.is_empty() => rsx! {},
-            (Some(Ok(_)), Some(Ok(list))) => rsx! {
-                div { class: "flex flex-wrap items-center justify-between gap-3 mb-3",
-                    div {
-                        p { class: "text-sm text-base-content/70", "Secrets · {list.len()}" }
-                        if envs.iter().any(EnvironmentInfo::locked) {
-                            p { class: "text-sm text-base-content/70", "Values in protected environments need an admin to read or change." }
+            (Some(Ok(_)), Some(Ok(list))) if list.is_empty() => rsx! {
+                section { class: "card bg-base-200 border border-base-300",
+                    div { class: "card-body",
+                        h2 { class: "card-title", "Set up {project.name}" }
+                        p { class: "text-base-content/70", "Import existing .env files from your terminal or add the first key here." }
+                        div { class: "flex flex-wrap gap-2 mt-3",
+                            button { class: "btn btn-primary", onclick: move |_| panel.set(Some(Panel::Connect(true))), "Import .env" }
+                            button { class: "btn", onclick: move |_| panel.set(Some(Panel::Connect(false))), "Connect CLI" }
+                            button { class: "btn", onclick: move |_| panel.set(Some(Panel::Add)), "Add secret" }
                         }
                     }
-                    input {
-                        r#type: "search", class: "input input-sm w-full sm:w-64", placeholder: "Filter secrets",
-                        aria_label: "Filter secrets", value: "{filter}", oninput: move |e| filter.set(e.value()),
-                    }
                 }
-                div { class: "overflow-x-auto",
-                    table { class: "table table-sm secret-table",
-                        thead { tr {
-                            th { class: "w-[34%]", "Secret" }
-                            for environment in &envs {
-                                th {
-                                    "{environment.name} "
-                                    if environment.can_manage {
-                                        ProtectionToggle { environment: environment.clone(), on_changed: move |_| refresh += 1 }
-                                    } else if environment.protected {
-                                        span { class: "text-base-content/60", title: "Protected", aria_label: "Protected",
-                                            Icon { icon: LdLock, width: 12, height: 12 }
-                                        }
-                                        " "
-                                    }
-                                    span { class: "font-normal text-base-content/60",
-                                        "{list.iter().filter(|s| s.set_in.contains(&environment.id) || s.links.iter().any(|l| l.environment_id == environment.id)).count()}/{list.len()}"
+            },
+            (Some(Ok(_)), Some(Ok(list))) => {
+                let visible: Vec<_> = list.iter().filter(|s| matches_filter(s, &envs, filter()) &&
+                    (s.key.to_lowercase().contains(&query) || envs.iter().any(|e| s.policy_in(&e.id)
+                        .is_some_and(|(hosts, _)| hosts.iter().any(|h| h.to_lowercase().contains(&query)))))).collect();
+                rsx! {
+                    div { class: "secret-filters",
+                        div {
+                            for label in ["All keys", "Missing", "Proxy", "Linked"] {
+                                button { aria_pressed: filter() == label, onclick: move |_| filter.set(label),
+                                    "{label} "
+                                    span { class: "text-base-content/60",
+                                        "{list.iter().filter(|s| matches_filter(s, &envs, label)).count()}"
                                     }
                                 }
                             }
-                        } }
-                        tbody {
-                            for secret in list.iter().filter(|s| s.key.to_lowercase().contains(&filter().trim().to_lowercase())) {
-                                SecretRow {
-                                    key: "{secret.key}-{refresh()}", secret: secret.clone(), environments: envs.clone(),
-                                    project_id: project.id.clone(), project_slug: project.slug.clone(),
-                                    on_edit: move |target| { settings.set(None); adding.set(false); editing.set(Some(target)); },
-                                    on_settings: move |secret| { adding.set(false); editing.set(None); settings.set(Some(secret)); },
+                        }
+                        input {
+                            r#type: "search", class: "input input-sm w-full sm:w-64", placeholder: "Find a key or host",
+                            aria_label: "Find a key or host", value: "{search}", oninput: move |e| search.set(e.value()),
+                        }
+                    }
+                    if envs.iter().any(EnvironmentInfo::locked) {
+                        p { class: "text-sm text-base-content/70 mb-3", "Values in protected environments need an admin to read or change." }
+                    }
+                    if visible.is_empty() {
+                        div { class: "text-center py-8", role: "status",
+                            p { "No matching secrets" }
+                            button { class: "btn btn-ghost text-primary", onclick: move |_| { search.set(String::new()); filter.set("All keys"); }, "Clear filters" }
+                        }
+                    } else {
+                        div { class: "overflow-x-auto",
+                            table { class: "table table-sm secret-table",
+                                thead { tr {
+                                    th { class: "w-[34%]", "Secret" }
+                                    for environment in &envs {
+                                        th {
+                                            class: if matches!(&*panel.read(), Some(Panel::Edit(t)) if t.environment_id == environment.id) { "active-environment" },
+                                            "{environment.name} "
+                                            if environment.can_manage {
+                                                ProtectionToggle { environment: environment.clone(), on_changed: move |_| refresh += 1 }
+                                            } else if environment.protected {
+                                                span { class: "text-base-content/60", title: "Protected", aria_label: "Protected",
+                                                    Icon { icon: LdLock, width: 12, height: 12 }
+                                                }
+                                                " "
+                                            }
+                                            span { class: "font-normal text-base-content/60",
+                                                "{list.iter().filter(|s| s.policy_in(&environment.id).is_some()).count()}/{list.len()}"
+                                            }
+                                        }
+                                    }
+                                } }
+                                tbody {
+                                    for secret in visible {
+                                        SecretRow {
+                                            key: "{secret.key}", project_id: project.id.clone(), project_slug: project.slug.clone(),
+                                            secret: secret.clone(), environments: envs.clone(), panel, on_cancel: close, on_saved: saved,
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -418,6 +580,98 @@ fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
                 }
             },
             _ => rsx! { p { role: "status", class: "py-6 text-base-content/70", "Loading secrets…" } },
+        }
+
+        if let Some(Ok(trash)) = &*deleted.read() && !trash.is_empty() {
+            RecentlyDeleted {
+                project_id: project.id.clone(),
+                entries: trash.clone(),
+                on_restored: move |_| refresh += 1,
+            }
+        }
+    }
+}
+
+#[component]
+fn RecentlyDeleted(
+    project_id: String,
+    entries: Vec<DeletedSecretInfo>,
+    on_restored: EventHandler<()>,
+) -> Element {
+    let org = use_context::<SelectedOrg>().0;
+    let mut busy = use_signal(|| None::<String>);
+
+    rsx! {
+        details { class: "mt-8 border-t border-base-300 pt-4",
+            summary { class: "cursor-pointer text-sm font-medium text-base-content/70 select-none",
+                "Recently deleted · {entries.len()} (purged after 30 days)"
+            }
+            div { class: "overflow-x-auto mt-3",
+                table { class: "table table-sm record-table",
+                    thead {
+                        tr {
+                            th { "Secret" }
+                            th { "Environment" }
+                            th { "Deleted" }
+                            th {}
+                        }
+                    }
+                    tbody {
+                        for item in entries {
+                            {
+                                let row_key = format!("{}-{}", item.environment_id, item.key);
+                                let restoring = busy().as_deref() == Some(row_key.as_str());
+                                let project_id = project_id.clone();
+                                let environment_id = item.environment_id.clone();
+                                let secret_key = item.key.clone();
+                                let env_name = item.environment_name.clone();
+                                let restore = move |_| {
+                                    if busy().is_some() {
+                                        return;
+                                    }
+                                    busy.set(Some(row_key.clone()));
+                                    let project_id = project_id.clone();
+                                    let environment_id = environment_id.clone();
+                                    let secret_key = secret_key.clone();
+                                    let env_name = env_name.clone();
+                                    spawn(async move {
+                                        match undelete_secret(org(), project_id, environment_id, secret_key.clone()).await {
+                                            Ok(_) => {
+                                                show_toast(format!("Restored {secret_key} in {env_name}"), ToastLevel::Success);
+                                                on_restored.call(());
+                                            }
+                                            Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                                        }
+                                        busy.set(None);
+                                    });
+                                };
+                                rsx! {
+                                    tr { key: "{item.environment_id}-{item.key}",
+                                        td { "data-label": "Secret",
+                                            code { class: "font-mono text-sm break-all", "{item.key}" }
+                                            span { class: "text-xs text-base-content/60 ml-2", "v{item.version}" }
+                                        }
+                                        td { "data-label": "Environment", "{item.environment_name}" }
+                                        td { "data-label": "Deleted", class: "text-xs text-base-content/70",
+                                            {crate::i18n::date(&item.deleted_at)}
+                                        }
+                                        td { class: "text-right",
+                                            if item.can_restore {
+                                                button {
+                                                    class: "btn btn-ghost btn-xs",
+                                                    disabled: busy().is_some(),
+                                                    onclick: restore,
+                                                    if restoring { "Restoring…" } else { "Restore" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -428,7 +682,6 @@ fn SecretEditor(
     environments: Vec<EnvironmentInfo>,
     secrets: Vec<SecretInfo>,
     target: Option<SecretTarget>,
-    can_cancel: bool,
     on_cancel: EventHandler<()>,
     on_saved: EventHandler<()>,
 ) -> Element {
@@ -449,29 +702,15 @@ fn SecretEditor(
     let mut value = use_signal(String::new);
     let initial_expiry = use_hook(|| current_expiry(&secrets, &name.peek()));
     let mut expiry = use_signal(|| initial_expiry.clone().unwrap_or_default());
-    let mut visible = use_signal(|| false);
     let mut saving = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let fixed = target.is_some();
     let replacing = target.as_ref().is_some_and(|t| t.replacing);
-    let title = if replacing {
-        "Edit secret"
-    } else if fixed {
-        "Set secret"
-    } else {
-        "Add secret"
-    };
     let environment_name = environments
         .iter()
         .find(|e| e.id == environment())
         .map(|e| e.name.clone())
         .unwrap_or_default();
-    use_effect(move || {
-        document::eval(
-            "document.getElementById('secret-editor')?.scrollIntoView({block:'nearest'}); document.getElementById('secret-editor-focus')?.focus({preventScroll:true});",
-        );
-    });
-
     let save = move |event: FormEvent| {
         event.prevent_default();
         if saving() {
@@ -496,81 +735,91 @@ fn SecretEditor(
         saving.set(true);
         error.set(None);
         spawn(async move {
-            let mut saved = set_secret(org(), project_id.clone(), env, key.clone(), new_value)
-                .await
-                .map(|_| ());
-            if let (Ok(()), Some(date)) = (&saved, changed_expiry) {
-                saved = set_secret_expiry(
+            if let Err(e) = set_secret(org(), project_id.clone(), env, key.clone(), new_value).await
+            {
+                error.set(Some(e.to_string()));
+                saving.set(false);
+                return;
+            }
+            value.set(String::new());
+            if let Some(date) = changed_expiry
+                && let Err(e) = set_secret_expiry(
                     org(),
                     project_id,
                     key.clone(),
                     date.map(|d| format!("{d}T00:00:00Z")),
                 )
-                .await;
+                .await
+            {
+                show_toast(
+                    format!("{key} saved, but expiry was not updated. {e}"),
+                    ToastLevel::Error,
+                );
+            } else {
+                show_toast(format!("{key} saved"), ToastLevel::Success);
             }
-            match saved {
-                Ok(()) => {
-                    value.set(String::new());
-                    visible.set(false);
-                    on_saved.call(());
-                    show_toast(format!("{key} saved"), ToastLevel::Success);
-                }
-                Err(e) => error.set(Some(e.to_string())),
-            }
-            saving.set(false);
+            on_saved.call(());
         });
     };
 
-    rsx! {
-        form { id: "secret-editor", class: "card bg-base-200 border border-base-300 mb-6", onsubmit: save,
-            div { class: "card-body gap-4",
-                h2 { class: "card-title text-lg", "{title}" }
-                if fixed {
-                    p { class: "text-sm", code { class: "font-mono break-all", "{name}" } " · {environment_name}" }
-                } else {
-                    div { class: "grid grid-cols-1 md:grid-cols-2 gap-4",
-                        label { class: "form-control",
-                            span { class: "label-text", "Secret key" }
-                            input { id: "secret-editor-focus", class: "input font-mono", required: true, disabled: saving(),
-                                placeholder: "DATABASE_URL", value: "{name}", oninput: move |e| name.set(e.value()), }
-                        }
-                        label { class: "form-control",
-                            span { class: "label-text", "Environment" }
-                            select { class: "select", required: true, disabled: saving(), value: "{environment}", onchange: move |e| environment.set(e.value()),
-                                for env in environments.iter().filter(|e| !e.locked()) { option { value: "{env.id}", "{env.name}" } }
-                            }
+    let form = rsx! {
+        form {
+            class: if fixed { "inline-secret-editor" } else { "flex flex-col gap-4" },
+            onsubmit: save,
+            onkeydown: move |event| {
+                if fixed && event.key() == Key::Escape && !saving() {
+                    event.prevent_default();
+                    on_cancel.call(());
+                }
+            },
+            if !fixed {
+                div { class: "grid grid-cols-1 md:grid-cols-2 gap-4",
+                    label { class: "form-control",
+                        span { class: "label-text", "Secret key" }
+                        input { autofocus: true, class: "input font-mono", required: true, disabled: saving(),
+                            placeholder: "DATABASE_URL", value: "{name}", oninput: move |e| name.set(e.value()), }
+                    }
+                    label { class: "form-control",
+                        span { class: "label-text", "Environment" }
+                        select { class: "select", required: true, disabled: saving(), value: "{environment}", onchange: move |e| environment.set(e.value()),
+                            for env in environments.iter().filter(|e| !e.locked()) { option { value: "{env.id}", "{env.name}" } }
                         }
                     }
                 }
-                label { class: "form-control",
-                    span { class: "label-text", if replacing { "New value" } else { "Secret value" } }
-                    input { id: if fixed { "secret-editor-focus" } else { "secret-editor-value" },
-                        r#type: if visible() { "text" } else { "password" }, autocomplete: "new-password",
-                        class: "input font-mono", required: true, disabled: saving(),
-                        value: "{value}", oninput: move |e| value.set(e.value()),
-                    }
+            }
+            label { r#for: "secret-draft", class: "label-text",
+                if fixed { span { class: "secret-destination", "{environment_name}" } " " }
+                if replacing { "New value" } else { "Secret value" }
+            }
+            SecretField {
+                id: "secret-draft", value: value(), focus: fixed, disabled: saving(),
+                oninput: move |text| value.set(text),
+            }
+            details { class: "secret-expiry",
+                summary {
+                    if expiry().is_empty() { "Add expiry" } else { "Expires {expiry}" }
                 }
                 label { class: "form-control",
-                    span { class: "label-text", "Expires (optional)" }
-                    input { r#type: "date", class: "input w-full sm:w-48", disabled: saving(),
+                    span { class: "label-text", "Expiry for all environments (UTC)" }
+                    input { r#type: "date", class: "input", disabled: saving(),
                         value: "{expiry}", oninput: move |e| expiry.set(e.value()),
                     }
                 }
-                div { class: "flex flex-wrap items-center justify-between gap-3",
-                    label { class: "flex items-center gap-2 text-sm cursor-pointer",
-                        input { r#type: "checkbox", class: "checkbox checkbox-sm", checked: visible(), onchange: move |e| visible.set(e.checked()), }
-                        "Show value"
-                    }
-                    div { class: "flex gap-2",
-                        if can_cancel { button { r#type: "button", class: "btn btn-ghost", disabled: saving(), onclick: move |_| on_cancel.call(()), "Cancel" } }
-                        button { r#type: "submit", class: "btn btn-primary", disabled: saving() || environment().is_empty(),
-                            if saving() { "Saving…" } else { "Save secret" }
-                        }
-                    }
-                }
-                if replacing { p { class: "text-sm text-base-content/70", "The previous value stays in version history." } }
-                if let Some(message) = error() { p { role: "alert", class: "text-error text-sm", "{message}" } }
             }
+            div { class: "secret-editor-actions",
+                button { r#type: "button", class: "btn btn-ghost", disabled: saving(), onclick: move |_| on_cancel.call(()), "Cancel" }
+                button { r#type: "submit", class: "btn btn-primary", disabled: saving() || value().is_empty() || environment().is_empty(),
+                    if saving() { "Saving…" } else if fixed { "Save to {environment_name}" } else { "Save secret" }
+                }
+            }
+            if let Some(message) = error() { p { role: "alert", class: "text-error text-sm", "{message}" } }
+        }
+    };
+    if fixed {
+        form
+    } else {
+        rsx! {
+            WorkspacePanel { title: "Add secret", on_close: on_cancel, busy: saving(), {form} }
         }
     }
 }
@@ -612,96 +861,11 @@ fn expiry_label(
 fn secret_is_set(secrets: &[SecretInfo], key: &str, environment_id: &str) -> bool {
     secrets
         .iter()
-        .any(|s| s.key == key && s.set_in.iter().any(|id| id == environment_id))
+        .any(|s| s.key == key && s.policy_in(environment_id).is_some())
 }
 
-#[component]
-fn SecretRow(
-    secret: SecretInfo,
-    environments: Vec<EnvironmentInfo>,
-    project_id: String,
-    project_slug: String,
-    on_edit: EventHandler<SecretTarget>,
-    on_settings: EventHandler<SecretInfo>,
-) -> Element {
-    let mut revealed = use_signal(|| None::<(String, String)>);
-    rsx! {
-        tr {
-            td { class: "secret-name",
-                div { class: "flex items-center gap-1 min-w-0",
-                    code { class: "font-mono text-sm [overflow-wrap:anywhere] font-medium mr-auto",
-                        // Long names wrap after an underscore, not mid-word.
-                        for part in secret.key.split_inclusive('_') { "{part}" wbr {} }
-                    }
-                    Link { to: Route::SecretDetail { slug: project_slug.clone(), secret: secret.key.clone() },
-                        class: "btn btn-ghost btn-xs btn-square text-base-content/60", title: "History", aria_label: "History of {secret.key}",
-                        Icon { icon: LdHistory, width: 14, height: 14 }
-                    }
-                    button { class: "btn btn-ghost btn-xs btn-square text-base-content/60", title: "Settings", aria_label: "Settings for {secret.key}",
-                        onclick: { let secret = secret.clone(); move |_| on_settings.call(secret.clone()) },
-                        Icon { icon: LdSettings, width: 14, height: 14 }
-                    }
-                }
-                if let Some(note) = &secret.note { p { class: "text-xs text-base-content/70", "{note}" } }
-                if let Some((label, tone)) = secret.expires_at.as_deref().and_then(|t| expiry_label(t, chrono::Utc::now())) {
-                    p { class: "text-xs {tone}", "{label}" }
-                }
-            }
-            for (env, link) in environments.into_iter().map(|e| { let link = secret.links.iter().find(|l| l.environment_id == e.id).cloned(); (e, link) }) {
-                td { "data-label": "{env.name}",
-                    // A revealed value flows as text, so the hide and edit buttons trail its
-                    // last line instead of dropping onto a line of their own.
-                    div { class: if revealed().is_some_and(|(id, _)| id == env.id) { "secret-value min-w-0 leading-6 space-x-1" } else { "flex flex-wrap items-center gap-1 min-w-0" },
-                        // A link shows where its value lives; reading it reads the source,
-                        // and it is changed there, so it has no edit button here.
-                        if let Some(link) = &link {
-                            span { class: "inline-flex items-center gap-1 text-xs text-base-content/70 [overflow-wrap:anywhere]", title: "Linked: reads return the value of {link.source}",
-                                Icon { icon: LdLink, width: 12, height: 12 }
-                                "{link.source}"
-                            }
-                            if !env.locked() {
-                                if revealed().is_some_and(|(id, _)| id == env.id) {
-                                    code { class: "font-mono text-xs break-all", {revealed().map(|(_, value)| value).unwrap_or_default()} }
-                                    button { class: "btn btn-ghost btn-xs btn-square", title: "Hide", aria_label: format!("Hide {} in {}", secret.key, env.name), onclick: move |_| revealed.set(None),
-                                        Icon { icon: LdEyeOff, width: 14, height: 14 }
-                                    }
-                                } else {
-                                    RevealButton { project_id: project_id.clone(), secret_key: secret.key.clone(), environment_id: env.id.clone(), revealed }
-                                }
-                            }
-                        } else if env.locked() {
-                            if secret.set_in.contains(&env.id) {
-                                span { class: "font-mono text-sm text-base-content/60", "aria-hidden": "true", "••••••" }
-                            } else { span { class: "text-sm text-base-content/40", "aria-hidden": "true", "—" } }
-                        } else if secret.set_in.contains(&env.id) {
-                            if revealed().is_some_and(|(id, _)| id == env.id) {
-                                code { class: "font-mono text-xs break-all", {revealed().map(|(_, value)| value).unwrap_or_default()} }
-                                button { class: "btn btn-ghost btn-xs btn-square", title: "Hide", aria_label: format!("Hide {} in {}", secret.key, env.name), onclick: move |_| revealed.set(None),
-                                    Icon { icon: LdEyeOff, width: 14, height: 14 }
-                                }
-                            } else {
-                                span { class: "font-mono text-sm text-base-content/60", "aria-hidden": "true", "••••••" }
-                                RevealButton { project_id: project_id.clone(), secret_key: secret.key.clone(), environment_id: env.id.clone(), revealed }
-                            }
-                        } else { span { class: "text-sm text-base-content/40", "aria-hidden": "true", "—" } }
-                        if !env.locked() && link.is_none() { button {
-                            class: if secret.set_in.contains(&env.id) { "btn btn-ghost btn-xs btn-square" } else { "btn btn-ghost btn-xs text-primary" },
-                            title: if secret.set_in.contains(&env.id) { "Edit" } else { "Set value" },
-                            aria_label: format!("{} {} in {}", if secret.set_in.contains(&env.id) { "Edit" } else { "Set" }, secret.key, env.name),
-                            onclick: { let target = SecretTarget { key: secret.key.clone(), environment_id: env.id.clone(), replacing: secret.set_in.contains(&env.id) }; move |_| on_edit.call(target.clone()) },
-                            if secret.set_in.contains(&env.id) {
-                                Icon { icon: LdPencil, width: 14, height: 14 }
-                            } else {
-                                Icon { icon: LdPlus, width: 14, height: 14 }
-                                "Set"
-                            }
-                        } }
-                    }
-                }
-            }
-        }
-    }
-}
+mod workspace;
+use workspace::{ConnectCli, InspectSecret, SecretRow};
 
 #[component]
 fn SecretSettings(
@@ -716,11 +880,6 @@ fn SecretSettings(
     let stored_approval = secret.proxy_approval;
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
-    use_effect(move || {
-        document::eval(
-            "document.getElementById('secret-settings')?.scrollIntoView({block:'nearest'}); document.getElementById('proxy-hosts')?.focus({preventScroll:true});",
-        );
-    });
     let save = {
         let project_id = project_id.clone();
         let key = secret.key.clone();
@@ -779,16 +938,12 @@ fn SecretSettings(
         }
     };
     rsx! {
-        section { id: "secret-settings", class: "card bg-base-200 border border-base-300 mb-6",
-            div { class: "card-body gap-4",
-                div { class: "flex flex-wrap justify-between items-center gap-3",
-                    h2 { class: "card-title text-lg break-all", "Settings · {secret.key}" }
-                    button { class: "btn btn-ghost btn-sm", disabled: busy(), onclick: move |_| on_close.call(()), "Close" }
-                }
+        WorkspacePanel { title: "Settings · {secret.key}", on_close, busy: busy(),
+            div { class: "flex flex-col gap-4",
                 form { onsubmit: save,
                     label { class: "form-control",
                         span { class: "label-text", "Allowed proxy hosts or exact routes" }
-                        input { id: "proxy-hosts", class: "input font-mono", placeholder: "GET api.stripe.com/v1/balance", value: "{hosts}", disabled: busy(), oninput: move |e| hosts.set(e.value()), }
+                        input { autofocus: true, class: "input font-mono", placeholder: "GET api.stripe.com/v1/balance", value: "{hosts}", disabled: busy(), oninput: move |e| hosts.set(e.value()), }
                     }
                     p { class: "text-sm text-base-content/70 mt-2", "Separate rules with commas. A bare host allows all routes. Use METHOD host/path for an exact route without a query string." }
                     label { class: "label cursor-pointer justify-start gap-3 mt-3",
@@ -800,8 +955,8 @@ fn SecretSettings(
                 }
                 div { class: "border-t border-base-300 pt-4",
                     ConfirmAction { label: "Delete secret", disabled: busy(), on_confirm: remove,
-                        consequence: format!("Delete {} and its version history from every environment? This cannot be undone.", secret.key), }
-                    p { class: "text-sm text-base-content/70 mt-2", "Deletes this secret from every environment, including version history." }
+                        consequence: format!("Delete {} from every environment?", secret.key), }
+                    p { class: "text-sm text-base-content/70 mt-2", "Values and their history stay recoverable for 30 days. Links are removed immediately and their source values are kept." }
                 }
                 if let Some(message) = error() { p { role: "alert", class: "text-sm text-error", "{message}" } }
             }
@@ -891,6 +1046,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn project_search_matches_name_slug_and_description() {
+        let mut project = ProjectInfo {
+            id: "project".into(),
+            name: "Billing API".into(),
+            slug: "payments".into(),
+            description: Some("Handles Invoices".into()),
+            created_at: String::new(),
+        };
+        for query in ["billing", "payments", "invoices", "", "  BILLING  "] {
+            assert!(project_matches(&project, &query.trim().to_lowercase()));
+        }
+        assert!(!project_matches(&project, "accounts"));
+        project.description = None;
+        assert!(!project_matches(&project, "invoices"));
+    }
+
+    #[test]
     fn adding_a_secret_only_conflicts_with_the_same_key_and_environment() {
         let secrets = vec![SecretInfo {
             key: "DATABASE_URL".into(),
@@ -904,6 +1076,40 @@ mod tests {
         assert!(secret_is_set(&secrets, "DATABASE_URL", "dev"));
         assert!(!secret_is_set(&secrets, "DATABASE_URL", "prod"));
         assert!(!secret_is_set(&secrets, "API_KEY", "dev"));
+    }
+
+    #[test]
+    fn linked_values_are_present_and_use_the_source_proxy_policy() {
+        let secret = SecretInfo {
+            key: "PAYMENTS".into(),
+            note: None,
+            set_in: vec!["dev".into()],
+            proxy_hosts: vec![],
+            proxy_approval: false,
+            expires_at: None,
+            links: vec![crate::secrets::LinkInfo {
+                environment_id: "prod".into(),
+                source: "shared/prod:PAYMENTS".into(),
+                proxy_hosts: vec!["api.example.test".into()],
+                proxy_approval: true,
+            }],
+        };
+        let envs = ["dev", "prod"].map(|id| EnvironmentInfo {
+            id: id.into(),
+            name: id.into(),
+            slug: id.into(),
+            protected: false,
+            can_manage: true,
+        });
+        assert!(!matches_filter(&secret, &envs, "Missing"));
+        assert!(matches_filter(&secret, &envs, "Linked"));
+        assert!(matches_filter(&secret, &envs, "Proxy"));
+        assert_eq!(secret.policy_in("staging"), None);
+        assert_eq!(secret.policy_in("dev"), Some(([].as_slice(), false)));
+        assert_eq!(
+            secret.policy_in("prod"),
+            Some((secret.links[0].proxy_hosts.as_slice(), true))
+        );
     }
 
     #[test]

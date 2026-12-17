@@ -121,6 +121,59 @@ pub async fn list(db: &Database, ctx: &OrgContext) -> Result<Vec<Project>, AppEr
         .collect())
 }
 
+pub struct ProjectSummary {
+    pub project: Project,
+    pub secrets: i64,
+    pub environments: i64,
+    pub protected: i64,
+    pub expiring_secrets: i64,
+}
+
+pub async fn summaries(db: &Database, ctx: &OrgContext) -> Result<Vec<ProjectSummary>, AppError> {
+    let rows = sqlx::query!(
+        r#"SELECT p.id, p.org_id, p.name, p.slug, p.description, p.created_at as "created_at: Ts",
+                  s.total as "secrets!", s.expiring as "expiring_secrets!",
+                  e.total as "environments!", e.protected as "protected!"
+           FROM projects p
+           CROSS JOIN LATERAL (
+               SELECT COUNT(*) AS total,
+                      COUNT(*) FILTER (WHERE expires_at > NOW()
+                           AND expires_at <= NOW() + make_interval(days => $2)) AS expiring
+               FROM secrets k WHERE k.project_id = p.id
+                 AND (EXISTS (SELECT 1 FROM secret_values v WHERE v.secret_id = k.id AND v.deleted_at IS NULL)
+                      OR EXISTS (SELECT 1 FROM secret_links l WHERE l.secret_id = k.id))
+           ) s
+           CROSS JOIN LATERAL (
+               SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE protected) AS protected
+               FROM environments WHERE project_id = p.id
+           ) e
+           WHERE p.org_id = $1
+           ORDER BY LOWER(p.name), p.slug"#,
+        ctx.org_id(),
+        crate::server::notify::EXPIRY_WARNING_DAYS,
+    )
+    .fetch_all(&db.pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| ProjectSummary {
+            project: Project {
+                id: row.id,
+                org_id: row.org_id,
+                name: row.name,
+                slug: row.slug,
+                description: row.description,
+                created_at: row.created_at,
+            },
+            secrets: row.secrets,
+            environments: row.environments,
+            protected: row.protected,
+            expiring_secrets: row.expiring_secrets,
+        })
+        .collect())
+}
+
 /// Look a project up by id, scoped to the caller's organization.
 pub async fn get(db: &Database, ctx: &OrgContext, project_id: Uuid) -> Result<Project, AppError> {
     let row = sqlx::query!(
@@ -374,9 +427,142 @@ pub async fn data_key(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::org;
     use crate::server::test_support::seed_user;
+    use crate::server::{org, secret};
     use sqlx::PgPool;
+
+    #[sqlx::test]
+    async fn overview_metadata_is_scoped_and_does_not_disclose_values(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let user = seed_user(&db, "owner").await;
+        let org = org::create_personal(&db, user, "owner@example.test")
+            .await
+            .unwrap();
+        let other = org::create(&db, user, "Other").await.unwrap();
+        let ctx = OrgContext::resolve(&db, user, org.id).await.unwrap();
+        let other_ctx = OrgContext::resolve(&db, user, other.id).await.unwrap();
+        let master = [7u8; 32];
+        let project = create(&db, &ctx, "api", None, &master).await.unwrap();
+        let empty = create(&db, &ctx, "API", None, &master).await.unwrap();
+        create(&db, &other_ctx, "Outside", None, &master)
+            .await
+            .unwrap();
+
+        let actor = Principal::User(user);
+        for slug in ["dev", "prod"] {
+            let environment = environment_by_slug(&db, &ctx, project.id, slug)
+                .await
+                .unwrap();
+            secret::set(
+                &db,
+                &ctx,
+                actor,
+                project.id,
+                environment.id,
+                "API_TOKEN",
+                "credential",
+                &master,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "UPDATE secrets SET expires_at = NOW() + INTERVAL '1 day' WHERE project_id = $1",
+        )
+        .bind(project.id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO secrets (project_id, key, expires_at) VALUES
+             ($1, 'EXPIRED', NOW() - INTERVAL '1 day'),
+             ($1, 'LATER', NOW() + INTERVAL '8 days'),
+             ($1, 'NO_EXPIRY', NULL)",
+        )
+        .bind(project.id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+        let dev = environment_by_slug(&db, &ctx, project.id, "dev")
+            .await
+            .unwrap();
+        for key in ["EXPIRED", "LATER", "NO_EXPIRY"] {
+            secret::set(
+                &db, &ctx, actor, project.id, dev.id, key, "fixture", &master, None,
+            )
+            .await
+            .unwrap();
+        }
+
+        audit::record(
+            &db,
+            Record {
+                org_id: ctx.org_id(),
+                actor: Principal::User(Uuid::new_v4()),
+                action: AuditAction::ProjectDeleted,
+                project_id: None,
+                environment_id: None,
+                secret_key: None,
+                secret_version: None,
+                source_ip: None,
+            },
+        )
+        .await;
+
+        let events = audit::list(&db, &ctx, 100).await.unwrap();
+        let projects = summaries(&db, &ctx).await.unwrap();
+        assert_eq!(projects.len(), 2);
+        let summary = &projects[0];
+        assert_eq!(summary.project.id, project.id);
+        assert_eq!(summary.secrets, 4);
+        assert_eq!(summary.environments, 3);
+        assert_eq!(summary.protected, 1);
+        assert_eq!(summary.expiring_secrets, 1);
+        assert_eq!(projects[1].project.id, empty.id);
+        assert_eq!(projects[1].secrets, 0);
+
+        let ids: Vec<_> = events.iter().map(|event| event.id).collect();
+        let context = audit::activity_context(&db, &ctx, &ids).await.unwrap();
+        let production = context
+            .iter()
+            .find(|entry| entry.environment_name.as_deref() == Some("Production"))
+            .unwrap();
+        assert_eq!(production.actor_name.as_deref(), Some("owner@example.test"));
+        assert_eq!(
+            production.project_slug.as_deref(),
+            Some(project.slug.as_str())
+        );
+        assert!(production.secret_exists);
+        let deleted = context
+            .iter()
+            .find(|entry| entry.project_slug.is_none())
+            .unwrap();
+        assert!(deleted.actor_name.is_none());
+        assert!(deleted.environment_name.is_none());
+        assert!(deleted.project_name.is_none());
+        assert!(!deleted.secret_exists);
+        assert!(
+            audit::activity_context(&db, &other_ctx, &ids)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(audit::list(&db, &ctx, 100).await.unwrap(), events);
+        assert!(events.iter().all(|event| !event.action.discloses_secrets()));
+
+        secret::delete(&db, &ctx, actor, project.id, None, "API_TOKEN", None)
+            .await
+            .unwrap();
+        let projects = summaries(&db, &ctx).await.unwrap();
+        assert_eq!(projects[0].secrets, 3);
+        assert_eq!(projects[0].expiring_secrets, 0);
+        let context = audit::activity_context(&db, &ctx, &[production.id])
+            .await
+            .unwrap();
+        assert!(!context[0].secret_exists);
+    }
 
     #[sqlx::test]
     async fn a_new_project_starts_with_production_protected(pool: PgPool) {

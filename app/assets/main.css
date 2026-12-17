@@ -480,3 +480,136 @@ body {
     .secret-table td[data-label]::before { padding-top: 0.5rem; }
     .secret-table td[data-label] > div { max-width: 60%; }
 }
+
+/* Keep the project and its filters in place while working on a key. */
+html:has(#workspace-panel[open]) { overflow: hidden; }
+#workspace-panel {
+    width: min(100%, 38rem);
+    max-width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0 0 0 auto;
+    border-left: 1px solid var(--color-base-300);
+    background: var(--color-base-100);
+    color: var(--color-base-content);
+    padding: 0 clamp(1rem, 3vw, 1.75rem) 2rem;
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+#workspace-panel::backdrop { background: rgb(2 6 12 / 60%); }
+.panel-header, .command-block, .secret-filters, .secret-filters > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+.panel-header {
+    background: var(--color-base-100);
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    padding: 1rem 0;
+    border-bottom: 1px solid var(--color-base-300);
+    margin-bottom: 1.25rem;
+}
+.command-block {
+    margin: 0.6rem 0 1.25rem;
+    border-radius: 0.5rem;
+    border: 1px solid var(--color-base-300);
+    background: var(--color-base-200);
+    padding: 0.5rem 0.75rem;
+    font-size: 0.8125rem;
+}
+.command-block code { white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+.command-block button { flex-shrink: 0; }
+.secret-filters, .secret-filters > div { flex-wrap: wrap; }
+.secret-filters { margin: 0.75rem 0; }
+.secret-filters button { padding: .5rem; border-radius: .5rem; font-size: .875rem; }
+.secret-filters button[aria-pressed=true], .secret-cell:hover, .secret-filters button:hover {
+    background: color-mix(in srgb, var(--color-primary) 12%, transparent);
+    color: var(--color-primary);
+}
+.secret-cell {
+    min-height: 2.75rem;
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+    padding: .4rem .5rem;
+    border-radius: .5rem;
+    font-weight: 500;
+}
+@media (max-width: 640px) {
+    .project-actions { width: 100%; }
+    .project-actions .btn { flex: 1 1 auto; }
+    .project-actions .btn-primary { flex-basis: 100%; }
+    .secret-filters > div { gap: 0; }
+    .secret-filters button { font-size: .8125rem; }
+    .secret-filters button span { display: none; }
+}
+
+.secret-cell-actions, .secret-editor-actions, .revealed-value {
+    display: flex;
+    align-items: center;
+    gap: .25rem;
+}
+.secret-icon {
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    border-radius: .5rem;
+    color: color-mix(in srgb, currentColor 70%, transparent);
+}
+.secret-icon:hover, .secret-icon:focus-visible {
+    color: var(--color-primary);
+    background: color-mix(in srgb, var(--color-primary) 10%, transparent);
+}
+.secret-field {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+}
+.secret-field .input {
+    width: 100%;
+    min-width: 0;
+    height: 2.75rem;
+    padding-right: 2.875rem;
+}
+.secret-field .secret-icon {
+    position: absolute;
+    top: .125rem;
+    right: .125rem;
+}
+.secret-field input:focus {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 1px;
+}
+.secret-destination, .page-frame .secret-table thead th.active-environment {
+    color: var(--color-primary);
+    font-weight: 600;
+}
+.secret-destination { margin-right: .4rem; }
+.secret-field input::-ms-reveal { display: none; }
+.secret-editor-actions { justify-content: flex-end; }
+.secret-expiry { font-size: .8125rem; }
+.secret-expiry summary { cursor: pointer; padding: .375rem 0; width: fit-content; }
+.secret-expiry label { padding-block: .375rem; }
+.secret-table tr:has(.secret-edit-cell) { background: color-mix(in srgb, var(--color-primary) 5%, transparent); }
+.inline-secret-editor {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: .375rem .75rem;
+    padding-block: .5rem;
+}
+.inline-secret-editor > :is(label, .secret-field, p, details[open]) { grid-column: 1 / -1; }
+.inline-secret-editor .secret-editor-actions { grid-column: 2; }
+.revealed-value { flex-wrap: wrap; justify-content: end; min-width: 0; }
+.revealed-value code { flex: 1 1 8rem; overflow-wrap: anywhere; white-space: pre-wrap; font-size: .8rem; }
+@media (max-width: 767px) {
+    .inline-secret-editor { display: flex; flex-direction: column; align-items: stretch; }
+    .secret-field .input { font-size: 1rem; }
+    .secret-table .secret-cell-actions { max-width: none; }
+    .inline-secret-editor .secret-editor-actions .btn-primary { flex: 1; }
+}

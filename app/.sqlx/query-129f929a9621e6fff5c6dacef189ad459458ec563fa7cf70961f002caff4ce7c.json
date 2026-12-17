@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.id, p.org_id, p.name, p.slug, p.description, p.created_at as \"created_at: Ts\",\n                  s.total as \"secrets!\", s.expiring as \"expiring_secrets!\",\n                  e.total as \"environments!\", e.protected as \"protected!\"\n           FROM projects p\n           CROSS JOIN LATERAL (\n               SELECT COUNT(*) AS total,\n                      COUNT(*) FILTER (WHERE expires_at > NOW()\n                           AND expires_at <= NOW() + make_interval(days => $2)) AS expiring\n               FROM secrets k WHERE k.project_id = p.id\n                 AND (EXISTS (SELECT 1 FROM secret_values v WHERE v.secret_id = k.id AND v.deleted_at IS NULL)\n                      OR EXISTS (SELECT 1 FROM secret_links l WHERE l.secret_id = k.id))\n           ) s\n           CROSS JOIN LATERAL (\n               SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE protected) AS protected\n               FROM environments WHERE project_id = p.id\n           ) e\n           WHERE p.org_id = $1\n           ORDER BY LOWER(p.name), p.slug",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "slug",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "description",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "created_at: Ts",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 6,
+        "name": "secrets!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "expiring_secrets!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "environments!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "protected!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "129f929a9621e6fff5c6dacef189ad459458ec563fa7cf70961f002caff4ce7c"
+}

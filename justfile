@@ -10,7 +10,7 @@ serve:
     cd app && dx serve --addr 127.0.0.1
 
 check:
-    cd app && just check
+    bash scripts/check.sh
 
 safelist:
     cd app && just safelist

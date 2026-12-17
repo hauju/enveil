@@ -12,13 +12,17 @@ mod dotenv;
 mod keychain;
 mod kube;
 mod login;
+mod run;
+mod setup;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use clap::{CommandFactory, Parser, Subcommand};
+use zeroize::Zeroizing;
 
 use crate::client::Client;
 use crate::config::ProjectConfig;
@@ -26,12 +30,14 @@ use crate::config::ProjectConfig;
 /// Printed under `--help`, so a script knows what it can branch on.
 const EXIT_CODES: &str = "\
 Exit codes:
-  0  success; `run` exits with the command's own status
-  1  any other failure
-  2  no credential, or the session expired: run `enveil login`
-  3  refused: the credential lacks the scope for this
-  4  read budget or rate limit exceeded: wait, do not retry in a loop
-  5  project, environment or secret not found";
+  0    success; `run` exits with the command's own status
+  1    any other failure
+  2    no credential, or the session expired: run `enveil login`
+  3    refused: the credential lacks the scope for this
+  4    read budget or rate limit exceeded: wait, do not retry in a loop
+  5    project, environment or secret not found
+  124  `run --for` time limit reached; the command and its process group were stopped
+  127  `run` executable was not found";
 
 #[derive(Parser)]
 #[command(
@@ -53,8 +59,8 @@ struct Cli {
     #[arg(long, global = true)]
     server: Option<String>,
 
-    /// Print one JSON document instead of text (list, history, projects,
-    /// environments, hosts, capabilities, whoami). Values are never included.
+    /// Print one JSON document instead of text (list, deleted, history,
+    /// projects, environments, hosts, capabilities, whoami, doctor, diff). Values are never included.
     #[arg(long, global = true)]
     json: bool,
 
@@ -64,6 +70,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Connect this directory, choose a project and optionally import .env files.
+    Setup,
+    /// Check the selected server, identity and environment without fetching values.
+    Doctor,
+    /// Compare key names across two environments without fetching values.
+    Diff { from: String, to: String },
     /// Write .enveil.toml for a project in this directory.
     ///
     /// Takes the project from `--project`, the environment from
@@ -152,9 +164,12 @@ enum Command {
         #[arg(long)]
         replace: bool,
     },
-    /// Delete a secret from the environment, with its history there. For a
-    /// linked key, remove the link; the source is not touched.
+    /// Delete a value (recoverable for 30 days via `undelete`) or remove a link.
     Delete { key: String },
+    /// List recently deleted secrets in the environment. Values are not fetched.
+    Deleted,
+    /// Restore a recently deleted secret without seeing its value.
+    Undelete { key: String },
     /// Show a secret's version history. Values are not fetched.
     History { key: String },
     /// Restore a previous version as the current value.
@@ -217,6 +232,12 @@ enum Command {
         /// Hand proxied secrets to the command as placeholders.
         #[arg(long)]
         proxy: bool,
+        /// Pass only these secret keys to the command (comma-separated or repeated).
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        /// Stop the command (and its process group on Unix) after a limit (e.g. 30s, 10m, 1h).
+        #[arg(long = "for", value_name = "DURATION", value_parser = run::parse_duration)]
+        timeout: Option<Duration>,
         /// The command, after `--`.
         #[arg(trailing_var_arg = true, required = true)]
         argv: Vec<String>,
@@ -355,7 +376,14 @@ async fn main() {
     // what kind of failure it was.
     if let Err(error) = dispatch().await {
         eprintln!("Error: {error:?}");
-        std::process::exit(failure_code(&error));
+        let code = failure_code(&error);
+        match code {
+            3 => eprintln!("Check your identity and scope with `enveil whoami`."),
+            4 => eprintln!("Wait for the limit to reset before retrying."),
+            5 => eprintln!("Check the target with `enveil projects` and `enveil environments`."),
+            _ => {}
+        }
+        std::process::exit(code);
     }
 }
 
@@ -415,7 +443,10 @@ async fn dispatch() -> Result<()> {
         return Ok(());
     }
 
-    // `init` is the one command that runs without an existing config.
+    if let Command::Setup = cli.command {
+        return setup::setup(cli.server, cli.project, cli.environment).await;
+    }
+
     if let Command::Init { create, agents } = &cli.command {
         let path = std::env::current_dir()?.join(config::FILE_NAME);
         if path.exists() {
@@ -581,7 +612,8 @@ async fn dispatch() -> Result<()> {
     let project = resolved.project.as_str();
 
     match cli.command {
-        Command::Init { .. }
+        Command::Setup
+        | Command::Init { .. }
         | Command::Login { .. }
         | Command::Logout
         | Command::Projects
@@ -589,6 +621,76 @@ async fn dispatch() -> Result<()> {
         | Command::Whoami
         | Command::Completions { .. }
         | Command::Skill { .. } => unreachable!("handled above"),
+
+        Command::Doctor => {
+            let identity = client.whoami().await?;
+            let proxy = is_proxy_only(&identity, project, &environment);
+            let keys = if proxy {
+                client.proxy_secrets(project, &environment).await
+            } else {
+                client.secrets(project, &environment).await
+            }
+            .with_context(|| format!("Cannot list {project}/{environment}. Run `enveil doctor` with the intended -p and -e flags."))?;
+            let proxied = keys.iter().filter(|s| !s.proxy_hosts.is_empty()).count();
+            let server = reqwest::Url::parse(&resolved.server)?
+                .origin()
+                .ascii_serialization();
+            if cli.json {
+                return print_json(&serde_json::json!({
+                    "server": server, "project": project, "environment": environment,
+                    "identity": identity, "proxy_only": proxy, "visible_keys": keys.len(),
+                    "proxy_keys": proxied,
+                }));
+            }
+            println!("Server: {server}\nTarget: {project}/{environment}");
+            print!("{}", render_whoami(&identity));
+            if proxy {
+                println!(
+                    "Proxy only: {proxied} keys available. Use `enveil run --proxy -- <command>`."
+                );
+            } else {
+                println!(
+                    "{} keys visible, {proxied} available through the proxy.",
+                    keys.len()
+                );
+            }
+            if proxied == 0 {
+                println!(
+                    "To use proxy mode, ask an admin to configure allowed hosts in key settings."
+                );
+            }
+        }
+        Command::Diff { from, to } => {
+            let left = client
+                .secrets(project, &from)
+                .await?
+                .into_iter()
+                .map(|s| s.key)
+                .collect::<BTreeSet<_>>();
+            let right = client
+                .secrets(project, &to)
+                .await?
+                .into_iter()
+                .map(|s| s.key)
+                .collect::<BTreeSet<_>>();
+            let removed: Vec<_> = left.difference(&right).collect();
+            let added: Vec<_> = right.difference(&left).collect();
+            if cli.json {
+                return print_json(&serde_json::json!({
+                    "project": project, "from": from, "to": to, "only_in_from": removed, "only_in_to": added,
+                }));
+            }
+            println!("{project}: {from} → {to} (key names only)");
+            if left == right {
+                println!("Same key names.");
+            }
+            for key in removed {
+                println!("- {key}");
+            }
+            for key in added {
+                println!("+ {key}");
+            }
+        }
 
         Command::Environments => {
             let environments = client.environments(project).await?;
@@ -656,7 +758,8 @@ async fn dispatch() -> Result<()> {
         Command::Get { key } => {
             // Bare value with no trailing decoration, so `$(enveil get X)`
             // yields exactly the secret.
-            print!("{}", client.get(project, &environment, &key).await?);
+            let value = Zeroizing::new(client.get(project, &environment, &key).await?);
+            print!("{}", value.as_str());
         }
 
         Command::Set {
@@ -671,7 +774,7 @@ async fn dispatch() -> Result<()> {
                 .map(enveil_core::proxy::validate_policy)
                 .transpose()?;
             let value = match value {
-                Some(value) => value,
+                Some(value) => Zeroizing::new(value),
                 None => read_value(&key)?,
             };
             let expires_at = if no_expiry {
@@ -761,9 +864,37 @@ async fn dispatch() -> Result<()> {
             );
         }
 
-        Command::Delete { key } => {
-            client.delete(project, &environment, &key).await?;
-            println!("Deleted {key} from {project}/{environment}.");
+        Command::Delete { key } => match client.delete(project, &environment, &key).await? {
+            Some(days) => println!(
+                "Deleted {key} from {project}/{environment} (recoverable for {days} days via `enveil undelete {key}`)."
+            ),
+            None => println!("Deleted {key} from {project}/{environment}."),
+        },
+
+        Command::Deleted => {
+            let deleted = client.deleted(project, &environment).await?;
+            if cli.json {
+                return print_json(&deleted);
+            }
+            if deleted.is_empty() {
+                println!("No recently deleted secrets in {project}/{environment}.");
+            }
+            let now = Utc::now();
+            for entry in deleted {
+                let days = (entry.purge_at - now).num_days().max(0);
+                println!(
+                    "{}\tv{}\tdeleted {}\t{}d left",
+                    entry.key,
+                    entry.version,
+                    entry.deleted_at.format("%Y-%m-%d"),
+                    days
+                );
+            }
+        }
+
+        Command::Undelete { key } => {
+            let version = client.undelete(project, &environment, &key).await?;
+            println!("Restored {key} in {project}/{environment} (v{version}).");
         }
 
         Command::History { key } => {
@@ -926,7 +1057,18 @@ async fn dispatch() -> Result<()> {
         }
 
         Command::Push { file, dry_run } => {
-            push_file(&client, project, &environment, &file, dry_run).await?;
+            push_file(
+                &client,
+                project,
+                &environment,
+                &file,
+                if dry_run {
+                    Publish::Preview
+                } else {
+                    Publish::Apply
+                },
+            )
+            .await?;
         }
 
         Command::Import { dry_run } => {
@@ -946,7 +1088,18 @@ async fn dispatch() -> Result<()> {
                 match import_target(&name, &environment, &known) {
                     Some(target) => {
                         println!("== {name} -> {project}/{target}");
-                        push_file(&client, project, &target, &dir.join(&name), dry_run).await?;
+                        push_file(
+                            &client,
+                            project,
+                            &target,
+                            &dir.join(&name),
+                            if dry_run {
+                                Publish::Preview
+                            } else {
+                                Publish::Apply
+                            },
+                        )
+                        .await?;
                     }
                     None if is_template(&name) => println!("== {name}: skipped, a template"),
                     None => println!("== {name}: skipped, no matching environment"),
@@ -954,24 +1107,74 @@ async fn dispatch() -> Result<()> {
             }
         }
 
-        Command::Run { proxy: true, argv } => {
-            let status = run_proxied(&client, project, &environment, &argv).await?;
+        Command::Run {
+            proxy: true,
+            only,
+            timeout,
+            argv,
+        } => {
+            let status = run_proxied(&client, project, &environment, &argv, &only, timeout).await?;
             std::process::exit(status);
         }
 
-        Command::Run { proxy: false, argv } => {
-            let values = match client.export(project, &environment).await {
-                Ok(values) => values,
-                Err(error) if proxy_only(&client, &error, project, &environment).await => {
-                    eprintln!(
-                        "enveil: this identity may only use {project}/{environment} through the proxy; running with --proxy"
-                    );
-                    let status = run_proxied(&client, project, &environment, &argv).await?;
-                    std::process::exit(status);
+        Command::Run {
+            proxy: false,
+            only,
+            timeout,
+            argv,
+        } => {
+            let (values, unselected) = if only.is_empty() {
+                let values = match client.export(project, &environment).await {
+                    Ok(values) => values,
+                    Err(error) if proxy_only(&client, &error, project, &environment).await => {
+                        eprintln!(
+                            "enveil: this identity may only use {project}/{environment} through the proxy; running with --proxy"
+                        );
+                        let status =
+                            run_proxied(&client, project, &environment, &argv, &only, timeout)
+                                .await?;
+                        std::process::exit(status);
+                    }
+                    Err(error) => return Err(error),
+                };
+                let values: BTreeMap<String, Zeroizing<String>> = values
+                    .into_iter()
+                    .map(|(k, v)| (k, Zeroizing::new(v)))
+                    .collect();
+                (values, Vec::new())
+            } else {
+                // Validate selection against key metadata first (no values
+                // disclosed or charged), then fetch only the requested keys so
+                // `--only` never reads or meters the rest of the environment.
+                let listed = match client.secrets(project, &environment).await {
+                    Ok(secrets) => secrets,
+                    Err(error) if proxy_only(&client, &error, project, &environment).await => {
+                        eprintln!(
+                            "enveil: this identity may only use {project}/{environment} through the proxy; running with --proxy"
+                        );
+                        let status =
+                            run_proxied(&client, project, &environment, &argv, &only, timeout)
+                                .await?;
+                        std::process::exit(status);
+                    }
+                    Err(error) => return Err(error),
+                };
+                let all_keys: BTreeMap<String, ()> =
+                    listed.into_iter().map(|s| (s.key, ())).collect();
+                let selected =
+                    run::filter_keys(all_keys.clone(), &only, &format!("{project}/{environment}"))?;
+                let unselected: Vec<String> = all_keys
+                    .into_keys()
+                    .filter(|k| !selected.contains_key(k))
+                    .collect();
+                let mut values = BTreeMap::new();
+                for key in selected.into_keys() {
+                    let value = Zeroizing::new(client.get(project, &environment, &key).await?);
+                    values.insert(key, value);
                 }
-                Err(error) => return Err(error),
+                (values, unselected)
             };
-            let status = run_with(&argv, &values).await?;
+            let status = run_with(&argv, values, &unselected, timeout).await?;
             // Propagate the child's exit code so this is transparent in a
             // pipeline: `enveil run -- cargo test` must fail when the tests do.
             std::process::exit(status);
@@ -981,13 +1184,19 @@ async fn dispatch() -> Result<()> {
     Ok(())
 }
 
+enum Publish {
+    Preview,
+    Ask,
+    Apply,
+}
+
 /// Publish a .env file into one environment, writing only what differs.
 async fn push_file(
     client: &Client,
     project: &str,
     environment: &str,
     file: &std::path::Path,
-    dry_run: bool,
+    mode: Publish,
 ) -> Result<()> {
     let text =
         std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
@@ -1017,8 +1226,16 @@ async fn push_file(
         println!("{verb} {key}");
     }
 
-    if dry_run {
+    if matches!(mode, Publish::Preview) {
         println!("\n--dry-run: nothing was written.");
+        return Ok(());
+    }
+    if matches!(mode, Publish::Ask)
+        && !setup::confirm(&format!(
+            "Apply {} change(s) to {project}/{environment}?",
+            changes.len()
+        ))?
+    {
         return Ok(());
     }
 
@@ -1077,38 +1294,43 @@ fn is_template(file_name: &str) -> bool {
         .is_some_and(|suffix| matches!(suffix, "example" | "sample" | "template" | "dist"))
 }
 
-/// Replace this process with the command, so signals reach it directly, its
-/// exit status (a signal included) is the one the caller sees, and killing
-/// `enveil` cannot orphan a child that holds the secrets.
-#[cfg(unix)]
-async fn run_with(argv: &[String], values: &BTreeMap<String, String>) -> Result<i32> {
-    use std::os::unix::process::CommandExt;
+/// Run the command with `values` in its environment.
+///
+/// Without `--for` on Unix, replaces this process via `exec` so signals and
+/// TTY job control reach the child directly. With `--for` (or on non-Unix),
+/// runs the command supervised in its own process group, drops `values` from
+/// memory right after `spawn()`, and tears down the group on exit or timeout.
+async fn run_with(
+    argv: &[String],
+    values: BTreeMap<String, Zeroizing<String>>,
+    remove_keys: &[String],
+    timeout: Option<Duration>,
+) -> Result<i32> {
     let (program, args) = argv.split_first().expect("clap requires at least one");
-    let error = std::process::Command::new(program)
-        .args(args)
-        .envs(values)
-        .env_remove("ENVEIL_TOKEN")
-        .exec();
-    Err(error).with_context(|| format!("running {program}"))
-}
-
-#[cfg(not(unix))]
-async fn run_with(argv: &[String], values: &BTreeMap<String, String>) -> Result<i32> {
-    let (program, args) = argv.split_first().expect("clap requires at least one");
-    let mut command = tokio::process::Command::new(program);
-    command.args(args).env_remove("ENVEIL_TOKEN");
-    for (key, value) in values {
-        command.env(key, value);
+    let mut command = std::process::Command::new(program);
+    command.args(args);
+    for key in remove_keys {
+        command.env_remove(key);
+    }
+    for (key, value) in &values {
+        command.env(key, value.as_str());
+    }
+    // Removed after applying secrets so even a stored key named `ENVEIL_TOKEN`
+    // cannot reach the child and let it fetch more secrets.
+    command.env_remove("ENVEIL_TOKEN");
+    #[cfg(unix)]
+    if timeout.is_none() {
+        use std::os::unix::process::CommandExt;
+        let error = command.exec();
+        drop(values);
+        if error.kind() == std::io::ErrorKind::NotFound {
+            eprintln!("enveil run: {program:?}: no such executable");
+            return Ok(127);
+        }
+        return Err(error).with_context(|| format!("running {program}"));
     }
 
-    let status = command
-        .status()
-        .await
-        .with_context(|| format!("running {program}"))?;
-
-    Ok(status
-        .code()
-        .unwrap_or(if status.success() { 0 } else { 1 }))
+    run::run_supervised(command, program.clone(), timeout, move || drop(values)).await
 }
 
 /// Whether a refused export means an `ENVEIL_TOKEN` identity holds only proxy
@@ -1134,19 +1356,24 @@ async fn proxy_only(
     client
         .whoami()
         .await
-        .is_ok_and(|whoami| has_proxy_scope(&whoami, project, environment))
+        .is_ok_and(|whoami| is_proxy_only(&whoami, project, environment))
 }
 
-/// Whether `whoami` grants proxy use of `project`/`environment`.
-fn has_proxy_scope(whoami: &client::Whoami, project: &str, environment: &str) -> bool {
-    whoami.scopes.iter().flatten().any(|scope| {
-        scope.project == project
-            && scope
-                .environment
-                .as_deref()
-                .is_none_or(|scoped| scoped == environment)
-            && scope.capability == enveil_core::identity::Capability::Proxy
-    })
+/// The strongest matching grant determines whether the identity is proxy-only.
+fn is_proxy_only(whoami: &client::Whoami, project: &str, environment: &str) -> bool {
+    whoami
+        .scopes
+        .iter()
+        .flatten()
+        .filter(|s| {
+            s.project == project
+                && s.environment
+                    .as_deref()
+                    .is_none_or(|env| env == environment)
+        })
+        .map(|s| s.capability)
+        .max()
+        == Some(enveil_core::identity::Capability::Proxy)
 }
 
 /// `run --proxy`: only placeholders reach this process; the server holds values.
@@ -1155,11 +1382,33 @@ async fn run_proxied(
     project: &str,
     environment: &str,
     argv: &[String],
+    only: &[String],
+    timeout: Option<Duration>,
 ) -> Result<i32> {
-    let secrets = client.proxy_secrets(project, environment).await?;
+    let all_secrets = client.proxy_secrets(project, environment).await?;
+    let (secrets, unselected, allowed_keys) = if only.is_empty() {
+        (all_secrets, Vec::new(), None)
+    } else {
+        let by_key: BTreeMap<String, client::Secret> = all_secrets
+            .into_iter()
+            .map(|s| (s.key.clone(), s))
+            .collect();
+        let all_keys: Vec<String> = by_key.keys().cloned().collect();
+        let selected = run::filter_keys(
+            by_key,
+            only,
+            &format!("proxied secrets of {project}/{environment}"),
+        ).context("Check the key name and its allowed hosts in key settings. Proxy mode skips keys without allowed hosts.")?;
+        let unselected: Vec<String> = all_keys
+            .into_iter()
+            .filter(|k| !selected.contains_key(k))
+            .collect();
+        let allowed: Vec<String> = selected.keys().cloned().collect();
+        (selected.into_values().collect(), unselected, Some(allowed))
+    };
     // The relay asks the client for a token per request, renewing as `send`
     // does, so a child that outlives the access token keeps working.
-    let remote = client.remote_proxy(project, environment)?;
+    let remote = client.remote_proxy(project, environment, allowed_keys)?;
     let mut env = BTreeMap::new();
     let mut hosts = std::collections::HashSet::new();
     for entry in secrets {
@@ -1201,8 +1450,12 @@ async fn run_proxied(
 
     let (program, args) = argv.split_first().expect("clap requires at least one");
     let proxy_url = format!("http://{addr}");
-    let mut command = tokio::process::Command::new(program);
-    command.args(args).envs(&env).env_remove("ENVEIL_TOKEN");
+    let mut command = std::process::Command::new(program);
+    command.args(args);
+    for key in &unselected {
+        command.env_remove(key);
+    }
+    command.envs(&env).env_remove("ENVEIL_TOKEN");
     for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
         command.env(name, &proxy_url);
     }
@@ -1234,65 +1487,9 @@ async fn run_proxied(
         command.env(name, &bundle);
     }
 
-    let result = async {
-        let mut child = command
-            .spawn()
-            .with_context(|| format!("running {program}"))?;
-        let status = wait_forwarding_signals(&mut child).await?;
-        Ok(exit_code(status))
-    }
-    .await;
+    let result = run::run_supervised(command, program.clone(), timeout, || {}).await;
     proxy.abort();
     result
-}
-
-/// Wait for the child. This process can no longer `exec` into the command, so
-/// it has to stay alive through signals meant for the command.
-///
-/// Ctrl-C reaches the child already: the terminal sends SIGINT to the whole
-/// foreground process group, and forwarding it would deliver a second one,
-/// which some programs treat as "quit now". So SIGINT is only survived here.
-/// SIGTERM is sent to one pid, so that one is passed on.
-#[cfg(unix)]
-async fn wait_forwarding_signals(
-    child: &mut tokio::process::Child,
-) -> Result<std::process::ExitStatus> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    loop {
-        tokio::select! {
-            status = child.wait() => return Ok(status?),
-            _ = interrupt.recv() => {}
-            _ = terminate.recv() => {
-                if let Some(pid) = child.id() {
-                    // SAFETY: kill(2) with a pid we spawned and have not reaped.
-                    unsafe {
-                        libc::kill(pid as libc::pid_t, libc::SIGTERM);
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[cfg(not(unix))]
-async fn wait_forwarding_signals(
-    child: &mut tokio::process::Child,
-) -> Result<std::process::ExitStatus> {
-    Ok(child.wait().await?)
-}
-
-/// The exit code a shell would report: a signal death is 128 + the signal.
-fn exit_code(status: std::process::ExitStatus) -> i32 {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(signal) = status.signal() {
-            return 128 + signal;
-        }
-    }
-    status.code().unwrap_or(1)
 }
 
 /// One `KEY=` line per distinct key, sorted, so the file diffs cleanly.
@@ -1463,38 +1660,40 @@ fn parse_expiry(input: &str, now: DateTime<Utc>) -> Result<DateTime<Utc>, String
 }
 
 /// Read a secret value from a hidden prompt, or from stdin when it is piped.
-fn read_value(key: &str) -> Result<String> {
+fn read_value(key: &str) -> Result<Zeroizing<String>> {
     use std::io::{IsTerminal, Read};
     if std::io::stdin().is_terminal() {
-        return rpassword::prompt_password(format!("{key}: ")).context("reading the value");
+        return Ok(Zeroizing::new(
+            rpassword::prompt_password(format!("{key}: ")).context("reading the value")?,
+        ));
     }
-    let mut value = String::new();
+    let mut value = Zeroizing::new(String::new());
     std::io::stdin().read_to_string(&mut value)?;
     // `echo value | enveil set KEY` adds a newline nobody meant to store.
-    Ok(value.strip_suffix('\n').unwrap_or(&value).to_string())
+    if value.ends_with('\n') {
+        value.pop();
+    }
+    Ok(value)
 }
 
-/// Write a file only its owner can read. The mode is set when the file is
-/// created, so the contents are never readable by others, even briefly.
-#[cfg(unix)]
+/// Write a file atomically so only its owner can read it, and a crash or
+/// concurrent writer never leaves a truncated file behind.
 fn write_private(path: &std::path::Path, contents: &str) -> Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    // An existing file keeps its old mode through `open`; tighten it first.
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.write_all(contents.as_bytes())?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn write_private(path: &std::path::Path, contents: &str) -> Result<()> {
-    std::fs::write(path, contents)?;
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    tmp.write_all(contents.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
 
@@ -1528,7 +1727,7 @@ fn warn_if_unignored(written: &std::path::Path, config_path: &std::path::Path) {
 mod tests {
     use super::{
         AGENT_NOTES, HostsJson, LinkSource, append_agent_notes, budget_arg, failure_code,
-        has_proxy_scope, import_target, is_template, link_source_arg, parse_expiry,
+        import_target, is_proxy_only, is_template, link_source_arg, parse_expiry,
         render_environment, render_example, render_whoami, write_private,
     };
     use crate::client::{ApiError, Environment, Whoami};
@@ -1603,18 +1802,24 @@ mod tests {
         let dev = whoami(serde_json::json!([
             { "project": "acme", "environment": "dev", "capability": "proxy" }
         ]));
-        assert!(has_proxy_scope(&dev, "acme", "dev"));
-        assert!(!has_proxy_scope(&dev, "acme", "prod"));
-        assert!(!has_proxy_scope(&dev, "other", "dev"));
+        assert!(is_proxy_only(&dev, "acme", "dev"));
+        assert!(!is_proxy_only(&dev, "acme", "prod"));
+        assert!(!is_proxy_only(&dev, "other", "dev"));
         let all = whoami(serde_json::json!([
             { "project": "acme", "environment": null, "capability": "proxy" }
         ]));
-        assert!(has_proxy_scope(&all, "acme", "prod"));
+        assert!(is_proxy_only(&all, "acme", "prod"));
         let read = whoami(serde_json::json!([
             { "project": "acme", "environment": "dev", "capability": "read" }
         ]));
-        assert!(!has_proxy_scope(&read, "acme", "dev"));
-        assert!(!has_proxy_scope(
+        let mixed = whoami(serde_json::json!([
+            { "project": "acme", "environment": null, "capability": "proxy" },
+            { "project": "acme", "environment": "prod", "capability": "read" }
+        ]));
+        assert!(is_proxy_only(&mixed, "acme", "dev"));
+        assert!(!is_proxy_only(&mixed, "acme", "prod"));
+        assert!(!is_proxy_only(&read, "acme", "dev"));
+        assert!(!is_proxy_only(
             &whoami(serde_json::Value::Null),
             "acme",
             "dev"

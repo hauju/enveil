@@ -176,6 +176,16 @@ struct VersionBody {
     version: i32,
 }
 
+#[derive(Serialize)]
+struct DeletedSecretBody {
+    key: String,
+    version: i32,
+    deleted_at: String,
+    purge_at: String,
+    actor_kind: Option<String>,
+    actor_id: Option<String>,
+}
+
 /// The token API's `whoami`, carrying what the MCP tool of that name says.
 #[derive(Serialize)]
 struct WhoamiBody {
@@ -261,6 +271,10 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
             get(list_secrets),
         )
         .route(
+            "/api/v1/projects/{project}/environments/{environment}/deleted",
+            get(list_deleted_secrets),
+        )
+        .route(
             "/api/v1/projects/{project}/environments/{environment}/export",
             get(export_environment),
         )
@@ -299,6 +313,10 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
         .route(
             "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/rollback",
             axum::routing::post(rollback_secret),
+        )
+        .route(
+            "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/undelete",
+            axum::routing::post(undelete_secret),
         )
         .layer(axum::middleware::from_fn(ip_rate_limit))
         .layer(axum::Extension(limiter))
@@ -1104,7 +1122,15 @@ async fn delete_secret(
     )
     .await
     {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => StatusCode::NO_CONTENT.into_response(),
+        Ok(true) => (
+            StatusCode::NO_CONTENT,
+            [(
+                "x-enveil-soft-delete-days",
+                secret::SOFT_DELETE_RETENTION_DAYS.to_string(),
+            )],
+        )
+            .into_response(),
         Err(error) => fail(error),
     }
 }
@@ -1226,6 +1252,87 @@ async fn rollback_secret(
         environment.id,
         &key,
         body.version,
+        ip.as_deref(),
+    )
+    .await
+    {
+        Ok(version) => Json(VersionBody { version }).into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+/// Recently deleted secrets in one environment. Metadata only; discloses nothing.
+async fn list_deleted_secrets(
+    State(state): State<AppState>,
+    Path((project_slug, environment_slug)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let (project, environment) = match access::environment_for(
+        &state.db,
+        &caller,
+        &project_slug,
+        &environment_slug,
+        Capability::Read,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => return fail(error),
+    };
+
+    match secret::deleted(&state.db, caller.org(), project.id, Some(environment.id)).await {
+        Ok(list) => Json(
+            list.into_iter()
+                .map(|d| DeletedSecretBody {
+                    key: d.key,
+                    version: d.version,
+                    deleted_at: d.deleted_at.to_rfc3339(),
+                    purge_at: d.purge_at.to_rfc3339(),
+                    actor_kind: d.deleted_by.map(|p| p.kind_str().to_string()),
+                    actor_id: d.deleted_by.map(|p| p.id().to_string()),
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+/// Restore a soft-deleted secret in one environment. Needs Write; discloses nothing.
+async fn undelete_secret(
+    State(state): State<AppState>,
+    Path((project_slug, environment_slug, key)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let (project, environment) = match access::environment_for(
+        &state.db,
+        &caller,
+        &project_slug,
+        &environment_slug,
+        Capability::Write,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(error) => return fail(error),
+    };
+
+    let ip = source_ip(&headers, state.config.trust_proxy_headers);
+    match secret::undelete(
+        &state.db,
+        caller.org(),
+        caller.principal(),
+        project.id,
+        environment.id,
+        &key,
         ip.as_deref(),
     )
     .await

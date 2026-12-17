@@ -21,6 +21,8 @@ pub enum AuditAction {
     SecretCreated,
     SecretUpdated,
     SecretDeleted,
+    /// A soft-deleted secret was restored before its retention window elapsed.
+    SecretRestored,
     /// The hosts a secret may be sent to through the proxy changed. Recorded
     /// because adding a host widens where a credential can go.
     SecretProxyHostsChanged,
@@ -77,6 +79,7 @@ impl AuditAction {
             Self::SecretCreated => "secret_created",
             Self::SecretUpdated => "secret_updated",
             Self::SecretDeleted => "secret_deleted",
+            Self::SecretRestored => "secret_restored",
             Self::SecretProxyHostsChanged => "secret_proxy_hosts_changed",
             Self::SecretExpiryChanged => "secret_expiry_changed",
             Self::SecretProxyApprovalChanged => "secret_proxy_approval_changed",
@@ -108,6 +111,7 @@ impl AuditAction {
             "secret_created" => Self::SecretCreated,
             "secret_updated" => Self::SecretUpdated,
             "secret_deleted" => Self::SecretDeleted,
+            "secret_restored" => Self::SecretRestored,
             "secret_proxy_hosts_changed" => Self::SecretProxyHostsChanged,
             "secret_expiry_changed" => Self::SecretExpiryChanged,
             "secret_proxy_approval_changed" => Self::SecretProxyApprovalChanged,
@@ -175,6 +179,7 @@ mod tests {
             AuditAction::SecretCreated,
             AuditAction::SecretUpdated,
             AuditAction::SecretDeleted,
+            AuditAction::SecretRestored,
             AuditAction::SecretProxyHostsChanged,
             AuditAction::SecretExpiryChanged,
             AuditAction::SecretProxyApprovalChanged,

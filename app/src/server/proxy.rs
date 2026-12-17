@@ -143,7 +143,13 @@ pub async fn forward(
     {
         Ok(rules) => rules,
         Err(AppError::ApprovalPending { id, key, host }) => {
-            return approval_pending(&id, &key, &host, &state.config.base_url);
+            return approval_pending(
+                &id,
+                &key,
+                &host,
+                &state.config.base_url,
+                caller.org().org_id(),
+            );
         }
         Err(error) => return fail(error),
     };
@@ -168,11 +174,17 @@ pub async fn forward(
 /// The refusal for a secret that waits for a person. Plain text the agent can
 /// relay as it is. Without the refused marker: renewing the login would not
 /// help, and the relay would send the request twice.
-fn approval_pending(id: &str, key: &str, host: &str, base_url: &str) -> Response {
+fn approval_pending(
+    id: &str,
+    key: &str,
+    host: &str,
+    base_url: &str,
+    org_id: uuid::Uuid,
+) -> Response {
     let mut response = (
         StatusCode::FORBIDDEN,
         format!(
-            "Approval needed to use {key} at {host}: {}/approvals",
+            "Approval needed to use {key} at {host}: {}/approvals?request={id}&organization={org_id}",
             base_url.trim_end_matches('/')
         ),
     )
@@ -314,6 +326,7 @@ mod tests {
                 "authorization".into(),
                 enveil_proxy::relay::placeholder("API_TOKEN", &nonce).into_bytes(),
             )],
+            keys: None,
         };
         // Authorised host, but its private address must never be contacted.
         let request = |meta: &Metadata| {
@@ -480,6 +493,7 @@ mod tests {
                 enveil_proxy::relay::placeholder("API_TOKEN", &nonce).into_bytes(),
             )],
             nonce,
+            keys: None,
         };
 
         let client = reqwest::Client::new();
@@ -568,7 +582,10 @@ mod tests {
         assert_eq!(refused.headers()[APPROVAL_HEADER], id.as_str());
         assert_eq!(
             refused.text().await.unwrap(),
-            "Approval needed to use API_TOKEN at api.example.test: http://localhost:8099/approvals"
+            format!(
+                "Approval needed to use API_TOKEN at api.example.test: http://localhost:8099/approvals?request={id}&organization={}",
+                org.id
+            )
         );
         server.abort();
     }
@@ -635,11 +652,12 @@ mod tests {
             host: "api.example.test".into(),
             method: "GET".into(),
             target: format!("/v1?key={placeholder}"),
-            nonce,
+            nonce: nonce.clone(),
             headers: vec![(
                 "authorization".into(),
                 format!("Bearer {placeholder}").into_bytes(),
             )],
+            keys: None,
         };
         // A whole-host rule keeps its previous header behavior.
         let mut req = meta.request().unwrap();
@@ -755,6 +773,24 @@ mod tests {
         .unwrap();
         assert_eq!(allowed.len(), 1);
         assert_eq!(allowed[0].value, "rotated");
+
+        // An exact route still respects the CLI's --only selection.
+        meta.keys = Some(vec!["UNUSED".into()]);
+        let narrowed = secret::proxy_rules(
+            &db,
+            &ctx,
+            actor,
+            project.id,
+            dev,
+            &TEST_MASTER_KEY,
+            &meta,
+            &req,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(narrowed.is_empty());
+        meta.keys = None;
         secret::set_proxy_hosts(&db, &ctx, actor, project.id, "API_TOKEN", &[], None)
             .await
             .unwrap();

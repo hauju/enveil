@@ -53,6 +53,19 @@ enveil completions fish > ~/.config/fish/completions/enveil.fish
 ```
 
 ```sh
+enveil setup --server https://enveil.example  # guided login, project selection and optional import
+enveil doctor                                # verify the target, identity and visible key counts
+enveil diff dev prod                         # compare key names only, - dev only, + prod only
+```
+
+Setup asks before comparing each local file with stored values and again before
+applying changes. It leaves an existing project configuration in place.
+`doctor` and `diff` also accept `--json`. A proxy-only identity can use `doctor`
+to check its proxy keys. Comparing environments requires read access to both.
+
+### Manual setup and everyday use
+
+```sh
 enveil init --project acme-api --environment dev --server https://enveil.example
 enveil login                         # browser sign-in; token goes to the OS keychain,
                                      # renews itself while used, 90 unused days end it

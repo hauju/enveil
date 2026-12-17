@@ -55,21 +55,36 @@ pub struct ExpiryNotice {
 /// and goes straight to the expired notice; warning that something "expires
 /// soon" after it has expired would be wrong.
 pub async fn expiry_due(db: &Database) -> Result<Vec<ExpiryNotice>, AppError> {
-    let rows = sqlx::query!(
-        r#"SELECT s.id, s.key, s.expires_at as "expires_at!: Ts",
-                  p.id as project_id, p.org_id, p.name as project_name, p.slug as project_slug,
-                  (CASE WHEN s.expires_at <= NOW() THEN $3::SMALLINT ELSE $2::SMALLINT END) as "stage!"
-           FROM secrets s
-           JOIN projects p ON p.id = s.project_id
-           WHERE (s.expires_at <= NOW() AND s.expiry_notified_stage < $3)
-              OR (s.expires_at > NOW()
-                  AND s.expires_at <= NOW() + make_interval(days => $1)
-                  AND s.expiry_notified_stage < $2)
-           ORDER BY p.id, s.expires_at <= NOW(), s.key"#,
-        EXPIRY_WARNING_DAYS,
-        STAGE_WARNED,
-        STAGE_EXPIRED
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: Uuid,
+        key: String,
+        expires_at: Ts,
+        project_id: Uuid,
+        org_id: Uuid,
+        project_name: String,
+        project_slug: String,
+        stage: i16,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT s.id, s.key, s.expires_at,
+                p.id AS project_id, p.org_id, p.name AS project_name, p.slug AS project_slug,
+                (CASE WHEN s.expires_at <= NOW() THEN $3::SMALLINT ELSE $2::SMALLINT END) AS stage
+         FROM secrets s
+         JOIN projects p ON p.id = s.project_id
+         WHERE EXISTS (
+             SELECT 1 FROM secret_values v
+             WHERE v.secret_id = s.id AND v.deleted_at IS NULL
+         )
+           AND ((s.expires_at <= NOW() AND s.expiry_notified_stage < $3)
+             OR (s.expires_at > NOW()
+                 AND s.expires_at <= NOW() + make_interval(days => $1)
+                 AND s.expiry_notified_stage < $2))
+         ORDER BY p.id, s.expires_at <= NOW(), s.key",
     )
+    .bind(EXPIRY_WARNING_DAYS)
+    .bind(STAGE_WARNED)
+    .bind(STAGE_EXPIRED)
     .fetch_all(&db.pool)
     .await?;
 
