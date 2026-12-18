@@ -49,6 +49,7 @@ Branch on `reason`, never on `error`; the message is for people and may change. 
 | `400` | `validation_failed` | A malformed field: a bad key name, an unknown host, an expiry in the past. |
 | `401` | `unauthorized` | No credential, an invalid or revoked one, or a credential whose scope or role does not allow this action on a project it can see. |
 | `403` | — | The credential is valid but this route is not for it: a machine identity creating projects or identities, or a key without the `api` scope. |
+| `403` | `proxy_host_not_allowed` | The key cannot be used at this destination. Report the key and host to a person and stop. `retryable` is false. |
 | `403` | `proxy_slot_denied` | A proxy placeholder appeared outside its allowed slots. The message names the key, slot and command for a person to review. `retryable` is false. |
 | `403` | `forbidden` | A person with the Member role reading or changing values in a [protected environment](/docs/concepts/projects-and-environments#protected-environments): `Production is protected: only admins can read or change its values`. |
 | `404` | `not_found` | The project, environment, key or version does not exist **or is outside the caller's scope**. |
@@ -287,6 +288,10 @@ curl -X PUT -H "Authorization: Bearer $ENVEIL_TOKEN" -H "Content-Type: applicati
 ```
 
 See [Proxy mode](/docs/concepts/proxy-mode). The relay itself, `GET`/`POST …/environments/{environment}/proxy`, is internal to `enveil run --proxy` and not meant to be called by hand.
+
+On the proxy path, enveil sets `x-enveil-error` to the reason on its own refusals and strips it from upstream responses. The adapter and server both return JSON with `error`, `reason` and `retryable` for host refusals. An unknown key and a disallowed host look the same. A person can check `enveil hosts KEY` before replacing the entire host list.
+
+Approval still returns plain text with `x-enveil-approval` and `x-enveil-error: approval_pending`. Credential renewal still uses `x-enveil-refused` on a 401. Address refusals and upstream connection failures carry `proxy_address_not_allowed` (403) and `bad_gateway` (502) respectively.
 
 ## Versions and rollback
 

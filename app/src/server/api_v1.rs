@@ -245,7 +245,7 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
 
     Router::new()
         .route(
-            "/api/v1/projects/{project}/environments/{environment}/proxy",
+            super::proxy::ROUTE,
             get(super::proxy::manifest).post(super::proxy::forward),
         )
         .route("/api/v1/whoami", get(whoami))

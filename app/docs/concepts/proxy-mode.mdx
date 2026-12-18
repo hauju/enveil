@@ -21,6 +21,8 @@ enveil hosts STRIPE_SECRET_KEY --clear           # stop proxying it
 enveil set STRIPE_SECRET_KEY --hosts api.stripe.com,files.stripe.com
 ```
 
+`enveil hosts KEY` shows the current list. Supplying hosts **replaces the whole list**. Include every trusted host you want to keep. For a link, review the source key.
+
 Changing hosts needs write access to the whole project, and every change is recorded as `secret_proxy_hosts_changed`: adding a host widens where a credential can go.
 
 ## Running with `--proxy`
@@ -63,7 +65,17 @@ A placeholder in any forbidden slot stops the entire request with HTTP 403 and J
 
 **Request bodies are never substituted.** An API that requires a credential in a JSON body cannot use this mechanism.
 
-Plain HTTP requests, and HTTPS requests to hosts on no secret's list, pass through the adapter untouched, placeholders and all.
+### Host refusals
+
+The adapter refuses a placeholder from this run on plain HTTP, on any port other than 443 or at a host outside the startup list. It contacts neither the relay nor the destination. Requests to those destinations without a matching placeholder still pass through. The adapter checks the path, query and headers, including Basic credentials and percent-encoded placeholders.
+
+At a listed host, the server checks **every** placeholder against that key's current hosts. One mismatch stops the whole request before approval, metering, decryption or upstream contact. A removed host and an unknown key get the same response.
+
+Both checks return HTTP 403 with JSON reason `proxy_host_not_allowed` and `retryable: false`. The CLI prints the refusal once per key and host on stderr. Agents should report the key and host and stop. A person can check HTTPS, port 443 and the list with `enveil hosts KEY`. Restart the command after adding a host.
+
+### Identifying proxy errors
+
+Enveil marks its refusals with `x-enveil-error: <reason>`, including `proxy_slot_denied`, `approval_pending`, `read_budget_exceeded`, `proxy_address_not_allowed` and `bad_gateway`. The server and adapter strip this header from upstream responses. Older versions may omit the marker. Upgrade both ends to rely on it.
 
 ### What the server refuses
 
@@ -83,13 +95,13 @@ The enveil server URL must use HTTPS; loopback HTTP is allowed for local develop
 
 ## The local CA
 
-The adapter terminates TLS for allowed hosts, so the child has to trust its certificate authority. The CA lives in `~/.config/enveil/proxy-ca` (or `$XDG_CONFIG_HOME/enveil/proxy-ca`), created on first use, with the key readable only by its owner. The CLI writes a bundle of that CA plus the public roots and points the child at it through:
+The adapter terminates TLS for every HTTPS host reached through it, including hosts outside the list, so the child has to trust its certificate authority. The CA lives in `~/.config/enveil/proxy-ca` (or `$XDG_CONFIG_HOME/enveil/proxy-ca`), created on first use, with the key readable only by its owner. The CLI writes a bundle of that CA plus the public roots and points the child at it through:
 
 `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `DENO_CERT`
 
 It also sets `HTTPS_PROXY`, `HTTP_PROXY` (and the lowercase forms), `NODE_USE_ENV_PROXY=1`, and extends `NO_PROXY` with `localhost,127.0.0.1,::1`, keeping any `NO_PROXY` you had.
 
-Clients must honour these settings. Certificate pinning and non-HTTP protocols do not work through the proxy.
+Clients must honour these settings. Certificate pinning, WebSocket upgrades and non-HTTP protocols do not work through the proxy.
 
 ## Proxy-only identities
 

@@ -29,6 +29,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use crate::ca::Ca;
 use crate::netguard;
+use crate::relay::ERROR_HEADER;
 use crate::rules::{Rule, rewrite};
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
@@ -93,7 +94,7 @@ impl Proxy {
     }
 
     /// Local TLS adapter; only the remote server has secret values. Requests
-    /// to `hosts` on 443 are relayed; everything else passes through untouched.
+    /// to `hosts` on 443 are relayed. Other destinations may not carry placeholders.
     pub async fn bind_remote(
         ca: Arc<Ca>,
         remote: crate::relay::Remote,
@@ -173,7 +174,11 @@ async fn handle(shared: Arc<Shared>, req: Request<Incoming>) -> Result<Response<
             .authority()
             .map(|a| (a.host().to_ascii_lowercase(), a.port_u16().unwrap_or(443)))
         else {
-            return Ok(text(StatusCode::BAD_REQUEST, "CONNECT needs host:port"));
+            return Ok(text(
+                StatusCode::BAD_REQUEST,
+                "validation_failed",
+                "CONNECT needs host:port",
+            ));
         };
         tokio::spawn(async move {
             if let Ok(upgraded) = hyper::upgrade::on(req).await {
@@ -183,11 +188,15 @@ async fn handle(shared: Arc<Shared>, req: Request<Incoming>) -> Result<Response<
         return Ok(Response::new(empty()));
     }
 
-    // Absolute-form plain HTTP is forwarded untouched: a secret never goes
-    // over a connection anyone on the path can read.
+    // Plain HTTP never goes to the relay.
     if req.uri().scheme() == Some(&hyper::http::uri::Scheme::HTTP)
         && let Some(host) = req.uri().host().map(str::to_ascii_lowercase)
     {
+        if let Some((remote, _)) = &shared.remote
+            && let Some(refusal) = remote.refuse_unrelayed(&host, &req)
+        {
+            return Ok(refusal);
+        }
         let port = req.uri().port_u16().unwrap_or(80);
         let (mut parts, body) = req.into_parts();
         parts.uri = origin_form(&parts.uri);
@@ -204,6 +213,7 @@ async fn handle(shared: Arc<Shared>, req: Request<Incoming>) -> Result<Response<
 
     Ok(text(
         StatusCode::BAD_REQUEST,
+        "validation_failed",
         "This is a forward proxy: use CONNECT or an absolute http:// URL",
     ))
 }
@@ -242,6 +252,16 @@ async fn intercept(
     port: u16,
     req: Request<Incoming>,
 ) -> Response<Body> {
+    let relay = match &shared.remote {
+        Some((remote, hosts)) if port == 443 && hosts.contains(host) => Some(remote),
+        Some((remote, _)) => {
+            if let Some(refusal) = remote.refuse_unrelayed(host, &req) {
+                return refusal;
+            }
+            None
+        }
+        None => None,
+    };
     let (mut parts, body) = req.into_parts();
     // Rules are checked against the CONNECT host. A request naming another one
     // would reach an upstream that routes by `Host` (a CDN, a shared ingress)
@@ -258,26 +278,37 @@ async fn intercept(
         .flatten()
         .any(|named| !names_tunnel(named.as_ref(), host, port))
     {
-        return text(StatusCode::BAD_REQUEST, "Host does not match the tunnel");
+        return text(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "Host does not match the tunnel",
+        );
     }
 
     // Only allowed hosts go to the server; with no local rules, the rest pass
     // through below without substitution.
-    if let Some((remote, hosts)) = &shared.remote
-        && port == 443
-        && hosts.contains(host)
-    {
+    if let Some(remote) = relay {
         parts.uri = origin_form(&parts.uri);
         strip_hop_by_hop(&mut parts.headers);
         return remote
             .send(host, Request::from_parts(parts, body))
             .await
-            .unwrap_or_else(|_| text(StatusCode::BAD_GATEWAY, "Server proxy unavailable"));
+            .unwrap_or_else(|_| {
+                text(
+                    StatusCode::BAD_GATEWAY,
+                    "bad_gateway",
+                    "Server proxy unavailable",
+                )
+            });
     }
 
     let target = parts.uri.path_and_query().map_or("/", |p| p.as_str());
     let Ok(out) = rewrite(host, target, &parts.headers, &shared.rules) else {
-        return text(StatusCode::FORBIDDEN, "Injection slot not allowed");
+        return text(
+            StatusCode::FORBIDDEN,
+            "proxy_slot_denied",
+            "Injection slot not allowed",
+        );
     };
 
     for key in out.applied {
@@ -297,7 +328,11 @@ async fn intercept(
     }
 
     let Ok(uri) = out.path_and_query.parse::<Uri>() else {
-        return text(StatusCode::BAD_REQUEST, "Unparseable request target");
+        return text(
+            StatusCode::BAD_REQUEST,
+            "validation_failed",
+            "Unparseable request target",
+        );
     };
     parts.uri = uri;
     parts.headers = out.headers;
@@ -352,13 +387,17 @@ async fn send(
         Ok(response) => {
             let (mut parts, body) = response.into_parts();
             strip_hop_by_hop(&mut parts.headers);
+            parts.headers.remove(ERROR_HEADER);
             Response::from_parts(parts, body.map_err(io::Error::other).boxed_unsync())
         }
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            text(StatusCode::FORBIDDEN, &error.to_string())
-        }
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => text(
+            StatusCode::FORBIDDEN,
+            "proxy_address_not_allowed",
+            &error.to_string(),
+        ),
         Err(error) => text(
             StatusCode::BAD_GATEWAY,
+            "bad_gateway",
             &format!("enveil proxy: {host}: {error}"),
         ),
     }
@@ -407,13 +446,16 @@ fn empty() -> Body {
     Empty::new().map_err(|never| match never {}).boxed_unsync()
 }
 
-fn text(status: StatusCode, message: &str) -> Response<Body> {
+fn text(status: StatusCode, reason: &'static str, message: &str) -> Response<Body> {
     let mut response = Response::new(
         Full::new(Bytes::from(format!("{message}\n")))
             .map_err(|never| match never {})
             .boxed_unsync(),
     );
     *response.status_mut() = status;
+    response
+        .headers_mut()
+        .insert(ERROR_HEADER, HeaderValue::from_static(reason));
     response
 }
 

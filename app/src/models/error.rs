@@ -32,6 +32,9 @@ pub enum AppError {
     #[error("Code invalid or expired. Try again or request a new code.")]
     VerificationRequired,
 
+    #[error("{0}")]
+    ProxyHostNotAllowed(String),
+
     #[error("{key} cannot be injected into {slot}. A person can allow it with: {command}")]
     ProxySlotDenied {
         key: String,
@@ -62,6 +65,7 @@ impl AppError {
             Self::LimitExceeded(_) => "rate_limit_exceeded",
             Self::ReadBudgetExceeded(_) => "read_budget_exceeded",
             Self::VerificationRequired => "verification_required",
+            Self::ProxyHostNotAllowed(_) => "proxy_host_not_allowed",
             Self::ProxySlotDenied { .. } => "proxy_slot_denied",
             Self::ApprovalPending { .. } => "approval_pending",
         }
@@ -85,7 +89,9 @@ impl AppError {
             AppError::NotFound => 404,
             AppError::Validation(_) => 400,
             AppError::Unauthorized => 401,
-            AppError::Forbidden(_) | AppError::ProxySlotDenied { .. } => 403,
+            AppError::Forbidden(_)
+            | AppError::ProxyHostNotAllowed(_)
+            | AppError::ProxySlotDenied { .. } => 403,
             AppError::Conflict(_) => 409,
             AppError::Internal(_) => 500,
             AppError::LimitExceeded(_) | AppError::ReadBudgetExceeded(_) => 429,

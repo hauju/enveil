@@ -2,8 +2,8 @@
 //!
 //! A child process is given a random placeholder instead of a secret, and
 //! sends its requests through this proxy. On a request to one of the secret's
-//! allowed hosts the proxy swaps the placeholder for the value; anywhere else
-//! the placeholder goes out as it is, and is reported. The child can print its
+//! allowed hosts the proxy swaps the placeholder for the value. The CLI
+//! refuses placeholders at other destinations. The child can print its
 //! environment all it likes: what it holds is not the credential.
 //!
 //! The CLI uses the remote relay: its local adapter has no secret values.

@@ -132,6 +132,11 @@ default to `auth` (credential headers including Basic). Check `proxy_slots` with
 **Request bodies are never substituted**, so an API that wants the key in a JSON body won't work this way. Secrets without
 hosts are left out entirely; the command has to get them some other way.
 
+Enveil marks proxy refusals with `x-enveil-error`. On `403 proxy_host_not_allowed`,
+report the key and host to the user and stop. Do not retry, change hosts,
+bypass the proxy or fetch raw credentials. A person can check HTTPS, port 443
+and `enveil hosts KEY`. Supplying hosts replaces the entire list.
+
 A 403 with reason `proxy_slot_denied` means a placeholder was in a forbidden
 slot. Report the key and slot to the user and stop. The suggested `--inject`
 command is for a person to review. Never widen slots, bypass the proxy or
@@ -148,7 +153,8 @@ the user, wait until they say it is approved, then retry. Don't switch approval
 off yourself.
 
 Prefer `--proxy` whenever the project has proxied secrets. The startup lines it
-prints are safe to show. The server audits the method, host, path with placeholders reduced to
+prints are safe to show. The CLI also reports host refusals once per key and
+host. The server audits the method, host, path with placeholders reduced to
 `{KEY}` and no query, and the upstream status when recorded.
 
 `hosts` and `run --proxy` need a server that stores per-secret hosts. If either

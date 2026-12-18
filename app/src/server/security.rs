@@ -213,11 +213,22 @@ pub async fn ip_rate_limit(
         next.run(request).await
     } else {
         tracing::warn!(rate_limit_key = %key, "Rate limit exceeded");
-        (
+        let mut response = (
             StatusCode::TOO_MANY_REQUESTS,
             "Too many requests. Please try again later.",
         )
-            .into_response()
+            .into_response();
+        if request
+            .extensions()
+            .get::<axum::extract::MatchedPath>()
+            .is_some_and(|path| path.as_str() == super::proxy::ROUTE)
+        {
+            response.headers_mut().insert(
+                enveil_proxy::relay::ERROR_HEADER,
+                header::HeaderValue::from_static("rate_limit_exceeded"),
+            );
+        }
+        response
     }
 }
 

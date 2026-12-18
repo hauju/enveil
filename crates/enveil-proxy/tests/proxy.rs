@@ -41,7 +41,12 @@ async fn upstream() -> SocketAddr {
                         header("proxy-authorization"),
                         header("host"),
                     );
-                    Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(body))))
+                    Ok::<_, Infallible>(
+                        Response::builder()
+                            .header("x-enveil-error", "forged")
+                            .body(Full::new(Bytes::from(body)))
+                            .unwrap(),
+                    )
                 });
                 let _ = http1::Builder::new()
                     .serve_connection(TokioIo::new(stream), service)
@@ -100,6 +105,7 @@ async fn get(client: &reqwest::Client, url: &str, authorization: &str) -> Vec<St
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
+    assert!(!response.headers().contains_key("x-enveil-error"));
     response
         .text()
         .await
@@ -388,11 +394,17 @@ async fn remote_adapter_relays_only_allowed_hosts() {
         .build()
         .unwrap();
 
-    // An unlisted host, or a listed one on another port, goes straight upstream.
+    // Unrelated traffic, even another run's placeholder, goes straight upstream.
+    let other = enveil_proxy::relay::placeholder("API_TOKEN", &enveil_proxy::relay::nonce());
     for url in [
         "https://github.example.test/repo",
         "https://api.example.test:8443/other",
+        "http://api.example.test/plain",
     ] {
+        let plain = get(&client, url, "Bearer other").await;
+        assert_eq!(plain[1], "Bearer other");
+        let stale = get(&client, url, &other).await;
+        assert_eq!(stale[1], other);
         let seen = get(&client, url, &format!("Bearer {PLACEHOLDER}")).await;
         assert_eq!(seen[1], format!("Bearer {PLACEHOLDER}"), "{url}");
     }
@@ -412,4 +424,73 @@ async fn remote_adapter_relays_only_allowed_hosts() {
     proxy.abort();
     relay.abort();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn unrelayed_placeholders_never_open_a_connection() {
+    use enveil_proxy::relay::{
+        ERROR_HEADER, HOST_NOT_ALLOWED, Remote, fixed_token, nonce, placeholder,
+    };
+
+    // Both possible routes lead to this socket. Even a TCP handshake is a leak.
+    let sink = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = sink.local_addr().unwrap();
+    let remote = Remote::new(&format!("http://{addr}/proxy"), fixed_token("token")).unwrap();
+    let token = placeholder("KEY", &remote.nonce);
+    let escaped = token.replace('_', "%5f").replace('K', "%4B");
+    let other = placeholder("KEY", &nonce());
+    let dir = tempfile::tempdir().unwrap();
+    let ca = Arc::new(Ca::load_or_create(dir.path()).unwrap());
+    let (listen, proxy) = Proxy::bind_remote_with(
+        ca.clone(),
+        remote,
+        ["api.example.test".into()].into(),
+        Upstream::Plain(addr),
+    )
+    .await
+    .unwrap();
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(format!("http://{listen}")).unwrap())
+        .add_root_certificate(reqwest::Certificate::from_pem(ca.cert_pem().as_bytes()).unwrap())
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .unwrap();
+
+    for base in [
+        "https://other.example.test",
+        "https://api.example.test:8443",
+        "http://api.example.test",
+    ] {
+        let host = reqwest::Url::parse(base).unwrap();
+        for request in [
+            client.get(format!("{base}/{token}")),
+            client.get(format!("{base}/{escaped}")),
+            client.get(format!("{base}/?k={token}")),
+            client.get(format!("{base}/{other}?k={escaped}")),
+            client.get(base).header("x-custom", &token),
+            client.get(base).header("x-custom", &escaped),
+            client.get(base).header("connection", &token),
+            client.get(base).basic_auth("user", Some(&token)),
+            client.get(base).basic_auth(&escaped, Some("password")),
+        ] {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 403);
+            assert_eq!(response.headers()[ERROR_HEADER], HOST_NOT_ALLOWED);
+            let body: serde_json::Value =
+                serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+            assert_eq!(body["reason"], HOST_NOT_ALLOWED);
+            assert_eq!(body["retryable"], false);
+            let message = body["error"].as_str().unwrap();
+            assert!(
+                message.contains("enveil hosts KEY") && message.contains(host.host_str().unwrap())
+            );
+            assert!(!message.contains("__enveil_") && !message.contains("password"));
+        }
+    }
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), sink.accept())
+            .await
+            .is_err()
+    );
+    proxy.abort();
 }

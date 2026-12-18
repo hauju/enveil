@@ -183,7 +183,7 @@ pub fn rewrite(
         for (name, value) in headers.iter_mut() {
             // Basic usernames and other header bytes need not be UTF-8.
             let basic = if name == AUTHORIZATION {
-                basic_auth(value)
+                basic_auth(value.as_bytes())
             } else {
                 None
             };
@@ -244,8 +244,8 @@ pub fn rewrite(
     })
 }
 
-fn basic_auth(header: &HeaderValue) -> Option<(&str, Zeroizing<Vec<u8>>)> {
-    let (scheme, encoded) = header.to_str().ok()?.trim().split_once(' ')?;
+pub(crate) fn basic_auth(header: &[u8]) -> Option<(&str, Zeroizing<Vec<u8>>)> {
+    let (scheme, encoded) = std::str::from_utf8(header).ok()?.trim().split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("basic") {
         return None;
     }

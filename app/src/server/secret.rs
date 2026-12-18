@@ -2102,8 +2102,26 @@ pub async fn proxy_rules(
             linked.push(link);
         }
     }
+    // Only consult the keys already selected for this host. Unknown and
+    // off-host keys get exactly the same answer, even after the last removal.
+    if let Some(key) = enveil_proxy::relay::disallowed_placeholder(
+        &metadata.target,
+        metadata
+            .headers
+            .iter()
+            .map(|(n, v)| (n.as_str(), v.as_slice())),
+        &metadata.nonce,
+        |key| rows.iter().any(|row| row.1 == key),
+    ) {
+        return Err(AppError::ProxyHostNotAllowed(
+            enveil_proxy::relay::host_denied_message(&key, &metadata.host),
+        ));
+    }
     if rows.is_empty() {
-        return Err(AppError::Unauthorized);
+        return Err(AppError::ProxyHostNotAllowed(format!(
+            "No key may be used at {}. Ask a person to review allowed hosts and restart the command.",
+            metadata.host
+        )));
     }
     let mut used = Vec::new();
     for (secret_id, key, proxy_approval, slots, ciphertext, version) in rows {

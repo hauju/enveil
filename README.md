@@ -221,10 +221,17 @@ upgrade keep `header:*,path,query`. Review them with `enveil hosts KEY` and
 narrow them where possible. Links use the source's slots. A forbidden placement
 refuses the whole request with `403 proxy_slot_denied` before approval or use.
 
-Request bodies are unchanged. Plain HTTP requests,
-and HTTPS requests to hosts not on any secret's allowed list, pass through the
-local adapter without injection. Clients must honour the proxy
-and CA settings; certificate pinning and non-HTTP protocols are unsupported.
+The adapter refuses this run's placeholders on plain HTTP, ports other than 443
+and unlisted hosts. Other traffic to those destinations passes through. The
+server also refuses the whole request if any key is unavailable at the host.
+On `403 proxy_host_not_allowed`, report the key and host and stop. A person
+can check `enveil hosts KEY` before replacing the entire list. The CLI warns
+once per key and host. Enveil marks its own refusals with `x-enveil-error`
+and strips that header from upstream responses.
+
+Request bodies are unchanged. The adapter terminates TLS for every HTTPS host
+it handles. Clients must honour the proxy and CA settings. Certificate pinning,
+WebSocket upgrades and non-HTTP protocols are unsupported.
 
 Trust the allowed upstreams: the proxy controls where it sends credentials, but
 cannot prevent an upstream from reflecting a value in a response or storing it.

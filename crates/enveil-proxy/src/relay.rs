@@ -19,6 +19,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::server::strip_hop_by_hop;
 
+pub const ERROR_HEADER: &str = "x-enveil-error";
+pub const HOST_NOT_ALLOWED: &str = "proxy_host_not_allowed";
+
+pub fn host_denied_message(key: &str, host: &str) -> String {
+    format!(
+        "{key} cannot be used at {host}. Use HTTPS on port 443. A person can review `enveil hosts {key}` and keep all trusted hosts when replacing the list, then restart the command."
+    )
+}
+
 pub const METADATA_HEADER: &str = "x-enveil-request";
 
 /// Set by the server on a 401 it gives itself, so the relay can tell its token
@@ -162,6 +171,8 @@ pub struct Remote {
     /// Approval requests already reported, so a retrying agent does not
     /// repeat the notice.
     approvals: Mutex<HashSet<String>>,
+    // The local and remote messages are identical for the same key and host.
+    host_notices: Mutex<HashSet<String>>,
 }
 
 impl Remote {
@@ -185,6 +196,7 @@ impl Remote {
             nonce: nonce(),
             allowed_keys: None,
             approvals: Mutex::new(HashSet::new()),
+            host_notices: Mutex::new(HashSet::new()),
         })
     }
 
@@ -192,6 +204,43 @@ impl Remote {
     pub fn with_allowed_keys(mut self, keys: Vec<String>) -> Self {
         self.allowed_keys = Some(keys);
         self
+    }
+
+    fn notice_host(&self, message: &str) {
+        if self.host_notices.lock().unwrap().insert(message.to_owned()) {
+            eprintln!("enveil: {message}");
+        }
+    }
+
+    /// Check before stripping even hop-by-hop headers or opening a connection.
+    pub(crate) fn refuse_unrelayed<B>(
+        &self,
+        host: &str,
+        req: &Request<B>,
+    ) -> Option<Response<Body>> {
+        let key = disallowed_placeholder(
+            req.uri().path_and_query().map_or("/", |p| p.as_str()),
+            req.headers()
+                .iter()
+                .map(|(n, v)| (n.as_str(), v.as_bytes())),
+            &self.nonce,
+            |_| false,
+        )?;
+        let message = host_denied_message(&key, host);
+        self.notice_host(&message);
+        let json =
+            serde_json::json!({"error": message, "reason": HOST_NOT_ALLOWED, "retryable": false});
+        let body = Full::new(Bytes::from(json.to_string()))
+            .map_err(|never| match never {})
+            .boxed_unsync();
+        Some(
+            Response::builder()
+                .status(403)
+                .header(ERROR_HEADER, HOST_NOT_ALLOWED)
+                .header(hyper::header::CONTENT_TYPE, "application/json")
+                .body(body)
+                .unwrap(),
+        )
     }
 
     pub async fn send<B>(&self, host: &str, req: Request<B>) -> io::Result<Response<Body>>
@@ -219,6 +268,10 @@ impl Remote {
             .boxed_unsync();
             let mut resp = Response::new(body);
             *resp.status_mut() = hyper::StatusCode::FORBIDDEN;
+            resp.headers_mut().insert(
+                ERROR_HEADER,
+                hyper::header::HeaderValue::from_static("proxy_key_not_enabled"),
+            );
             return Ok(resp);
         }
         let meta = Metadata {
@@ -259,21 +312,32 @@ impl Remote {
             .await
     }
 
-    /// Relay the response, and tell the person running the command, once per
-    /// request, when a secret waits for their approval: the agent sees the
-    /// refusal but may not pass it on.
+    /// Buffer only enveil notices. The agent may not pass a refusal on.
     async fn noticed(&self, response: reqwest::Response) -> io::Result<Response<Body>> {
-        let Some(id) = response
+        let host_denied = response.status() == 403
+            && response
+                .headers()
+                .get(ERROR_HEADER)
+                .is_some_and(|v| v == HOST_NOT_ALLOWED);
+        let approval = response
             .headers()
             .get(APPROVAL_HEADER)
             .and_then(|v| v.to_str().ok())
-            .map(str::to_owned)
-        else {
+            .map(str::to_owned);
+        if approval.is_none() && !host_denied {
             return Ok(response_body(response));
-        };
+        }
         let (parts, body) = response_body(response).into_parts();
         let body = body.collect().await?.to_bytes();
-        if self.approvals.lock().unwrap().insert(id) {
+        if host_denied {
+            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&body)
+                && let Some(message) = json["error"].as_str()
+            {
+                self.notice_host(message);
+            }
+        } else if let Some(id) = approval
+            && self.approvals.lock().unwrap().insert(id)
+        {
             eprintln!("enveil: {}", String::from_utf8_lossy(&body).trim());
         }
         let body = Full::new(body)
@@ -353,48 +417,53 @@ fn response_body(response: reqwest::Response) -> Response<Body> {
     out
 }
 
-/// Whether `target` or `headers` (including decoded `Authorization: Basic`)
-/// contains a placeholder `__enveil_<KEY>_<nonce>__` for a key not in `allowed`.
 fn contains_disallowed_placeholder(
     target: &str,
     headers: &[(String, Vec<u8>)],
     nonce: &str,
     allowed: &[String],
 ) -> bool {
-    let suffix = format!("_{nonce}__");
-    let has_forbidden = |text: &str| {
-        let mut rest = text;
-        while let Some(pos) = rest.find("__enveil_") {
-            let after = &rest[pos + "__enveil_".len()..];
-            if let Some(end) = after.find(&suffix) {
-                let key = &after[..end];
-                if !key.is_empty() && !allowed.iter().any(|k| k == key) {
-                    return true;
-                }
-            }
-            rest = after;
-        }
-        false
+    disallowed_placeholder(
+        target,
+        headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_slice())),
+        nonce,
+        |key| allowed.iter().any(|k| k == key),
+    )
+    .is_some()
+}
+
+/// Return only a valid key name, never surrounding header or URL data.
+/// The nonce belongs to this run. Other runs' placeholders are ordinary text.
+pub fn disallowed_placeholder<'a>(
+    target: &str,
+    headers: impl Iterator<Item = (&'a str, &'a [u8])>,
+    nonce: &str,
+    allowed: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let find = |bytes: &[u8]| {
+        let text = percent_encoding::percent_decode(bytes).decode_utf8_lossy();
+        crate::rules::placeholder_keys(&text, nonce)
+            .find(|key| !allowed(key))
+            .map(str::to_owned)
     };
 
-    if has_forbidden(&percent_encoding::percent_decode_str(target).decode_utf8_lossy()) {
-        return true;
+    if let Some(key) = find(target.as_bytes()) {
+        return Some(key);
     }
     for (name, value) in headers {
-        let text = String::from_utf8_lossy(value);
-        if has_forbidden(&text) {
-            return true;
+        if let Some(key) = find(value) {
+            return Some(key);
         }
         if name.eq_ignore_ascii_case("authorization")
-            && let Some((scheme, encoded)) = text.trim().split_once(' ')
-            && scheme.eq_ignore_ascii_case("basic")
-            && let Ok(decoded) = STANDARD.decode(encoded.trim())
-            && has_forbidden(&String::from_utf8_lossy(&decoded))
+            && let Some((_, decoded)) = crate::rules::basic_auth(value)
+            && let Some(key) = find(&decoded)
         {
-            return true;
+            return Some(key);
         }
     }
-    false
+    None
 }
 
 #[cfg(test)]
@@ -685,6 +754,46 @@ mod tests {
         }
         assert_eq!(remote.approvals.lock().unwrap().len(), 1);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn local_and_server_host_refusals_share_one_notice_per_key_and_host() {
+        let remote = Remote::new("https://enveil.test/proxy", fixed_token("token")).unwrap();
+        for (key, host) in [
+            ("A", "one.test"),
+            ("A", "one.test"),
+            ("B", "one.test"),
+            ("A", "two.test"),
+        ] {
+            let req = Request::builder()
+                .header("x-secret", placeholder(key, &remote.nonce))
+                .body(())
+                .unwrap();
+            let refusal = remote.refuse_unrelayed(host, &req).unwrap();
+            let (parts, body) = refusal.into_parts();
+            let bytes = body.collect().await.unwrap().to_bytes();
+            let response = Response::from_parts(parts, bytes.clone());
+            let relayed = remote.noticed(response.into()).await.unwrap();
+            assert_eq!(relayed.headers()[ERROR_HEADER], HOST_NOT_ALLOWED);
+            assert_eq!(
+                relayed.into_body().collect().await.unwrap().to_bytes(),
+                bytes
+            );
+        }
+        assert_eq!(remote.host_notices.lock().unwrap().len(), 3);
+
+        let message = host_denied_message("REMOTE", "one.test");
+        for _ in 0..2 {
+            let response = Response::builder()
+                .status(403)
+                .header(ERROR_HEADER, HOST_NOT_ALLOWED)
+                .body(serde_json::json!({"error": message, "reason": HOST_NOT_ALLOWED, "retryable": false}).to_string())
+                .unwrap();
+            remote.noticed(response.into()).await.unwrap();
+        }
+        let notices = remote.host_notices.lock().unwrap();
+        assert_eq!(notices.len(), 4);
+        assert!(notices.contains(&message));
     }
 
     #[tokio::test]

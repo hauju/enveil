@@ -9,15 +9,40 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use enveil_core::identity::Capability;
-use enveil_proxy::relay::{APPROVAL_HEADER, METADATA_HEADER, Metadata, REFUSED_HEADER};
+use enveil_proxy::relay::{
+    APPROVAL_HEADER, ERROR_HEADER, METADATA_HEADER, Metadata, REFUSED_HEADER,
+};
 
 use super::{
     access,
-    api_v1::{caller, fail, source_ip},
+    api_v1::{caller, source_ip},
     secret,
     state::AppState,
 };
 use crate::models::AppError;
+
+pub(super) const ROUTE: &str = "/api/v1/projects/{project}/environments/{environment}/proxy";
+
+fn marked(mut response: Response, reason: &'static str) -> Response {
+    response
+        .headers_mut()
+        .insert(ERROR_HEADER, HeaderValue::from_static(reason));
+    response
+}
+
+fn fail(error: AppError) -> Response {
+    let reason = error.reason();
+    marked(error.into_response(), reason)
+}
+
+fn credential_error(response: Response) -> Response {
+    let reason = if response.status() == StatusCode::UNAUTHORIZED {
+        "unauthorized"
+    } else {
+        "forbidden"
+    };
+    marked(response, reason)
+}
 
 pub async fn manifest(
     State(state): State<AppState>,
@@ -26,7 +51,7 @@ pub async fn manifest(
 ) -> Response {
     let caller = match caller(&state, &headers).await {
         Ok(caller) => caller,
-        Err(response) => return response,
+        Err(response) => return credential_error(response),
     };
     let (project, environment) = match access::environment_for(
         &state.db,
@@ -90,7 +115,7 @@ pub async fn forward(
             response
                 .headers_mut()
                 .insert(REFUSED_HEADER, HeaderValue::from_static("1"));
-            return response;
+            return credential_error(response);
         }
     };
     let (project, environment) = match access::environment_for(
@@ -172,10 +197,14 @@ async fn relay_response(
             super::audit::upstream_status(db, audit_ids, response.status().as_u16()).await;
             upstream_response(response)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            (StatusCode::FORBIDDEN, "Upstream address is not allowed").into_response()
-        }
-        Err(_) => (StatusCode::BAD_GATEWAY, "Upstream request failed").into_response(),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => marked(
+            (StatusCode::FORBIDDEN, "Upstream address is not allowed").into_response(),
+            "proxy_address_not_allowed",
+        ),
+        Err(_) => marked(
+            (StatusCode::BAD_GATEWAY, "Upstream request failed").into_response(),
+            "bad_gateway",
+        ),
     }
 }
 
@@ -200,7 +229,7 @@ fn approval_pending(
     if let Ok(id) = HeaderValue::from_str(id) {
         response.headers_mut().insert(APPROVAL_HEADER, id);
     }
-    response
+    marked(response, "approval_pending")
 }
 
 /// An upstream's response, relayed back. The server's markers are its own, so
@@ -210,6 +239,7 @@ fn approval_pending(
 fn upstream_response(mut response: axum::http::Response<enveil_proxy::relay::Body>) -> Response {
     response.headers_mut().remove(REFUSED_HEADER);
     response.headers_mut().remove(APPROVAL_HEADER);
+    response.headers_mut().remove(ERROR_HEADER);
     response.map(Body::new)
 }
 
@@ -277,8 +307,8 @@ mod tests {
                 capability: Capability::Proxy,
             }],
             None,
-            None,
-            None,
+            Some(1),
+            Some(1),
         )
         .await
         .unwrap();
@@ -343,9 +373,19 @@ mod tests {
                 .bearer_auth(&minted.token)
                 .header(METADATA_HEADER, meta.encode().unwrap())
         };
-        assert_eq!(request(&meta).send().await.unwrap().status(), 403);
+        let blocked = request(&meta).send().await.unwrap();
+        assert_eq!(blocked.status(), 403);
+        assert_eq!(blocked.headers()[ERROR_HEADER], "proxy_address_not_allowed");
+        // The first use was metered even though netguard blocked the connection.
+        let budget = request(&meta).send().await.unwrap();
+        assert_eq!(budget.status(), 429);
+        assert_eq!(budget.headers()[ERROR_HEADER], "read_budget_exceeded");
+
         meta.host = "not-allowed.example".into();
-        assert!(!request(&meta).send().await.unwrap().status().is_success());
+        let denied = request(&meta).send().await.unwrap();
+        assert_eq!(denied.status(), 403);
+        assert_eq!(denied.headers()[ERROR_HEADER], "proxy_host_not_allowed");
+        assert!(!denied.headers().contains_key(REFUSED_HEADER));
         // Host changes take effect without changing the token or nonce.
         secret::set_proxy_hosts(
             &db,
@@ -368,6 +408,10 @@ mod tests {
                 .unwrap(),
             "[]"
         );
+        meta.host = "localhost".into();
+        let removed = request(&meta).send().await.unwrap();
+        assert_eq!(removed.status(), 403);
+        assert_eq!(removed.headers()[ERROR_HEADER], "proxy_host_not_allowed");
         machine_identity::revoke(&db, &ctx, minted.identity.id)
             .await
             .unwrap();
@@ -383,6 +427,7 @@ mod tests {
         assert_eq!(refused.status(), 401);
         // The relay renews its token on this marker only.
         assert!(refused.headers().contains_key(REFUSED_HEADER));
+        assert_eq!(refused.headers()[ERROR_HEADER], "unauthorized");
         server.abort();
     }
 
@@ -481,6 +526,36 @@ mod tests {
         )
         .await
         .unwrap();
+        // OTHER exists but is not allowed here. An unknown key looks identical.
+        // Neither can trigger an approval or charge for the allowed API_TOKEN.
+        let post = |meta: &Metadata| {
+            reqwest::Client::new()
+                .post(&url)
+                .bearer_auth(&minted.token)
+                .header(METADATA_HEADER, meta.encode().unwrap())
+        };
+        let audit_count = || {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM audit_events").fetch_one(&db.pool)
+        };
+        let before = audit_count().await.unwrap();
+        for key in ["OTHER", "UNKNOWN"] {
+            let placeholder = enveil_proxy::relay::placeholder(key, &meta.nonce);
+            meta.target = format!("/?k={}", placeholder.replace('_', "%5f"));
+            let denied = post(&meta).send().await.unwrap();
+            assert_eq!(denied.status(), 403);
+            assert_eq!(denied.headers()[ERROR_HEADER], "proxy_host_not_allowed");
+            assert!(!denied.headers().contains_key(APPROVAL_HEADER));
+            let body: serde_json::Value = denied.json().await.unwrap();
+            assert_eq!(
+                body,
+                serde_json::json!({
+                    "reason": "proxy_host_not_allowed",
+                    "retryable": false,
+                    "error": enveil_proxy::relay::host_denied_message(key, &meta.host),
+                })
+            );
+        }
+        assert_eq!(audit_count().await.unwrap(), before);
         secret::set_proxy_hosts(
             &db,
             &ctx,
@@ -494,14 +569,9 @@ mod tests {
         .unwrap();
         let other = enveil_proxy::relay::placeholder("OTHER", &meta.nonce);
         meta.target = format!("/?k={}", other.replace('_', "%5f"));
-        let denied = reqwest::Client::new()
-            .post(&url)
-            .bearer_auth(&minted.token)
-            .header(METADATA_HEADER, meta.encode().unwrap())
-            .send()
-            .await
-            .unwrap();
+        let denied = post(&meta).send().await.unwrap();
         assert_eq!(denied.status(), 403);
+        assert_eq!(denied.headers()[ERROR_HEADER], "proxy_slot_denied");
         assert!(!denied.headers().contains_key(APPROVAL_HEADER));
         let body: serde_json::Value = denied.json().await.unwrap();
         assert_eq!(body["reason"], "proxy_slot_denied");
@@ -531,13 +601,7 @@ mod tests {
         assert_eq!(charges, 0);
         meta.target = "/".into();
 
-        let refused = reqwest::Client::new()
-            .post(url)
-            .bearer_auth(&minted.token)
-            .header(METADATA_HEADER, meta.encode().unwrap())
-            .send()
-            .await
-            .unwrap();
+        let refused = post(&meta).send().await.unwrap();
         assert_eq!(refused.status(), 403);
         assert!(!refused.headers().contains_key(REFUSED_HEADER));
         let id: String = sqlx::query_scalar("SELECT id::text FROM proxy_grants")
@@ -545,6 +609,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(refused.headers()[APPROVAL_HEADER], id.as_str());
+        assert_eq!(refused.headers()[ERROR_HEADER], "approval_pending");
         assert_eq!(
             refused.text().await.unwrap(),
             format!(
@@ -582,6 +647,7 @@ mod tests {
         let failure = Err(std::io::ErrorKind::ConnectionRefused.into());
         let response = relay_response(&db, &[id], failure).await;
         assert_eq!(response.status(), 502);
+        assert_eq!(response.headers()[ERROR_HEADER], "bad_gateway");
         assert_eq!(status().await.unwrap(), None);
 
         let upstream = || {
@@ -592,6 +658,7 @@ mod tests {
         };
         let response = relay_response(&db, &[id], upstream()).await;
         assert_eq!(response.status(), 502);
+        assert!(!response.headers().contains_key(ERROR_HEADER));
         assert_eq!(status().await.unwrap(), Some(502));
 
         sqlx::query("DROP TABLE audit_events CASCADE")
@@ -600,6 +667,7 @@ mod tests {
             .unwrap();
         let response = relay_response(&db, &[id], upstream()).await;
         assert_eq!(response.status(), 502);
+        assert!(!response.headers().contains_key(ERROR_HEADER));
     }
 
     #[test]
@@ -608,6 +676,7 @@ mod tests {
             .status(401)
             .header(REFUSED_HEADER, "1")
             .header(APPROVAL_HEADER, "made-up")
+            .header(ERROR_HEADER, "proxy_host_not_allowed")
             .header("www-authenticate", "Bearer")
             .body(enveil_proxy::relay::Body::default())
             .unwrap();
@@ -615,6 +684,7 @@ mod tests {
         assert_eq!(relayed.status(), 401);
         assert!(!relayed.headers().contains_key(REFUSED_HEADER));
         assert!(!relayed.headers().contains_key(APPROVAL_HEADER));
+        assert!(!relayed.headers().contains_key(ERROR_HEADER));
         assert!(relayed.headers().contains_key("www-authenticate"));
     }
 
@@ -756,7 +826,7 @@ mod tests {
         secret::set_proxy_hosts(&db, &ctx, actor, project.id, "API_TOKEN", &[], None)
             .await
             .unwrap();
-        let (rules, _) = secret::proxy_rules(
+        let refused = secret::proxy_rules(
             &db,
             &ctx,
             actor,
@@ -767,8 +837,7 @@ mod tests {
             &req,
             None,
         )
-        .await
-        .unwrap();
-        assert!(rules.is_empty());
+        .await;
+        assert!(matches!(refused, Err(AppError::ProxyHostNotAllowed(_))));
     }
 }
