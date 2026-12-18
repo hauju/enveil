@@ -596,7 +596,13 @@ pub async fn list_versions(
     let project_id = parse_id("project id", &project_id)?;
     let environment_id = parse_id("environment id", &environment_id)?;
     let versions =
-        crate::server::secret::versions(&state.db, &ctx, project_id, environment_id, &key).await?;
+        match crate::server::secret::versions(&state.db, &ctx, project_id, environment_id, &key)
+            .await
+        {
+            // No value in this environment is an empty history, not a failure.
+            Err(AppError::NotFound) => vec![],
+            result => result?,
+        };
     Ok(versions
         .into_iter()
         .map(|v| VersionInfo {

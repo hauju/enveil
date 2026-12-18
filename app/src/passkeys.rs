@@ -167,7 +167,7 @@ pub fn PasskeysCard() -> Element {
                         p { class: "text-sm text-base-content/50", {crate::i18n::tr("No passkeys yet.")} }
                     },
                     Some(Err(e)) => rsx! {
-                        p { class: "text-sm text-error", {crate::i18n::tr("Failed to load passkeys: {e}").replace("{e}", &format!("{e}"))} }
+                        p { class: "text-sm text-error", {crate::i18n::tr("Failed to load passkeys: {e}").replace("{e}", &crate::models::error::error_text(&e))} }
                     },
                     None => rsx! {
                         span { class: "loading loading-spinner loading-sm" }
@@ -197,7 +197,7 @@ fn PasskeyRow(passkey: PasskeySummary, on_removed: EventHandler<()>) -> Element 
         spawn(async move {
             match request_removal_code(id).await {
                 Ok(()) => code_sent.set(true),
-                Err(e) => error.set(Some(e.to_string())),
+                Err(e) => error.set(Some(crate::models::error::error_text(&e))),
             }
             removing.set(false);
         });
@@ -219,7 +219,7 @@ fn PasskeyRow(passkey: PasskeySummary, on_removed: EventHandler<()>) -> Element 
                     on_removed.call(());
                     show_toast("Passkey removed", ToastLevel::Success);
                 }
-                Err(e) => error.set(Some(e.to_string())),
+                Err(e) => error.set(Some(crate::models::error::error_text(&e))),
             }
             removing.set(false);
         });

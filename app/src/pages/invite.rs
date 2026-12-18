@@ -37,7 +37,7 @@ pub fn InvitePage(token: String) -> Element {
         spawn(async move {
             match accept_invite(token).await {
                 Ok(org) => state.set(RedeemState::Joined(org.name)),
-                Err(e) => state.set(RedeemState::Failed(e.to_string())),
+                Err(e) => state.set(RedeemState::Failed(crate::models::error::error_text(&e))),
             }
         });
     });

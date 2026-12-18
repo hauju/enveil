@@ -89,7 +89,7 @@ pub fn Audit(secret_key: String, project: String) -> Element {
                         }
                     }
                 },
-                Some(Err(e)) => rsx! { div { class: "alert alert-error", span { "{e}" } } },
+                Some(Err(e)) => rsx! { div { class: "alert alert-error", span { {crate::models::error::error_text(e)} } } },
                 None => rsx! { div { class: "loading loading-spinner" } },
             }
         }

@@ -95,7 +95,7 @@ pub fn Approvals(request: String, organization: String) -> Element {
                         }
                     }
                 }
-                Some(Err(e)) => rsx! { div { class: "alert alert-error", span { "{e}" } } },
+                Some(Err(e)) => rsx! { div { class: "alert alert-error", span { {crate::models::error::error_text(e)} } } },
                 None => rsx! { div { class: "loading loading-spinner" } },
             }
         }
@@ -137,7 +137,7 @@ fn PendingRow(grant: GrantInfo, on_changed: EventHandler<()>) -> Element {
                     show_toast(state, ToastLevel::Success);
                     on_changed.call(());
                 }
-                Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                Err(e) => show_toast(crate::models::error::error_text(&e), ToastLevel::Error),
             }
             busy.set(false);
         });
@@ -198,7 +198,7 @@ fn ActiveRow(grant: GrantInfo, on_changed: EventHandler<()>) -> Element {
                         show_toast("Approval revoked", ToastLevel::Success);
                         on_changed.call(());
                     }
-                    Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                    Err(e) => show_toast(crate::models::error::error_text(&e), ToastLevel::Error),
                 }
                 busy.set(false);
             });

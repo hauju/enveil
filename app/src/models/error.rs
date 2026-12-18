@@ -115,6 +115,18 @@ impl From<AppError> for ServerFnError {
     }
 }
 
+/// What to show a person when a server function fails. `ServerFnError`'s own
+/// `Display` wraps the message in call details and the debug-printed `details`.
+pub fn error_text(error: &ServerFnError) -> String {
+    match error {
+        ServerFnError::ServerError { message, .. } => message.clone(),
+        ServerFnError::Request(_) => {
+            "Could not reach the server. Check your connection and try again.".to_string()
+        }
+        other => other.to_string(),
+    }
+}
+
 #[cfg(feature = "server")]
 impl axum::response::IntoResponse for AppError {
     fn into_response(self) -> axum::response::Response {
@@ -202,5 +214,12 @@ mod tests {
                 other => panic!("expected a ServerError, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn people_see_the_message_without_the_call_details() {
+        let error = ServerFnError::from(AppError::NotFound);
+        assert!(error.to_string().contains("details"));
+        assert_eq!(error_text(&error), "Not found");
     }
 }

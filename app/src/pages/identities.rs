@@ -74,7 +74,7 @@ pub fn Identities() -> Element {
                         MintForm { projects: list.clone(), on_created: move |_| refresh += 1, on_close: move |_| creating.set(false) }
                     }
                 },
-                Some(Err(e)) => rsx! { div { role: "alert", class: "alert alert-error mb-6", "Could not load projects: {e}" } },
+                Some(Err(e)) => rsx! { div { role: "alert", class: "alert alert-error mb-6", "Could not load projects: " {crate::models::error::error_text(e)} } },
                 None => rsx! { p { role: "status", class: "py-6 text-base-content/70", "Loading projects…" } },
             }
 
@@ -116,7 +116,7 @@ pub fn Identities() -> Element {
                         }
                     }
                 },
-                Some(Err(e)) => rsx! { div { class: "alert alert-error", span { "{e}" } } },
+                Some(Err(e)) => rsx! { div { class: "alert alert-error", span { {crate::models::error::error_text(e)} } } },
                 None => rsx! { div { class: "loading loading-spinner" } },
             }
 
@@ -231,7 +231,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
                     refresh += 1;
                     show_toast("Trust policy created", ToastLevel::Success);
                 }
-                Err(e) => error.set(Some(e.to_string())),
+                Err(e) => error.set(Some(crate::models::error::error_text(&e))),
             }
             creating.set(false);
         });
@@ -351,7 +351,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
                         {crate::i18n::tr("All environments includes current and future environments in this project. Choose one to keep, say, a production sync away from dev.")}
                     }
                     if let Some(Err(e)) = &*environments.read_unchecked() {
-                        p { role: "alert", class: "text-error", "Could not load environments: {e}" }
+                        p { role: "alert", class: "text-error", "Could not load environments: " {crate::models::error::error_text(e)} }
                     }
 
                     if let Some(message) = error() {
@@ -392,7 +392,7 @@ fn TrustPolicies(projects: Vec<ProjectInfo>) -> Element {
                         }
                     }
                 },
-                Some(Err(e)) => rsx! { div { class: "alert alert-error", span { "{e}" } } },
+                Some(Err(e)) => rsx! { div { class: "alert alert-error", span { {crate::models::error::error_text(e)} } } },
                 None => rsx! { div { class: "loading loading-spinner" } },
             }
         }
@@ -426,7 +426,7 @@ fn PolicyRow(
                         );
                         on_deleted.call(());
                     }
-                    Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                    Err(e) => show_toast(crate::models::error::error_text(&e), ToastLevel::Error),
                 }
                 busy.set(false);
             });
@@ -591,7 +591,7 @@ pub(super) fn MintForm(
                     on_created.call(());
                     show_toast("Identity created — copy the token now", ToastLevel::Success);
                 }
-                Err(e) => error.set(Some(e.to_string())),
+                Err(e) => error.set(Some(crate::models::error::error_text(&e))),
             }
             minting.set(false);
         });
@@ -672,7 +672,7 @@ pub(super) fn MintForm(
                         }
                     }
                     if let Some(Err(e)) = &*data {
-                        p { role: "alert", class: "text-error", "Could not load access preview: {e}" }
+                        p { role: "alert", class: "text-error", "Could not load access preview: " {crate::models::error::error_text(e)} }
                     }
                     if let Some((_, envs, secrets)) = loaded && ready {
                         if environment_id() == "*" {
@@ -775,7 +775,7 @@ fn IdentityRow(
                         show_toast(format!("{name} revoked"), ToastLevel::Success);
                         on_revoked.call(());
                     }
-                    Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                    Err(e) => show_toast(crate::models::error::error_text(&e), ToastLevel::Error),
                 }
                 revoking.set(false);
             });

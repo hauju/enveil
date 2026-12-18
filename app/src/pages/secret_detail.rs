@@ -15,8 +15,8 @@ use crate::components::toast::{ToastLevel, show_toast};
 use crate::components::workspace::RevealedValue;
 use crate::routes::Route;
 use crate::secrets::{
-    EnvironmentInfo, VersionInfo, list_environments, list_projects, list_versions, reveal_version,
-    rollback_secret,
+    EnvironmentInfo, VersionInfo, list_environments, list_projects, list_secrets, list_versions,
+    reveal_version, rollback_secret,
 };
 
 #[component]
@@ -56,7 +56,7 @@ pub fn SecretDetail(slug: String, secret: String) -> Element {
                         secret_key: secret.clone(),
                     }
                 },
-                Some(Err(e)) => rsx! { div { class: "alert alert-error", span { "{e}" } } },
+                Some(Err(e)) => rsx! { div { class: "alert alert-error", span { {crate::models::error::error_text(e)} } } },
                 None => rsx! { div { class: "loading loading-spinner" } },
             }
         }
@@ -76,12 +76,34 @@ fn History(project_id: String, project_slug: String, secret_key: String) -> Elem
         }
     });
 
-    use_effect(move || {
-        if let Some(Ok(list)) = &*environments.read()
-            && environment_id.peek().is_empty()
-            && let Some(first) = list.first()
-        {
-            environment_id.set(first.id.clone());
+    let secrets = use_resource({
+        let project_id = project_id.clone();
+        move || {
+            let project_id = project_id.clone();
+            async move { list_secrets(org(), project_id).await }
+        }
+    });
+
+    // Open on an environment that has the key, so a production-only secret
+    // does not start out looking empty.
+    use_effect({
+        let secret_key = secret_key.clone();
+        move || {
+            if let Some(Ok(list)) = &*environments.read()
+                && let Some(secrets) = &*secrets.read()
+                && environment_id.peek().is_empty()
+            {
+                let secret = secrets
+                    .iter()
+                    .flatten()
+                    .find(|secret| secret.key == secret_key);
+                let set = list
+                    .iter()
+                    .find(|e| secret.is_some_and(|s| s.policy_in(&e.id).is_some()));
+                if let Some(environment) = set.or(list.first()) {
+                    environment_id.set(environment.id.clone());
+                }
+            }
         }
     });
 
@@ -183,7 +205,7 @@ pub(super) fn VersionList(
                     }
                 }
             },
-            Some(Err(e)) => rsx! { div { class: "alert alert-error", span { "{e}" } } },
+            Some(Err(e)) => rsx! { div { class: "alert alert-error", span { {crate::models::error::error_text(e)} } } },
             None => rsx! { div { class: "loading loading-spinner" } },
         }
     }
@@ -218,7 +240,7 @@ fn VersionRow(
             spawn(async move {
                 match reveal_version(org(), project_id, environment_id, secret_key, version).await {
                     Ok(value) => revealed.set(Some(value)),
-                    Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                    Err(e) => show_toast(crate::models::error::error_text(&e), ToastLevel::Error),
                 }
                 busy.set(false);
             });
@@ -248,7 +270,7 @@ fn VersionRow(
                         );
                         on_changed.call(());
                     }
-                    Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                    Err(e) => show_toast(crate::models::error::error_text(&e), ToastLevel::Error),
                 }
                 busy.set(false);
             });

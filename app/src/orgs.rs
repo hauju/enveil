@@ -272,7 +272,7 @@ pub fn OrganizationCard() -> Element {
                 match orgs() {
                     None => rsx! { span { class: "loading loading-spinner loading-sm" } },
                     Some(Err(e)) => rsx! {
-                        div { class: "alert alert-error", {crate::i18n::tr("Could not load organizations: {e}").replace("{e}", &format!("{e}"))} }
+                        div { class: "alert alert-error", {crate::i18n::tr("Could not load organizations: {e}").replace("{e}", &crate::models::error::error_text(&e))} }
                     },
                     Some(Ok(list)) => rsx! {
                         OrgSwitcher {
@@ -334,7 +334,7 @@ fn OrgSwitcher(
                     new_name.set(String::new());
                     on_created.call(());
                 }
-                Err(e) => on_error.call(e.to_string()),
+                Err(e) => on_error.call(crate::models::error::error_text(&e)),
             }
             creating.set(false);
         });
@@ -433,7 +433,7 @@ fn MembersPanel(
             }
             match members() {
                 None => rsx! { span { class: "loading loading-spinner loading-sm" } },
-                Some(Err(e)) => rsx! { p { class: "text-sm text-error", "{e}" } },
+                Some(Err(e)) => rsx! { p { class: "text-sm text-error", {crate::models::error::error_text(&e)} } },
                 Some(Ok(list)) => rsx! {
                     div { class: "space-y-2",
                         for member in list {
@@ -508,7 +508,7 @@ fn MemberRow(
             spawn(async move {
                 match remove_member(org_id, user_id).await {
                     Ok(()) => on_changed.call(()),
-                    Err(e) => on_error.call(e.to_string()),
+                    Err(e) => on_error.call(crate::models::error::error_text(&e)),
                 }
             });
         }
@@ -526,7 +526,7 @@ fn MemberRow(
             spawn(async move {
                 match set_member_role(org_id, user_id, role).await {
                     Ok(()) => on_changed.call(()),
-                    Err(e) => on_error.call(e.to_string()),
+                    Err(e) => on_error.call(crate::models::error::error_text(&e)),
                 }
             });
         }
@@ -589,7 +589,7 @@ fn InviteForm(
                     email.set(String::new());
                     on_sent.call(());
                 }
-                Err(e) => on_error.call(e.to_string()),
+                Err(e) => on_error.call(crate::models::error::error_text(&e)),
             }
             sending.set(false);
         });
@@ -634,7 +634,7 @@ fn RevokeInviteButton(
         spawn(async move {
             match revoke_invite(org_id, invite_id).await {
                 Ok(()) => on_revoked.call(()),
-                Err(e) => on_error.call(e.to_string()),
+                Err(e) => on_error.call(crate::models::error::error_text(&e)),
             }
         });
     };

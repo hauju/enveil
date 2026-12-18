@@ -48,7 +48,7 @@ pub fn DevicePage(user_code: String) -> Element {
         spawn(async move {
             match lookup_device_code(code()).await {
                 Ok(info) => step.set(Step::Confirm(info)),
-                Err(e) => error.set(Some(e.to_string())),
+                Err(e) => error.set(Some(crate::models::error::error_text(&e))),
             }
             busy.set(false);
         });
@@ -60,7 +60,7 @@ pub fn DevicePage(user_code: String) -> Element {
         spawn(async move {
             match decide_device_code(info.user_code, approve, org_id()).await {
                 Ok(()) => step.set(Step::Done { approved: approve }),
-                Err(e) => error.set(Some(e.to_string())),
+                Err(e) => error.set(Some(crate::models::error::error_text(&e))),
             }
             busy.set(false);
         });

@@ -95,7 +95,7 @@ pub fn Projects() -> Element {
                 },
                 Some(Err(e)) => rsx! {
                     div { role: "alert", class: "alert alert-error",
-                        span { "{e}" }
+                        span { {crate::models::error::error_text(e)} }
                         button { class: "btn btn-sm", onclick: move |_| projects.restart(), "Try again" }
                     }
                 },
@@ -152,7 +152,7 @@ pub(super) fn ProjectCreateForm(
                     );
                     on_created.call(project);
                 }
-                Err(e) => error.set(Some(e.to_string())),
+                Err(e) => error.set(Some(crate::models::error::error_text(&e))),
             }
         });
     };
@@ -245,7 +245,7 @@ pub fn ProjectDetail(slug: String) -> Element {
                     SecretGrid { key: "{project.id}", project: project.clone(), on_renamed: move |_| lookup.restart() }
                 },
                 Some(Err(e)) => rsx! {
-                    div { class: "alert alert-error", span { "{e}" } }
+                    div { class: "alert alert-error", span { {crate::models::error::error_text(e)} } }
                 },
                 None => rsx! { div { class: "loading loading-spinner" } },
             }
@@ -301,7 +301,7 @@ fn ProjectTitle(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
                             on_renamed.call(());
                         }
                     }
-                    Err(e) => error.set(Some(e.to_string())),
+                    Err(e) => error.set(Some(crate::models::error::error_text(&e))),
                 }
                 busy.set(false);
             });
@@ -501,7 +501,7 @@ fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
         }
 
         match (&*environments.read(), &*secrets.read()) {
-            (Some(Err(e)), _) | (_, Some(Err(e))) => rsx! { div { role: "alert", class: "alert alert-error", "Could not load secrets: {e}" } },
+            (Some(Err(e)), _) | (_, Some(Err(e))) => rsx! { div { role: "alert", class: "alert alert-error", "Could not load secrets: " {crate::models::error::error_text(e)} } },
             (Some(Ok(_)), Some(Ok(list))) if list.is_empty() => rsx! {
                 section { class: "card bg-base-200 border border-base-300",
                     div { class: "card-body",
@@ -641,7 +641,7 @@ fn RecentlyDeleted(
                                                 show_toast(format!("Restored {secret_key} in {env_name}"), ToastLevel::Success);
                                                 on_restored.call(());
                                             }
-                                            Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                                            Err(e) => show_toast(crate::models::error::error_text(&e), ToastLevel::Error),
                                         }
                                         busy.set(None);
                                     });
@@ -738,7 +738,7 @@ fn SecretEditor(
         spawn(async move {
             if let Err(e) = set_secret(org(), project_id.clone(), env, key.clone(), new_value).await
             {
-                error.set(Some(e.to_string()));
+                error.set(Some(crate::models::error::error_text(&e)));
                 saving.set(false);
                 return;
             }
@@ -753,7 +753,10 @@ fn SecretEditor(
                 .await
             {
                 show_toast(
-                    format!("{key} saved, but expiry was not updated. {e}"),
+                    format!(
+                        "{key} saved, but expiry was not updated. {}",
+                        crate::models::error::error_text(&e)
+                    ),
                     ToastLevel::Error,
                 );
             } else {
@@ -922,7 +925,7 @@ fn SecretSettings(
                         show_toast("Secret settings saved", ToastLevel::Success);
                         on_changed.call(());
                     }
-                    Err(e) => error.set(Some(e.to_string())),
+                    Err(e) => error.set(Some(crate::models::error::error_text(&e))),
                 }
                 busy.set(false);
             });
@@ -944,7 +947,7 @@ fn SecretSettings(
                         show_toast(format!("{key} deleted"), ToastLevel::Success);
                         on_changed.call(());
                     }
-                    Err(e) => error.set(Some(e.to_string())),
+                    Err(e) => error.set(Some(crate::models::error::error_text(&e))),
                 }
                 busy.set(false);
             });
@@ -1015,7 +1018,7 @@ fn ProtectionToggle(environment: EnvironmentInfo, on_changed: EventHandler<()>) 
                             show_toast(format!("{name} {state}"), ToastLevel::Success);
                             on_changed.call(());
                         }
-                        Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                        Err(e) => show_toast(crate::models::error::error_text(&e), ToastLevel::Error),
                     }
                     busy.set(false);
                 });
@@ -1050,7 +1053,7 @@ fn RevealButton(
                 spawn(async move {
                     match reveal_secret(org(), project_id, environment_id.clone(), secret_key).await {
                         Ok(value) => revealed.set(Some((environment_id, value))),
-                        Err(e) => show_toast(e.to_string(), ToastLevel::Error),
+                        Err(e) => show_toast(crate::models::error::error_text(&e), ToastLevel::Error),
                     }
                 });
             },

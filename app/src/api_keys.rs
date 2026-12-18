@@ -122,7 +122,7 @@ pub fn ApiKeysCard() -> Element {
                     refresh += 1;
                     show_toast("New API key created — copy it now", ToastLevel::Success);
                 }
-                Err(e) => error.set(Some(e.to_string())),
+                Err(e) => error.set(Some(crate::models::error::error_text(&e))),
             }
             creating.set(false);
         });
@@ -176,7 +176,7 @@ pub fn ApiKeysCard() -> Element {
                         p { class: "text-sm text-base-content/50", {crate::i18n::tr("No API keys yet.")} }
                     },
                     Some(Err(e)) => rsx! {
-                        p { class: "text-sm text-error", {crate::i18n::tr("Failed to load keys: {e}").replace("{e}", &format!("{e}"))} }
+                        p { class: "text-sm text-error", {crate::i18n::tr("Failed to load keys: {e}").replace("{e}", &crate::models::error::error_text(&e))} }
                     },
                     None => rsx! {
                         span { class: "loading loading-spinner loading-sm" }

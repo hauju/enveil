@@ -145,7 +145,7 @@ pub fn WaitlistForm() -> Element {
 
             match join_waitlist(value, token).await {
                 Ok(()) => joined.set(true),
-                Err(e) => error.set(Some(e.to_string())),
+                Err(e) => error.set(Some(crate::models::error::error_text(&e))),
             }
             pending.set(false);
         });
