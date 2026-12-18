@@ -523,7 +523,9 @@ pub async fn set_secret(
 }
 
 /// Change where the proxy may send and inject a secret, all or nothing.
-#[post("/api/secrets/proxy-settings", session: auth::UserSession)]
+///
+/// Not `proxy-settings`: v0.5.1 serves that, ignores `slots` and reports success.
+#[post("/api/secrets/proxy-policy", session: auth::UserSession)]
 pub async fn set_proxy_settings(
     org_id: Option<String>,
     project_id: String,

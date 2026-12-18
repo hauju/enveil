@@ -97,10 +97,14 @@ fn History(project_id: String, project_slug: String, secret_key: String) -> Elem
                     .iter()
                     .flatten()
                     .find(|secret| secret.key == secret_key);
-                let set = list
+                // A link has no history of its own, so a local value comes first.
+                let local = list
+                    .iter()
+                    .find(|e| secret.is_some_and(|s| s.set_in.contains(&e.id)));
+                let linked = list
                     .iter()
                     .find(|e| secret.is_some_and(|s| s.policy_in(&e.id).is_some()));
-                if let Some(environment) = set.or(list.first()) {
+                if let Some(environment) = local.or(linked).or(list.first()) {
                     environment_id.set(environment.id.clone());
                 }
             }

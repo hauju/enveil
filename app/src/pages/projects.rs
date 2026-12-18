@@ -942,8 +942,8 @@ pub(crate) fn SecretSettings(
     let mut approval = use_signal(|| stored_approval);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
-    // Hosts, slots, approval: part of a save that failed, so possibly stored
-    // after all. The next save repeats those, and only those.
+    // Hosts, slots, approval: part of a save whose answer never arrived, so
+    // possibly stored. The next save repeats those, and only those.
     let mut unsure = use_signal(|| [false; 3]);
     let save = {
         let project_id = project_id.clone();
@@ -991,7 +991,12 @@ pub(crate) fn SecretSettings(
                         on_changed.call(());
                     }
                     Err(e) => {
-                        unsure.set(sent);
+                        // A refusal is certain: nothing was stored.
+                        let refused = matches!(&e, ServerFnError::ServerError { code, .. }
+                            if (400..500).contains(code));
+                        if !refused {
+                            unsure.set(sent);
+                        }
                         error.set(Some(crate::models::error::error_text(&e)));
                     }
                 }

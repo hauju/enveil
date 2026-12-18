@@ -52,6 +52,9 @@ pub struct Rewritten {
     pub headers: HeaderMap,
     /// Keys whose value was injected.
     pub applied: Vec<String>,
+    /// Keys with a percent-encoded placeholder in an allowed header, which is
+    /// never replaced. Policy still applies to them.
+    pub unchanged: Vec<String>,
     /// Keys whose placeholder was sent to a host not on their list, and left
     /// as it was.
     pub blocked: Vec<String>,
@@ -155,6 +158,7 @@ pub fn rewrite(
     let mut query = query.to_owned();
     let mut headers = headers.clone();
     let mut applied = Vec::new();
+    let mut unchanged = Vec::new();
     let mut blocked = Vec::new();
     for rule in rules {
         let Some((_, nonce)) = rule
@@ -171,6 +175,7 @@ pub fn rewrite(
         };
         let allowed = rule.allows(host);
         let mut seen = false;
+        let mut escaped = false;
         let check = |slot: Slot<'_>| {
             if allowed && !slot.allowed_by(&rule.slots) {
                 return Err(SlotDenied {
@@ -220,6 +225,7 @@ pub fn rewrite(
                 // Headers have no general URL encoding. Check escaped occurrences
                 // against policy but only inject at literal ones.
                 if &input[range.clone()] != rule.placeholder.as_bytes() {
+                    escaped = true;
                     continue;
                 }
                 replaced.extend_from_slice(&input[end..range.start]);
@@ -243,6 +249,9 @@ pub fn rewrite(
             }
         }
 
+        if escaped {
+            unchanged.push(rule.key.clone());
+        }
         if seen {
             if allowed {
                 applied.push(rule.key.clone());
@@ -259,6 +268,7 @@ pub fn rewrite(
         path_and_query: path,
         headers,
         applied,
+        unchanged,
         blocked,
     })
 }
@@ -343,6 +353,7 @@ mod tests {
             let out = rewrite("api.stripe.com", "/", &h, std::slice::from_ref(&r)).unwrap();
             assert_eq!(out.headers, h);
             assert!(out.applied.is_empty());
+            assert_eq!(out.unchanged, ["STRIPE_KEY"]);
         }
     }
 

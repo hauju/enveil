@@ -2119,38 +2119,34 @@ pub async fn purge_deleted(db: &Database) -> Result<u64, AppError> {
     Ok(total)
 }
 
-pub(super) fn slot_denied(
-    denied: enveil_proxy::rules::SlotDenied,
-    source: Option<SecretLink>,
-) -> AppError {
+/// `linked` keys get no command: it would name a source project the caller may
+/// not be able to see.
+pub(super) fn slot_denied(denied: enveil_proxy::rules::SlotDenied, linked: bool) -> AppError {
     let enveil_proxy::rules::SlotDenied {
         key,
         slot,
         mut slots,
     } = denied;
-    let target = match source {
-        Some(link) => format!(
-            "{} -p {} -e {}",
-            link.source_key, link.source_project, link.source_environment
-        ),
-        None => key.clone(),
-    };
-    slots.push(slot.clone());
-    // HTTP field names may contain shell metacharacters, including single quotes.
-    let args = slots.join(",");
-    let args = if args
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"-_:,.".contains(&b))
-    {
-        args
+    let advice = if linked {
+        "The key is linked. A person can review its slots at the source.".into()
+    } else if slot == "header:*" {
+        // A header literally named `*`. As a slot that would mean every header.
+        "Remove that placement.".into()
     } else {
-        format!("'{}'", args.replace('\'', "'\\''"))
+        slots.push(slot.clone());
+        // HTTP field names may contain shell metacharacters, including single quotes.
+        let args = slots.join(",");
+        let args = if args
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_:,.".contains(&b))
+        {
+            args
+        } else {
+            format!("'{}'", args.replace('\'', "'\\''"))
+        };
+        format!("A person can allow it with: enveil hosts {key} --inject {args}")
     };
-    AppError::ProxySlotDenied {
-        key,
-        slot,
-        command: format!("enveil hosts {target} --inject {args}"),
-    }
+    AppError::ProxySlotDenied { key, slot, advice }
 }
 
 /// Decrypt only placeholders used on an allowed host. Host policy and values
@@ -2270,16 +2266,20 @@ pub async fn proxy_rules(
             request.headers(),
             std::slice::from_ref(&rule),
         );
-        if probe.as_ref().is_ok_and(|p| p.applied.is_empty()) {
+        if probe
+            .as_ref()
+            .is_ok_and(|p| p.applied.is_empty() && p.unchanged.is_empty())
+        {
             continue;
         }
         if !permitted {
             return Err(denied());
         }
         // Checked after the route: suggesting wider slots cannot help there.
-        if let Err(denied) = probe {
-            let source = linked.iter().find(|l| l.key == rule.key).map(Link::summary);
-            return Err(slot_denied(denied, source));
+        let probe = probe
+            .map_err(|denied| slot_denied(denied, linked.iter().any(|l| l.key == rule.key)))?;
+        if probe.applied.is_empty() {
+            continue;
         }
         used.push((secret_id, proxy_approval, rule, ciphertext, version));
     }
@@ -2388,6 +2388,20 @@ mod tests {
         let envs = project::environments(db, &ctx, project.id).await.unwrap();
         let dev = envs.iter().find(|e| e.slug == "dev").unwrap().id;
         (ctx, project.id, dev)
+    }
+
+    #[test]
+    fn a_header_named_star_never_suggests_every_header() {
+        let advice = |slot: &str| {
+            let denied = enveil_proxy::rules::SlotDenied {
+                key: "KEY".into(),
+                slot: slot.into(),
+                slots: vec!["auth".into()],
+            };
+            slot_denied(denied, false).to_string()
+        };
+        assert!(advice("query").contains("enveil hosts KEY --inject auth,query"));
+        assert!(!advice("header:*").contains("--inject"));
     }
 
     #[sqlx::test]
@@ -4448,8 +4462,8 @@ mod tests {
         )
         .await;
         assert!(
-            matches!(refused, Err(AppError::ProxySlotDenied { slot, command, .. })
-            if slot == "header:authorization" && command.contains("SMTP_PASSWORD -p shared -e prod --inject query,header:authorization"))
+            matches!(refused, Err(AppError::ProxySlotDenied { slot, advice, .. })
+            if slot == "header:authorization" && advice.contains("linked") && !advice.contains("shared"))
         );
         set_proxy_slots(
             &db,

@@ -197,7 +197,7 @@ pub async fn forward(
         &rules,
     ) {
         Ok(rewritten) => rewritten,
-        Err(denied) => return fail(secret::slot_denied(denied, None)),
+        Err(denied) => return fail(secret::slot_denied(denied, false)),
     };
     let Ok(uri) = rewritten.path_and_query.parse() else {
         return fail(AppError::Validation("Invalid proxy target".into()));
@@ -1031,6 +1031,30 @@ mod tests {
                 Err(AppError::Forbidden(_))
             ));
         }
+        // An encoded placeholder is never replaced, but its route still counts.
+        let literal = std::mem::replace(
+            &mut meta.headers[0].1,
+            placeholder.replace('_', "%5f").into_bytes(),
+        );
+        meta.target = "/v2".into();
+        let request = meta.request().unwrap();
+        assert!(matches!(
+            secret::proxy_rules(
+                &db,
+                &ctx,
+                actor,
+                project.id,
+                dev,
+                &TEST_MASTER_KEY,
+                &meta,
+                &request,
+                None
+            )
+            .await,
+            Err(AppError::Forbidden(_))
+        ));
+        meta.headers[0].1 = literal;
+        meta.target = "/v1".into();
         meta.headers.pop();
         let req = meta.request().unwrap();
         let used: Vec<String> = sqlx::query_scalar(

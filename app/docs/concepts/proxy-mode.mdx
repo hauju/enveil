@@ -86,7 +86,7 @@ enveil hosts KEY --inject query                 # only the query string
 
 Each command replaces the whole list. At least one slot is required. Hop-by-hop headers, `Host` and `Content-Length` are reserved. Only a person with project-wide write access and at least the Member role can change slots. Protected environments require an admin or owner. Changes are recorded as `secret_proxy_slots_changed`. A link uses its source's slots.
 
-A placeholder in any forbidden slot stops the entire request with HTTP 403 and JSON reason `proxy_slot_denied`, even if another placement is allowed. The message names the key and slot. For configurable slots it suggests a command for a person to review. This happens before approval, metering, decryption or upstream contact. The server recognizes percent-encoded placeholders in either URL part and percent-encodes the injected value.
+A placeholder in any forbidden slot stops the entire request with HTTP 403 and JSON reason `proxy_slot_denied`, even if another placement is allowed. The message names the key and slot. For configurable slots it suggests a command for a person to review, or points to the source for a linked key. This happens before approval, metering, decryption or upstream contact. The server recognizes percent-encoded placeholders in either URL part and percent-encodes the injected value.
 
 The adapter and server reject placeholders in hop-by-hop headers, including `Proxy-Authorization` and headers named by `Connection`, even under `header:*`. Remove those placements. No slot can enable them.
 

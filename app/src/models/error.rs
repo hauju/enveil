@@ -35,11 +35,11 @@ pub enum AppError {
     #[error("{0}")]
     ProxyHostNotAllowed(String),
 
-    #[error("{key} cannot be injected into {slot}. A person can allow it with: {command}")]
+    #[error("{key} cannot be injected into {slot}. {advice}")]
     ProxySlotDenied {
         key: String,
         slot: String,
-        command: String,
+        advice: String,
     },
 
     /// A secret needs a person's approval before the proxy injects it for this
