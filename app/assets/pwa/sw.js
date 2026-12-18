@@ -24,8 +24,8 @@ const STATIC_PATHS = new Set([
 function isStaticAsset(pathname) {
   return STATIC_PATHS.has(pathname) || STATIC_PREFIXES.some((p) => pathname.startsWith(p));
 }
-const DEV =
-  self.location.hostname === 'localhost' || self.location.hostname === '127.0.0.1';
+// portless serves dev at https://<name>.localhost
+const DEV = /(^|\.)localhost$|^127\.0\.0\.1$/.test(self.location.hostname);
 
 self.addEventListener('install', () => self.skipWaiting());
 
