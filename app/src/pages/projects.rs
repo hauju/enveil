@@ -700,12 +700,39 @@ fn SecretEditor(
             })
     });
     let mut value = use_signal(String::new);
+    // The stored value, once someone asks to see it. Opening the editor alone
+    // must not read it: every read is in the audit trail.
+    let mut stored = use_signal(|| None::<String>);
     let initial_expiry = use_hook(|| current_expiry(&secrets, &name.peek()));
     let mut expiry = use_signal(|| initial_expiry.clone().unwrap_or_default());
     let mut saving = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let fixed = target.is_some();
     let replacing = target.as_ref().is_some_and(|t| t.replacing);
+    let expiry_changed = expiry() != initial_expiry.clone().unwrap_or_default();
+    // Saving the stored value again would add a version that changes nothing.
+    let value_changed = !value().is_empty() && stored().as_ref() != Some(&value());
+    let show_stored = {
+        let project_id = project_id.clone();
+        move |_| {
+            if !replacing || !value.peek().is_empty() || stored.peek().is_some() {
+                return;
+            }
+            let project_id = project_id.clone();
+            spawn(async move {
+                match reveal_secret(org(), project_id, environment(), name()).await {
+                    Ok(current) => {
+                        // Keep what was typed while it loaded.
+                        if value.peek().is_empty() {
+                            value.set(current.clone());
+                        }
+                        stored.set(Some(current));
+                    }
+                    Err(e) => error.set(Some(crate::models::error::error_text(&e))),
+                }
+            });
+        }
+    };
     let environment_name = environments
         .iter()
         .find(|e| e.id == environment())
@@ -735,7 +762,9 @@ fn SecretEditor(
         saving.set(true);
         error.set(None);
         spawn(async move {
-            if let Err(e) = set_secret(org(), project_id.clone(), env, key.clone(), new_value).await
+            if value_changed
+                && let Err(e) =
+                    set_secret(org(), project_id.clone(), env, key.clone(), new_value).await
             {
                 error.set(Some(crate::models::error::error_text(&e)));
                 saving.set(false);
@@ -751,6 +780,11 @@ fn SecretEditor(
                 )
                 .await
             {
+                if !value_changed {
+                    error.set(Some(crate::models::error::error_text(&e)));
+                    saving.set(false);
+                    return;
+                }
                 show_toast(
                     format!(
                         "{key} saved, but expiry was not updated. {}",
@@ -792,11 +826,13 @@ fn SecretEditor(
             }
             label { r#for: "secret-draft", class: "label-text",
                 if fixed { span { class: "secret-destination", "{environment_name}" } " " }
-                if replacing { "New value" } else { "Secret value" }
+                "Secret value"
             }
             SecretField {
                 id: "secret-draft", value: value(), focus: fixed, disabled: saving(),
-                oninput: move |text| value.set(text),
+                placeholder: if replacing { "Show the current value or type a new one" } else { "" },
+                multiline: stored().is_some_and(|v| v.contains('\n')),
+                oninput: move |text| value.set(text), onshow: show_stored,
             }
             details { class: "secret-expiry",
                 summary {
@@ -811,7 +847,7 @@ fn SecretEditor(
             }
             div { class: "secret-editor-actions",
                 button { r#type: "button", class: "btn btn-ghost", disabled: saving(), onclick: move |_| on_cancel.call(()), "Cancel" }
-                button { r#type: "submit", class: "btn btn-primary", disabled: saving() || value().is_empty() || environment().is_empty(),
+                button { r#type: "submit", class: "btn btn-primary", disabled: saving() || environment().is_empty() || !(value_changed || replacing && expiry_changed),
                     if saving() { "Saving…" } else if fixed { "Save to {environment_name}" } else { "Save secret" }
                 }
             }

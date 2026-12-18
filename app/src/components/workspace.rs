@@ -78,9 +78,22 @@ pub fn SecretField(
     value: String,
     #[props(default)] focus: bool,
     #[props(default)] disabled: bool,
+    #[props(default)] placeholder: String,
+    /// An `input` would strip the line breaks of a key or certificate.
+    #[props(default)]
+    multiline: bool,
     oninput: Option<EventHandler<String>>,
+    /// Called when the value is made visible, to load one that is not here yet.
+    onshow: Option<EventHandler<()>>,
 ) -> Element {
     let mut visible = use_signal(|| false);
+    use_effect(move || {
+        if visible()
+            && let Some(show) = onshow
+        {
+            show.call(());
+        }
+    });
     let action = if visible() {
         "Hide value"
     } else {
@@ -88,18 +101,30 @@ pub fn SecretField(
     };
     rsx! {
         div { class: "secret-field",
-            input {
-                id, class: "input font-mono",
-                r#type: if visible() { "text" } else { "password" },
-                autocomplete: "new-password", spellcheck: "false", autocapitalize: "none", autocorrect: "off",
-                readonly: oninput.is_none(), required: oninput.is_some(), disabled,
-                value: "{value}",
-                onmounted: move |event| async move {
-                    if focus { let _ = event.set_focus(true).await; }
-                },
-                oninput: move |event| {
-                    if let Some(update) = oninput { update.call(event.value()); }
-                },
+            if multiline {
+                textarea {
+                    id, class: "textarea font-mono w-full", rows: "6",
+                    style: if !visible() { "-webkit-text-security: disc" },
+                    autocomplete: "off", spellcheck: "false", autocapitalize: "none",
+                    readonly: oninput.is_none(), disabled, value: "{value}",
+                    oninput: move |event| {
+                        if let Some(update) = oninput { update.call(event.value()); }
+                    },
+                }
+            } else {
+                input {
+                    id, class: "input font-mono", placeholder,
+                    r#type: if visible() { "text" } else { "password" },
+                    autocomplete: "new-password", spellcheck: "false", autocapitalize: "none", autocorrect: "off",
+                    readonly: oninput.is_none(), disabled,
+                    value: "{value}",
+                    onmounted: move |event| async move {
+                        if focus { let _ = event.set_focus(true).await; }
+                    },
+                    oninput: move |event| {
+                        if let Some(update) = oninput { update.call(event.value()); }
+                    },
+                }
             }
             button {
                 r#type: "button", class: "secret-icon", title: action, aria_label: action, disabled,
