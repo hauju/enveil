@@ -25,9 +25,8 @@ use crate::routes::Route;
 use crate::secrets::{
     DeletedSecretInfo, EnvironmentInfo, ProjectInfo, ProjectSummary, SecretInfo, create_project,
     delete_secret, list_deleted_secrets, list_environments, list_projects, list_secrets,
-    project_summaries, rename_project, reveal_secret, set_environment_protected,
-    set_proxy_approval, set_proxy_hosts, set_proxy_slots, set_secret, set_secret_expiry,
-    undelete_secret,
+    project_summaries, rename_project, reveal_secret, set_environment_protected, set_proxy_policy,
+    set_secret, set_secret_expiry, undelete_secret,
 };
 
 #[component]
@@ -872,19 +871,36 @@ mod workspace;
 use workspace::{ConnectCli, InspectSecret, SecretRow};
 
 #[component]
-fn SecretSettings(
+pub(crate) fn SecretSettings(
     project_id: String,
     secret: SecretInfo,
     on_close: EventHandler<()>,
     on_changed: EventHandler<()>,
 ) -> Element {
     let org = use_context::<SelectedOrg>().0;
+    let linked = !secret.links.is_empty();
+    let local = !linked || !secret.set_in.is_empty();
+    let environments = use_resource({
+        let project_id = project_id.clone();
+        move || {
+            let project_id = project_id.clone();
+            async move {
+                if linked {
+                    list_environments(org(), project_id)
+                        .await
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    });
     let stored_hosts = secret.proxy_hosts.join(", ");
     let mut hosts = use_signal(|| stored_hosts.clone());
     let stored_slots = secret.proxy_slots.join(", ");
     let mut slots = use_signal(|| stored_slots.clone());
-    let mut approval = use_signal(|| secret.proxy_approval);
     let stored_approval = secret.proxy_approval;
+    let mut approval = use_signal(|| stored_approval);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let save = {
@@ -897,30 +913,31 @@ fn SecretSettings(
             }
             let project_id = project_id.clone();
             let key = key.clone();
-            let changed_slots =
-                (slots() != stored_slots).then(|| slots().split(',').map(str::to_owned).collect());
-            let hosts_changed = hosts() != stored_hosts;
-            let allowed_hosts = hosts()
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect();
+            // Only what was changed, so a form opened a while ago does not undo
+            // someone else's change. After a failure it is unknown what is
+            // stored, so the retry sends everything.
+            let all = error.peek().is_some();
+            let update = enveil_core::proxy::ProxyPolicyUpdate {
+                hosts: (all || hosts() != stored_hosts).then(|| {
+                    hosts()
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                }),
+                slots: (all || slots() != stored_slots)
+                    .then(|| slots().split(',').map(str::to_owned).collect()),
+                approval: (all || approval() != stored_approval).then_some(approval()),
+            };
+            if update == Default::default() {
+                on_close.call(());
+                return;
+            }
             busy.set(true);
             error.set(None);
             spawn(async move {
-                let mut saved = Ok(());
-                if let Some(slots) = changed_slots {
-                    saved = set_proxy_slots(org(), project_id.clone(), key.clone(), slots).await;
-                }
-                if saved.is_ok() && hosts_changed {
-                    saved = set_proxy_hosts(org(), project_id.clone(), key.clone(), allowed_hosts)
-                        .await;
-                }
-                if saved.is_ok() && approval() != stored_approval {
-                    saved = set_proxy_approval(org(), project_id, key, approval()).await;
-                }
-                match saved {
+                match set_proxy_policy(org(), project_id, key, update).await {
                     Ok(()) => {
                         show_toast("Secret settings saved", ToastLevel::Success);
                         on_changed.call(());
@@ -956,23 +973,49 @@ fn SecretSettings(
     rsx! {
         WorkspacePanel { title: "Settings · {secret.key}", on_close, busy: busy(),
             div { class: "flex flex-col gap-4",
-                form { onsubmit: save,
-                    label { class: "form-control",
-                        span { class: "label-text", "Allowed proxy hosts" }
-                        input { autofocus: true, class: "input font-mono", placeholder: "api.stripe.com, api.example.com", value: "{hosts}", disabled: busy(), oninput: move |e| hosts.set(e.value()), }
+                if linked {
+                    div { class: "text-sm text-base-content/70 space-y-2",
+                        p {
+                            if local { "Settings below apply only to local values. " }
+                            "Change linked settings at the source."
+                        }
+                        for link in &secret.links {
+                            {
+                                let env = environments.read().as_ref()
+                                    .and_then(|envs| envs.iter().find(|e| e.id == link.environment_id))
+                                    .map(|e| e.slug.clone()).unwrap_or_else(|| link.environment_id.clone());
+                                let hosts = if link.proxy_hosts.is_empty() { "no hosts".into() } else { link.proxy_hosts.join(", ") };
+                                let slots = link.proxy_slots.join(", ");
+                                let approval = if link.proxy_approval { "approval required" } else { "no approval required" };
+                                rsx! {
+                                    div { class: "break-all",
+                                        code { "{env} → {link.source}" }
+                                        p { "Hosts · {hosts} / Slots · {slots} / {approval}" }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    p { class: "text-sm text-base-content/70 mt-2", "Hosts that enveil run --proxy may send this secret to. Separate hosts with commas." }
-                    label { class: "form-control mt-3",
-                        span { class: "label-text", "Injection slots" }
-                        input { class: "input font-mono", value: "{slots}", disabled: busy(), oninput: move |e| slots.set(e.value()) }
+                }
+                if local {
+                    form { onsubmit: save,
+                        label { class: "form-control",
+                            span { class: "label-text", "Allowed proxy hosts" }
+                            input { autofocus: true, class: "input font-mono", placeholder: "api.stripe.com, api.example.com", value: "{hosts}", disabled: busy(), oninput: move |e| hosts.set(e.value()), }
+                        }
+                        p { class: "text-sm text-base-content/70 mt-2", "Hosts that enveil run --proxy may send this secret to. Separate hosts with commas." }
+                        label { class: "form-control mt-3",
+                            span { class: "label-text", "Injection slots" }
+                            input { class: "input font-mono", value: "{slots}", disabled: busy(), oninput: move |e| slots.set(e.value()) }
+                        }
+                        p { class: "text-sm text-base-content/70 mt-1", "Separate slots with commas. Use auth for credential headers, header:NAME for one header, header:* for all, path or query." }
+                        label { class: "label cursor-pointer justify-start gap-3 mt-3",
+                            input { r#type: "checkbox", class: "checkbox checkbox-sm", checked: approval(), disabled: busy(), onchange: move |e| approval.set(e.checked()) }
+                            span { class: "label-text", "Require approval for machine identities" }
+                        }
+                        p { class: "text-sm text-base-content/70 mt-1", "Each agent asks once per environment and host; a person approves it under Approvals." }
+                        button { r#type: "submit", class: "btn btn-primary mt-3", disabled: busy(), "Save settings" }
                     }
-                    p { class: "text-sm text-base-content/70 mt-1", "Separate slots with commas. Use auth for credential headers, header:NAME for one header, header:* for all, path or query." }
-                    label { class: "label cursor-pointer justify-start gap-3 mt-3",
-                        input { r#type: "checkbox", class: "checkbox checkbox-sm", checked: approval(), disabled: busy(), onchange: move |e| approval.set(e.checked()) }
-                        span { class: "label-text", "Require approval for machine identities" }
-                    }
-                    p { class: "text-sm text-base-content/70 mt-1", "Each agent asks once per environment and host; a person approves it under Approvals." }
-                    button { r#type: "submit", class: "btn btn-primary mt-3", disabled: busy(), "Save settings" }
                 }
                 div { class: "border-t border-base-300 pt-4",
                     ConfirmAction { label: "Delete secret", disabled: busy(), on_confirm: remove,

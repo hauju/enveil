@@ -220,6 +220,13 @@ Other slots are `header:NAME`, `header:*` and `path`. Keys already proxied at
 upgrade keep `header:*,path,query`. Review them with `enveil hosts KEY` and
 narrow them where possible. Links use the source's slots. A forbidden placement
 refuses the whole request with `403 proxy_slot_denied` before approval or use.
+That includes hop-by-hop headers and fields named by `Connection`. Encoded
+placeholders in headers or Basic credentials are checked but stay unchanged.
+Use literal placeholders there for injection.
+
+`enveil hosts KEY api.example.com --inject auth --approval on` saves all three
+settings together. On older servers a combined change fails without writing.
+Single-field commands still work.
 
 The adapter refuses this run's placeholders on plain HTTP, ports other than 443
 and unlisted hosts. Other traffic to those destinations passes through. The

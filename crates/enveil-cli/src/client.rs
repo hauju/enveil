@@ -451,6 +451,42 @@ impl Client {
         Ok(())
     }
 
+    pub async fn set_proxy_policy(
+        &self,
+        project: &str,
+        key: &str,
+        update: &enveil_core::proxy::ProxyPolicyUpdate,
+    ) -> Result<()> {
+        // Old servers support single fields. Never split a combined save.
+        match (&update.hosts, &update.slots, update.approval) {
+            (Some(hosts), None, None) => return self.set_proxy_hosts(project, key, hosts).await,
+            (None, Some(slots), None) => return self.set_proxy_slots(project, key, slots).await,
+            (None, None, Some(required)) => {
+                return self.set_proxy_approval(project, key, required).await;
+            }
+            _ => {}
+        }
+        let response = self
+            .send(
+                self.http
+                    .put(self.url(&format!(
+                        "/api/v1/projects/{project}/secrets/{key}/proxy-policy"
+                    )))
+                    .json(update),
+            )
+            .await?;
+        if matches!(response.status().as_u16(), 404 | 405)
+            || (response.status().is_success()
+                && response.status() != reqwest::StatusCode::NO_CONTENT)
+        {
+            anyhow::bail!(
+                "Combined proxy changes are unavailable. Check the key and upgrade the enveil server. No individual changes were sent."
+            );
+        }
+        Self::check(response, &format!("setting the proxy policy of {key}")).await?;
+        Ok(())
+    }
+
     pub async fn set_proxy_slots(&self, project: &str, key: &str, slots: &[String]) -> Result<()> {
         let response = self
             .send(

@@ -93,6 +93,49 @@ pub struct LinkInfo {
     pub proxy_slots: Vec<String>,
 }
 
+#[cfg(all(test, feature = "server"))]
+#[test]
+fn settings_show_source_policy_and_only_edit_local_values() {
+    use crate::{orgs::SelectedOrg, pages::projects::SecretSettings};
+
+    fn render(mixed: bool) -> Element {
+        use_context_provider(|| SelectedOrg(Signal::new(None)));
+        let secret = SecretInfo {
+            key: "TOKEN".into(),
+            note: None,
+            expires_at: None,
+            set_in: if mixed { vec!["local".into()] } else { vec![] },
+            proxy_hosts: vec!["local.test".into()],
+            proxy_slots: vec!["auth".into()],
+            proxy_approval: false,
+            links: vec![LinkInfo {
+                environment_id: "prod".into(),
+                source: "shared/live:KEY".into(),
+                proxy_hosts: vec!["source.test".into()],
+                proxy_slots: vec!["query".into()],
+                proxy_approval: true,
+            }],
+        };
+        rsx! { SecretSettings { project_id: "project", secret, on_close: |_| {}, on_changed: |_| {} } }
+    }
+
+    for mixed in [false, true] {
+        let mut dom = VirtualDom::new_with_props(render, mixed);
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        for text in [
+            "shared/live:KEY",
+            "source.test",
+            "query",
+            "approval required",
+        ] {
+            assert!(html.contains(text), "{text} missing from {html}");
+        }
+        assert_eq!(html.contains("local.test"), mixed);
+        assert_eq!(html.contains("Save settings"), mixed);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuditEntry {
     /// "user" or "machine".
@@ -447,69 +490,23 @@ pub async fn set_secret(
     Ok(version)
 }
 
-/// Replace the hosts a secret may be sent to through the proxy.
-#[post("/api/secrets/proxy-hosts", session: auth::UserSession)]
-pub async fn set_proxy_hosts(
+/// Change where the proxy may send and inject a secret, all or nothing.
+#[post("/api/secrets/proxy-policy", session: auth::UserSession)]
+pub async fn set_proxy_policy(
     org_id: Option<String>,
     project_id: String,
     key: String,
-    hosts: Vec<String>,
+    update: enveil_core::proxy::ProxyPolicyUpdate,
 ) -> Result<(), ServerFnError> {
     let (state, ctx) = caller_org(session, org_id).await?;
     let project_id = parse_id("project id", &project_id)?;
-    crate::server::secret::set_proxy_hosts(
+    crate::server::secret::set_proxy_policy(
         &state.db,
         &ctx,
         actor(&ctx),
         project_id,
         &key,
-        &hosts,
-        None,
-    )
-    .await?;
-    Ok(())
-}
-
-/// Require, or stop requiring, approval before the proxy injects a secret for
-/// an agent.
-#[post("/api/secrets/proxy-approval", session: auth::UserSession)]
-pub async fn set_proxy_approval(
-    org_id: Option<String>,
-    project_id: String,
-    key: String,
-    required: bool,
-) -> Result<(), ServerFnError> {
-    let (state, ctx) = caller_org(session, org_id).await?;
-    let project_id = parse_id("project id", &project_id)?;
-    crate::server::secret::set_proxy_approval(
-        &state.db,
-        &ctx,
-        actor(&ctx),
-        project_id,
-        &key,
-        required,
-        None,
-    )
-    .await?;
-    Ok(())
-}
-
-#[post("/api/secrets/proxy-slots", session: auth::UserSession)]
-pub async fn set_proxy_slots(
-    org_id: Option<String>,
-    project_id: String,
-    key: String,
-    slots: Vec<String>,
-) -> Result<(), ServerFnError> {
-    let (state, ctx) = caller_org(session, org_id).await?;
-    let project_id = parse_id("project id", &project_id)?;
-    crate::server::secret::set_proxy_slots(
-        &state.db,
-        &ctx,
-        actor(&ctx),
-        project_id,
-        &key,
-        &slots,
+        update,
         None,
     )
     .await?;

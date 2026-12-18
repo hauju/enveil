@@ -10,7 +10,8 @@ use axum::{
 };
 use enveil_core::identity::Capability;
 use enveil_proxy::relay::{
-    APPROVAL_HEADER, ERROR_HEADER, METADATA_HEADER, Metadata, REFUSED_HEADER,
+    APPROVAL_HEADER, ERROR_HEADER, METADATA_HEADER, Metadata, REFUSED_HEADER, RequestError,
+    SLOT_DENIED,
 };
 
 use super::{
@@ -139,7 +140,17 @@ pub async fn forward(
     };
     let mut request = match metadata.request() {
         Ok(request) => request,
-        Err(_) => return fail(AppError::Validation("Invalid proxy request".into())),
+        Err(RequestError::Invalid) => {
+            return fail(AppError::Validation("Invalid proxy request".into()));
+        }
+        Err(RequestError::ReservedHeader(message)) => {
+            let body =
+                serde_json::json!({"error": message, "reason": SLOT_DENIED, "retryable": false});
+            return marked(
+                (StatusCode::FORBIDDEN, Json(body)).into_response(),
+                SLOT_DENIED,
+            );
+        }
     };
     let ip = source_ip(&headers, state.config.trust_proxy_headers);
     let (rules, audit_ids) = match secret::proxy_rules(
@@ -538,6 +549,26 @@ mod tests {
             sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM audit_events").fetch_one(&db.pool)
         };
         let before = audit_count().await.unwrap();
+        let token = enveil_proxy::relay::placeholder("API_TOKEN", &meta.nonce);
+        for (name, value) in [
+            ("keep-alive", token.clone()),
+            ("x-api-key", token.clone()),
+            ("proxy-authorization", token.clone()),
+            ("origin", token.replace('_', "%5f")),
+        ] {
+            meta.headers
+                .push(("Connection".into(), b"close, X-Api-Key".to_vec()));
+            meta.headers.push((name.into(), value.into_bytes()));
+            let denied = post(&meta).send().await.unwrap();
+            assert_eq!(denied.status(), 403);
+            assert_eq!(
+                denied.headers()[ERROR_HEADER],
+                "proxy_slot_denied",
+                "{name}"
+            );
+            assert!(!denied.headers().contains_key(APPROVAL_HEADER));
+            meta.headers.truncate(1);
+        }
         for key in ["OTHER", "UNKNOWN"] {
             let placeholder = enveil_proxy::relay::placeholder(key, &meta.nonce);
             meta.target = format!("/?k={}", placeholder.replace('_', "%5f"));

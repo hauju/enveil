@@ -279,6 +279,10 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
             get(environment_manifest),
         )
         .route(
+            "/api/v1/projects/{project}/secrets/{key}/proxy-policy",
+            axum::routing::put(set_proxy_policy),
+        )
+        .route(
             "/api/v1/projects/{project}/secrets/{key}/proxy-hosts",
             axum::routing::put(set_proxy_hosts),
         )
@@ -896,108 +900,77 @@ async fn environment_manifest(
     }
 }
 
-/// Replace the hosts a secret may be sent to through the proxy. The list
-/// applies in every environment, so it needs Write on the whole project.
-async fn set_proxy_hosts(
+async fn set_proxy_policy(
     State(state): State<AppState>,
     Path((project_slug, key)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<enveil_core::proxy::ProxyPolicyUpdate>,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let project =
+        match access::project_for(&state.db, &caller, &project_slug, Capability::Write).await {
+            Ok(project) => project,
+            Err(error) => return fail(error),
+        };
+
+    let ip = source_ip(&headers, state.config.trust_proxy_headers);
+    match secret::set_proxy_policy(
+        &state.db,
+        caller.org(),
+        caller.principal(),
+        project.id,
+        &key,
+        body,
+        ip.as_deref(),
+    )
+    .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+// Legacy routes accept only their own field and share the project-wide write check.
+async fn set_proxy_hosts(
+    state: State<AppState>,
+    path: Path<(String, String)>,
     headers: HeaderMap,
     Json(body): Json<ProxyHostsBody>,
 ) -> Response {
-    let caller = match caller(&state, &headers).await {
-        Ok(caller) => caller,
-        Err(response) => return response,
+    let update = enveil_core::proxy::ProxyPolicyUpdate {
+        hosts: Some(body.hosts),
+        ..Default::default()
     };
-    let project =
-        match access::project_for(&state.db, &caller, &project_slug, Capability::Write).await {
-            Ok(project) => project,
-            Err(error) => return fail(error),
-        };
-
-    let ip = source_ip(&headers, state.config.trust_proxy_headers);
-    match secret::set_proxy_hosts(
-        &state.db,
-        caller.org(),
-        caller.principal(),
-        project.id,
-        &key,
-        &body.hosts,
-        ip.as_deref(),
-    )
-    .await
-    {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => fail(error),
-    }
+    set_proxy_policy(state, path, headers, Json(update)).await
 }
 
-/// Require, or stop requiring, approval before the proxy injects a secret for
-/// an agent. Applies in every environment, so it needs Write on the whole
-/// project, like the hosts; the store refuses machine identities outright.
 async fn set_proxy_approval(
-    State(state): State<AppState>,
-    Path((project_slug, key)): Path<(String, String)>,
+    state: State<AppState>,
+    path: Path<(String, String)>,
     headers: HeaderMap,
     Json(body): Json<ProxyApprovalBody>,
 ) -> Response {
-    let caller = match caller(&state, &headers).await {
-        Ok(caller) => caller,
-        Err(response) => return response,
+    let update = enveil_core::proxy::ProxyPolicyUpdate {
+        approval: Some(body.required),
+        ..Default::default()
     };
-    let project =
-        match access::project_for(&state.db, &caller, &project_slug, Capability::Write).await {
-            Ok(project) => project,
-            Err(error) => return fail(error),
-        };
-
-    let ip = source_ip(&headers, state.config.trust_proxy_headers);
-    match secret::set_proxy_approval(
-        &state.db,
-        caller.org(),
-        caller.principal(),
-        project.id,
-        &key,
-        body.required,
-        ip.as_deref(),
-    )
-    .await
-    {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => fail(error),
-    }
+    set_proxy_policy(state, path, headers, Json(update)).await
 }
 
 async fn set_proxy_slots(
-    State(state): State<AppState>,
-    Path((project_slug, key)): Path<(String, String)>,
+    state: State<AppState>,
+    path: Path<(String, String)>,
     headers: HeaderMap,
     Json(body): Json<ProxySlotsBody>,
 ) -> Response {
-    let caller = match caller(&state, &headers).await {
-        Ok(caller) => caller,
-        Err(response) => return response,
+    let update = enveil_core::proxy::ProxyPolicyUpdate {
+        slots: Some(body.slots),
+        ..Default::default()
     };
-    let project =
-        match access::project_for(&state.db, &caller, &project_slug, Capability::Write).await {
-            Ok(project) => project,
-            Err(error) => return fail(error),
-        };
-
-    let ip = source_ip(&headers, state.config.trust_proxy_headers);
-    match secret::set_proxy_slots(
-        &state.db,
-        caller.org(),
-        caller.principal(),
-        project.id,
-        &key,
-        &body.slots,
-        ip.as_deref(),
-    )
-    .await
-    {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => fail(error),
-    }
+    set_proxy_policy(state, path, headers, Json(update)).await
 }
 
 async fn get_secret(

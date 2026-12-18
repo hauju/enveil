@@ -314,6 +314,9 @@ async fn remote_adapter_sends_placeholders_and_streams_without_waiting_for_compl
     let mut response = client
         .post("https://api.example.test/v1/stream")
         .header("authorization", format!("Bearer {placeholder}"))
+        .header("proxy-authorization", "private")
+        .header("connection", "x-remove")
+        .header("x-remove", "private")
         .body("body stays unchanged")
         .send()
         .await
@@ -321,6 +324,10 @@ async fn remote_adapter_sends_placeholders_and_streams_without_waiting_for_compl
     let (meta, body) = received.recv().await.unwrap();
     assert_eq!(meta.host, "api.example.test");
     assert_eq!(meta.target, "/v1/stream");
+    assert!(!meta.headers.iter().any(|(name, _)| matches!(
+        name.as_str(),
+        "proxy-authorization" | "connection" | "x-remove"
+    )));
     assert_eq!(
         meta.request().unwrap().headers()["authorization"],
         format!("Bearer {placeholder}")
@@ -456,6 +463,30 @@ async fn unrelayed_placeholders_never_open_a_connection() {
         .build()
         .unwrap();
 
+    for (name, value) in [
+        ("connection", token.clone()),
+        ("keep-alive", escaped.clone()),
+        ("x-remove", token.clone()),
+        (
+            "proxy-authorization",
+            format!("Basic {}", STANDARD.encode(format!("user:{token}"))),
+        ),
+    ] {
+        let response = client
+            .get("https://api.example.test/")
+            .header("authorization", &token)
+            .header("connection", "keep-alive, X-Remove")
+            .header(name, value)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403, "{name}");
+        assert_eq!(response.headers()[ERROR_HEADER], "proxy_slot_denied");
+        let json: serde_json::Value =
+            serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(json["reason"], "proxy_slot_denied");
+        assert_eq!(json["retryable"], false);
+    }
     for base in [
         "https://other.example.test",
         "https://api.example.test:8443",

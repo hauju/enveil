@@ -72,65 +72,68 @@ pub struct SlotDenied {
     pub slots: Vec<String>,
 }
 
-/// Locate a placeholder even if some or all of its ASCII bytes are escaped.
-/// Keep offsets in the original target so unrelated escapes stay byte-for-byte intact.
-fn url_matches(part: &str, placeholder: &str) -> Vec<std::ops::Range<usize>> {
-    if !part.contains('%') {
-        return part
-            .match_indices(placeholder)
-            .map(|(i, _)| i..i + placeholder.len())
-            .collect();
-    }
-    let mut ranges = Vec::new();
+/// Match once on decoded bytes, keeping the original ranges for substitution.
+/// Bytes outside ASCII cannot belong to a key, including non-UTF-8 Basic data.
+pub(crate) fn placeholder_keys(input: &[u8], nonce: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    let decoded: std::borrow::Cow<[u8]> = percent_encoding::percent_decode(input).into();
+    let prefix = b"__enveil_";
+    let suffix = format!("_{nonce}__");
+    let mut matches = Vec::new();
     let mut end = 0;
-    for (start, _) in part.match_indices(['_', '%']) {
-        if start < end {
+    for (start, candidate) in decoded.windows(prefix.len()).enumerate() {
+        if start < end || candidate != prefix {
             continue;
         }
-        let mut i = start;
-        if placeholder.bytes().all(|byte| {
-            if part.as_bytes().get(i) == Some(&byte) {
-                i += 1;
-            } else if part.as_bytes().get(i) == Some(&b'%')
-                && part
-                    .get(i + 1..i + 3)
-                    .and_then(|hex| u8::from_str_radix(hex, 16).ok())
-                    == Some(byte)
-            {
-                i += 3;
-            } else {
-                return false;
-            }
-            true
-        }) {
-            ranges.push(start..i);
-            end = i;
+        let after = start + prefix.len();
+        let Some(len) = decoded[after..]
+            .windows(suffix.len())
+            .position(|w| w == suffix.as_bytes())
+        else {
+            break;
+        };
+        let Ok(key) = std::str::from_utf8(&decoded[after..after + len]) else {
+            continue;
+        };
+        if key == key.trim() && enveil_core::secret::validate_key(key).is_ok() {
+            end = after + len + suffix.len();
+            matches.push((start..end, key.to_owned()));
         }
     }
-    ranges
-}
 
-/// Only valid keys from this run, never surrounding header or URL data.
-pub(crate) fn placeholder_keys<'a>(text: &'a str, nonce: &str) -> impl Iterator<Item = &'a str> {
-    let suffix = format!("_{nonce}__");
-    text.match_indices("__enveil")
-        .filter_map(move |(start, _)| {
-            let after = text[start..].strip_prefix("__enveil_")?;
-            let (key, _) = after.split_once(&suffix)?;
-            (key == key.trim() && enveil_core::secret::validate_key(key).is_ok()).then_some(key)
-        })
+    // Only percent escapes change offsets. Walk the original once, in match order.
+    if decoded.len() != input.len() && !matches.is_empty() {
+        let mut raw = 0;
+        let mut pos = 0;
+        for (range, _) in &mut matches {
+            for offset in [&mut range.start, &mut range.end] {
+                while pos < *offset {
+                    raw += if input[raw] == b'%'
+                        && input
+                            .get(raw + 1..raw + 3)
+                            .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+                    {
+                        3
+                    } else {
+                        1
+                    };
+                    pos += 1;
+                }
+                *offset = raw;
+            }
+        }
+    }
+    matches
 }
 
 /// Redact before truncating so even a placeholder crossing the limit loses its nonce.
 pub fn audit_path(target: &str, nonce: &str) -> String {
     let original = target.split('?').next().unwrap();
-    let decoded = percent_encoding::percent_decode_str(original).decode_utf8_lossy();
     let mut path = original.to_owned();
-    for key in placeholder_keys(&decoded, nonce) {
-        let token = crate::relay::placeholder(key, nonce);
-        for range in url_matches(&path, &token).into_iter().rev() {
-            path.replace_range(range, &format!("{{{key}}}"));
-        }
+    for (range, key) in placeholder_keys(original.as_bytes(), nonce)
+        .into_iter()
+        .rev()
+    {
+        path.replace_range(range, &format!("{{{key}}}"));
     }
     path.truncate(path.floor_char_boundary(1024));
     path
@@ -151,6 +154,18 @@ pub fn rewrite(
     let mut applied = Vec::new();
     let mut blocked = Vec::new();
     for rule in rules {
+        let Some((_, nonce)) = rule
+            .placeholder
+            .strip_suffix("__")
+            .and_then(|p| p.rsplit_once('_'))
+        else {
+            continue;
+        };
+        let ranges = |bytes: &[u8]| {
+            placeholder_keys(bytes, nonce)
+                .into_iter()
+                .filter_map(|(range, key)| (key == rule.key).then_some(range))
+        };
         let allowed = rule.allows(host);
         let mut seen = false;
         let check = |slot: Slot<'_>| {
@@ -165,8 +180,8 @@ pub fn rewrite(
         };
 
         for (slot, part) in [(Slot::Path, &mut path), (Slot::Query, &mut query)] {
-            let ranges = url_matches(part, &rule.placeholder);
-            if ranges.is_empty() {
+            let mut ranges = ranges(part.as_bytes()).peekable();
+            if ranges.peek().is_none() {
                 continue;
             }
             check(slot)?;
@@ -174,7 +189,7 @@ pub fn rewrite(
             if allowed {
                 let encoded =
                     Zeroizing::new(utf8_percent_encode(&rule.value, COMPONENT).to_string());
-                for range in ranges.into_iter().rev() {
+                for range in ranges.rev() {
                     part.replace_range(range, &encoded);
                 }
             }
@@ -187,30 +202,31 @@ pub fn rewrite(
             } else {
                 None
             };
-            let mut input = match &basic {
+            let input = match &basic {
                 Some((_, raw)) => raw.as_slice(),
                 None => value.as_bytes(),
             };
-            let original_len = input.len();
-            let placeholder = rule.placeholder.as_bytes();
             let mut replaced = Zeroizing::new(Vec::new());
-            while let Some(i) = input
-                .windows(placeholder.len())
-                .position(|w| w == placeholder)
-            {
+            let mut end = 0;
+            for range in ranges(input) {
                 check(Slot::Header(name.as_str()))?;
                 if !allowed {
                     seen = true;
                     break;
                 }
-                replaced.extend_from_slice(&input[..i]);
+                // Headers have no general URL encoding. Check escaped occurrences
+                // against policy but only inject at literal ones.
+                if &input[range.clone()] != rule.placeholder.as_bytes() {
+                    continue;
+                }
+                replaced.extend_from_slice(&input[end..range.start]);
                 replaced.extend_from_slice(rule.value.as_bytes());
-                input = &input[i + placeholder.len()..];
+                end = range.end;
             }
-            if !allowed || input.len() == original_len {
+            if end == 0 {
                 continue;
             }
-            replaced.extend_from_slice(input);
+            replaced.extend_from_slice(&input[end..]);
             if let Some((scheme, _)) = basic {
                 replaced = Zeroizing::new(
                     format!("{scheme} {}", STANDARD.encode(&*replaced)).into_bytes(),
@@ -275,6 +291,50 @@ mod tests {
             map.insert(*name, HeaderValue::from_str(value).unwrap());
         }
         map
+    }
+
+    #[test]
+    fn nested_prefixes_belong_to_one_key_even_after_a_shorter_match() {
+        let nonce = "0123456789abcdef";
+        let outer = crate::relay::placeholder("APP__enveil_TOKEN", nonce);
+        let inner = crate::relay::placeholder("TOKEN", nonce);
+        let target = format!("/{inner}/{outer}");
+        assert_eq!(
+            placeholder_keys(target.as_bytes(), nonce)
+                .into_iter()
+                .map(|(_, key)| key)
+                .collect::<Vec<_>>(),
+            ["TOKEN", "APP__enveil_TOKEN"]
+        );
+        assert_eq!(
+            audit_path(&target.replace('_', "%5f"), nonce),
+            "/{TOKEN}/{APP__enveil_TOKEN}"
+        );
+        let mut r = rule();
+        r.key = "TOKEN".into();
+        r.placeholder = inner;
+        let h = headers(&[("authorization", &outer)]);
+        let out = rewrite("api.stripe.com", "/", &h, &[r]).unwrap();
+        assert_eq!(out.headers, h);
+        assert!(out.applied.is_empty());
+    }
+
+    #[test]
+    fn encoded_header_and_basic_placeholders_are_checked_but_never_injected() {
+        let mut r = rule();
+        let escaped = r.placeholder.replace('_', "%5f");
+        let basic = format!("Basic {}", STANDARD.encode(format!("user:{escaped}")));
+        for (name, value) in [("origin", &escaped), ("authorization", &basic)] {
+            r.slots = vec!["path".into()];
+            let h = headers(&[(name, value)]);
+            let target = format!("/{}", r.placeholder);
+            let result = rewrite("api.stripe.com", &target, &h, std::slice::from_ref(&r));
+            assert_eq!(result.err().unwrap().slot, format!("header:{name}"));
+            r.slots = vec!["header:*".into()];
+            let out = rewrite("api.stripe.com", "/", &h, std::slice::from_ref(&r)).unwrap();
+            assert_eq!(out.headers, h);
+            assert!(out.applied.is_empty());
+        }
     }
 
     #[test]

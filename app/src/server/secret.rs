@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 use enveil_core::audit::AuditAction;
 use enveil_core::identity::{Principal, ReadLimits};
-use enveil_core::proxy::{validate_host, validate_slots};
+use enveil_core::proxy::ProxyPolicyUpdate;
 use enveil_core::secret::{SecretVersion, validate_key};
 use uuid::Uuid;
 
@@ -320,7 +320,7 @@ async fn refuse_linked(
 }
 
 /// Refuse a project-wide setting on a key that is a link wherever it is set:
-/// its proxy hosts, approval and expiry are the source's.
+/// its proxy hosts, slots, approval and expiry are the source's.
 async fn refuse_only_linked(db: &Database, project_id: Uuid, key: &str) -> Result<(), AppError> {
     let only_linked: bool = sqlx::query_scalar(
         r#"SELECT EXISTS (SELECT 1 FROM secret_links l WHERE l.secret_id = s.id)
@@ -334,7 +334,7 @@ async fn refuse_only_linked(db: &Database, project_id: Uuid, key: &str) -> Resul
     .unwrap_or(false);
     if only_linked {
         return Err(AppError::Conflict(format!(
-            "{key} is a link wherever it is set; its proxy hosts, approval and expiry \
+            "{key} is a link wherever it is set; its proxy hosts, slots, approval and expiry \
              follow the source, so change them there"
         )));
     }
@@ -875,10 +875,6 @@ pub async fn manifest(
     Ok(out)
 }
 
-/// Replace the hosts a secret may be sent to through the proxy.
-///
-/// Project-wide, not per environment: the key is the same credential's name
-/// everywhere. Audited because adding a host widens where a value can go.
 pub async fn set_proxy_hosts(
     db: &Database,
     ctx: &OrgContext,
@@ -888,56 +884,22 @@ pub async fn set_proxy_hosts(
     hosts: &[String],
     source_ip: Option<&str>,
 ) -> Result<(), AppError> {
-    ctx.require_role(Role::Member)?;
-    project::get(db, ctx, project_id).await?;
-    require_unprotected(db, ctx, actor, project_id, None).await?;
-    refuse_only_linked(db, project_id, key).await?;
-
-    let mut clean: Vec<String> = Vec::with_capacity(hosts.len());
-    for host in hosts {
-        let host = validate_host(host).map_err(|e| AppError::Validation(e.to_string()))?;
-        if !clean.contains(&host) {
-            clean.push(host);
-        }
-    }
-
-    let updated = sqlx::query!(
-        r#"UPDATE secrets SET proxy_hosts = $1, updated_at = NOW()
-           WHERE project_id = $2 AND key = $3"#,
-        &clean,
-        project_id,
-        key
-    )
-    .execute(&db.pool)
-    .await?
-    .rows_affected();
-    if updated == 0 {
-        return Err(AppError::NotFound);
-    }
-
-    audit::record(
+    set_proxy_policy(
         db,
-        Record {
-            org_id: ctx.org_id(),
-            actor,
-            action: AuditAction::SecretProxyHostsChanged,
-            project_id: Some(project_id),
-            environment_id: None,
-            secret_key: Some(key),
-            secret_version: None,
-            source_ip,
+        ctx,
+        actor,
+        project_id,
+        key,
+        ProxyPolicyUpdate {
+            hosts: Some(hosts.to_vec()),
+            ..Default::default()
         },
+        source_ip,
     )
-    .await;
-
-    Ok(())
+    .await
 }
 
-/// Require, or stop requiring, a person's approval before the proxy injects a
-/// secret for an agent.
-///
-/// Project-wide, like the proxy hosts, and people only: an agent that could
-/// switch it off would no longer need anyone's approval.
+#[cfg(test)]
 pub async fn set_proxy_approval(
     db: &Database,
     ctx: &OrgContext,
@@ -947,50 +909,22 @@ pub async fn set_proxy_approval(
     required: bool,
     source_ip: Option<&str>,
 ) -> Result<(), AppError> {
-    if actor.is_machine() {
-        return Err(AppError::Forbidden(
-            "Machine identities cannot change whether a secret needs approval. \
-             A person has to."
-                .to_string(),
-        ));
-    }
-    ctx.require_role(Role::Member)?;
-    project::get(db, ctx, project_id).await?;
-    require_unprotected(db, ctx, actor, project_id, None).await?;
-    refuse_only_linked(db, project_id, key).await?;
-
-    let updated = sqlx::query!(
-        r#"UPDATE secrets SET proxy_approval = $1, updated_at = NOW()
-           WHERE project_id = $2 AND key = $3"#,
-        required,
-        project_id,
-        key
-    )
-    .execute(&db.pool)
-    .await?
-    .rows_affected();
-    if updated == 0 {
-        return Err(AppError::NotFound);
-    }
-
-    audit::record(
+    set_proxy_policy(
         db,
-        Record {
-            org_id: ctx.org_id(),
-            actor,
-            action: AuditAction::SecretProxyApprovalChanged,
-            project_id: Some(project_id),
-            environment_id: None,
-            secret_key: Some(key),
-            secret_version: None,
-            source_ip,
+        ctx,
+        actor,
+        project_id,
+        key,
+        ProxyPolicyUpdate {
+            approval: Some(required),
+            ..Default::default()
         },
+        source_ip,
     )
-    .await;
-
-    Ok(())
+    .await
 }
 
+#[cfg(test)]
 pub async fn set_proxy_slots(
     db: &Database,
     ctx: &OrgContext,
@@ -1000,46 +934,105 @@ pub async fn set_proxy_slots(
     slots: &[String],
     source_ip: Option<&str>,
 ) -> Result<(), AppError> {
-    if actor.is_machine() {
+    set_proxy_policy(
+        db,
+        ctx,
+        actor,
+        project_id,
+        key,
+        ProxyPolicyUpdate {
+            slots: Some(slots.to_vec()),
+            ..Default::default()
+        },
+        source_ip,
+    )
+    .await
+}
+
+/// All fields apply project-wide. Machines can set hosts, but cannot
+/// broaden injection slots or turn off their own approval requirement.
+pub async fn set_proxy_policy(
+    db: &Database,
+    ctx: &OrgContext,
+    actor: Principal,
+    project_id: Uuid,
+    key: &str,
+    mut update: ProxyPolicyUpdate,
+    source_ip: Option<&str>,
+) -> Result<(), AppError> {
+    if actor.is_machine() && update.slots.is_some() {
         return Err(AppError::Forbidden(
             "Only a person can change proxy injection slots.".into(),
+        ));
+    }
+    if actor.is_machine() && update.approval.is_some() {
+        return Err(AppError::Forbidden(
+            "Machine identities cannot change whether a secret needs approval. A person has to."
+                .into(),
         ));
     }
     ctx.require_role(Role::Member)?;
     project::get(db, ctx, project_id).await?;
     require_unprotected(db, ctx, actor, project_id, None).await?;
     refuse_only_linked(db, project_id, key).await?;
+    update
+        .validate()
+        .map_err(|e| AppError::Validation(e.to_string()))?;
 
-    let slots = validate_slots(slots).map_err(|e| AppError::Validation(e.to_string()))?;
-    let updated = sqlx::query!(
-        r#"UPDATE secrets SET proxy_slots = $1, updated_at = NOW()
-           WHERE project_id = $2 AND key = $3"#,
-        &slots,
+    let mut tx = db.pool.begin().await?;
+    // Compare under the lock so concurrent saves and retries audit actual changes.
+    let current = sqlx::query!(
+        r#"SELECT id, proxy_hosts, proxy_slots, proxy_approval FROM secrets
+           WHERE project_id = $1 AND key = $2 FOR UPDATE"#,
         project_id,
         key
     )
-    .execute(&db.pool)
+    .fetch_optional(&mut *tx)
     .await?
-    .rows_affected();
-    if updated == 0 {
-        return Err(AppError::NotFound);
+    .ok_or(AppError::NotFound)?;
+    let hosts = update.hosts.as_ref().unwrap_or(&current.proxy_hosts);
+    let slots = update.slots.as_ref().unwrap_or(&current.proxy_slots);
+    let approval = update.approval.unwrap_or(current.proxy_approval);
+    let mut actions = Vec::new();
+    if hosts != &current.proxy_hosts {
+        actions.push(AuditAction::SecretProxyHostsChanged);
     }
+    if slots != &current.proxy_slots {
+        actions.push(AuditAction::SecretProxySlotsChanged);
+    }
+    if approval != current.proxy_approval {
+        actions.push(AuditAction::SecretProxyApprovalChanged);
+    }
+    if !actions.is_empty() {
+        sqlx::query!(
+            r#"UPDATE secrets SET proxy_hosts = $1, proxy_slots = $2,
+                   proxy_approval = $3, updated_at = NOW() WHERE id = $4"#,
+            hosts,
+            slots,
+            approval,
+            current.id
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
 
-    audit::record(
-        db,
-        Record {
-            org_id: ctx.org_id(),
-            actor,
-            action: AuditAction::SecretProxySlotsChanged,
-            project_id: Some(project_id),
-            environment_id: None,
-            secret_key: Some(key),
-            secret_version: None,
-            source_ip,
-        },
-    )
-    .await;
-
+    for action in actions {
+        audit::record(
+            db,
+            Record {
+                org_id: ctx.org_id(),
+                actor,
+                action,
+                project_id: Some(project_id),
+                environment_id: None,
+                secret_key: Some(key),
+                secret_version: None,
+                source_ip,
+            },
+        )
+        .await;
+    }
     Ok(())
 }
 

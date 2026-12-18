@@ -289,7 +289,6 @@ async fn intercept(
     // through below without substitution.
     if let Some(remote) = relay {
         parts.uri = origin_form(&parts.uri);
-        strip_hop_by_hop(&mut parts.headers);
         return remote
             .send(host, Request::from_parts(parts, body))
             .await
@@ -419,20 +418,23 @@ where
 /// Headers that describe one hop and must not be forwarded, plus the proxy's
 /// own credentials, which are for this proxy and nobody upstream.
 pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap) {
-    let named: Vec<String> = headers
+    for name in connection_headers(headers) {
+        headers.remove(name.as_str());
+    }
+    for &name in enveil_core::proxy::HOP_BY_HOP {
+        headers.remove(name);
+    }
+}
+
+pub(crate) fn connection_headers(headers: &HeaderMap) -> Vec<String> {
+    headers
         .get_all(CONNECTION)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(','))
         .map(|name| name.trim().to_ascii_lowercase())
         .filter(|name| !name.is_empty())
-        .collect();
-    for name in named {
-        headers.remove(name.as_str());
-    }
-    for &name in enveil_core::proxy::HOP_BY_HOP {
-        headers.remove(name);
-    }
+        .collect()
 }
 
 fn origin_form(uri: &Uri) -> Uri {

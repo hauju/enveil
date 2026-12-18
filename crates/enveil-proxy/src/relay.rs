@@ -58,6 +58,35 @@ pub struct Metadata {
     pub keys: Option<Vec<String>>,
 }
 
+#[derive(Debug)]
+pub enum RequestError {
+    Invalid,
+    ReservedHeader(String),
+}
+
+pub const SLOT_DENIED: &str = "proxy_slot_denied";
+
+/// Check before either hop discards credentials or Connection-nominated headers.
+fn reserved_placeholder(headers: &HeaderMap, nonce: &str) -> Option<String> {
+    let named = crate::server::connection_headers(headers);
+    for (name, value) in headers {
+        let name = name.as_str();
+        if (enveil_core::proxy::HOP_BY_HOP.contains(&name)
+            || name == "content-length"
+            || named.iter().any(|n| n == name))
+            && let Some(key) =
+                disallowed_placeholder("", std::iter::once((name, value.as_bytes())), nonce, |_| {
+                    false
+                })
+        {
+            return Some(format!(
+                "{key} cannot be injected into header:{name}. Remove the placeholder from this reserved header."
+            ));
+        }
+    }
+    None
+}
+
 impl Metadata {
     pub fn encode(&self) -> io::Result<String> {
         let encoded = STANDARD.encode(serde_json::to_vec(self).map_err(io::Error::other)?);
@@ -77,8 +106,8 @@ impl Metadata {
 
     /// Validate routing before any secret is decrypted. Only HTTPS on 443;
     /// caller-supplied Host headers cannot override the approved destination.
-    pub fn request(&self) -> io::Result<Request<()>> {
-        let invalid = || io::Error::other("Invalid proxy request");
+    pub fn request(&self) -> Result<Request<()>, RequestError> {
+        let invalid = || RequestError::Invalid;
         let host = enveil_core::proxy::validate_host(&self.host).map_err(|_| invalid())?;
         if host != self.host
             || self.nonce.len() != 32
@@ -121,6 +150,9 @@ impl Metadata {
                 }
             }
             request.headers_mut().append(name, value);
+        }
+        if let Some(message) = reserved_placeholder(request.headers(), &self.nonce) {
+            return Err(RequestError::ReservedHeader(message));
         }
         strip_hop_by_hop(request.headers_mut());
         request
@@ -228,19 +260,20 @@ impl Remote {
         )?;
         let message = host_denied_message(&key, host);
         self.notice_host(&message);
-        let json =
-            serde_json::json!({"error": message, "reason": HOST_NOT_ALLOWED, "retryable": false});
+        Some(Self::refusal(HOST_NOT_ALLOWED, message))
+    }
+
+    fn refusal(reason: &'static str, message: String) -> Response<Body> {
+        let json = serde_json::json!({"error": message, "reason": reason, "retryable": false});
         let body = Full::new(Bytes::from(json.to_string()))
             .map_err(|never| match never {})
             .boxed_unsync();
-        Some(
-            Response::builder()
-                .status(403)
-                .header(ERROR_HEADER, HOST_NOT_ALLOWED)
-                .header(hyper::header::CONTENT_TYPE, "application/json")
-                .body(body)
-                .unwrap(),
-        )
+        Response::builder()
+            .status(403)
+            .header(ERROR_HEADER, reason)
+            .header(hyper::header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .unwrap()
     }
 
     pub async fn send<B>(&self, host: &str, req: Request<B>) -> io::Result<Response<Body>>
@@ -248,7 +281,11 @@ impl Remote {
         B: hyper::body::Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
-        let (parts, body) = req.into_parts();
+        let (mut parts, body) = req.into_parts();
+        if let Some(message) = reserved_placeholder(&parts.headers, &self.nonce) {
+            return Ok(Self::refusal(SLOT_DENIED, message));
+        }
+        strip_hop_by_hop(&mut parts.headers);
         let target = parts.uri.to_string();
         let headers: Vec<(String, Vec<u8>)> = parts
             .headers
@@ -443,10 +480,10 @@ pub fn disallowed_placeholder<'a>(
     allowed: impl Fn(&str) -> bool,
 ) -> Option<String> {
     let find = |bytes: &[u8]| {
-        let text = percent_encoding::percent_decode(bytes).decode_utf8_lossy();
-        crate::rules::placeholder_keys(&text, nonce)
+        crate::rules::placeholder_keys(bytes, nonce)
+            .into_iter()
+            .map(|(_, key)| key)
             .find(|key| !allowed(key))
-            .map(str::to_owned)
     };
 
     if let Some(key) = find(target.as_bytes()) {
@@ -456,7 +493,8 @@ pub fn disallowed_placeholder<'a>(
         if let Some(key) = find(value) {
             return Some(key);
         }
-        if name.eq_ignore_ascii_case("authorization")
+        if (name.eq_ignore_ascii_case("authorization")
+            || name.eq_ignore_ascii_case("proxy-authorization"))
             && let Some((_, decoded)) = crate::rules::basic_auth(value)
             && let Some(key) = find(&decoded)
         {

@@ -104,3 +104,69 @@ async fn setup_previews_import_and_diagnostics_use_metadata() {
     assert_eq!(diff["only_in_to"], json!(["PROD_ONLY"]));
     server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosts_validates_before_writing_and_never_falls_back_to_partial_updates() {
+    let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new()
+        .route(
+            "/api/v1/projects/app/environments/dev/secrets",
+            get(|| async { Json(json!([{"key":"KEY"}])) }),
+        )
+        .fallback(
+            move |uri: axum::http::Uri, Json(body): Json<Value>| async move {
+                let field = uri.path().rsplit('/').next().unwrap();
+                tx.send((field.to_string(), body)).unwrap();
+                if field == "proxy-policy" {
+                    axum::http::StatusCode::NOT_FOUND
+                } else {
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            },
+        );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let enveil = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_enveil"))
+            .current_dir(dir.path())
+            .env("ENVEIL_TOKEN", "test-token")
+            .args(["--server", &url, "-p", "app", "-e", "dev"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let run = |args: &[&str]| enveil(&[&["hosts", "KEY"], args].concat());
+    let set = enveil(&["set", "KEY", "value", "--hosts", "bad/host"]);
+    assert!(!set.status.success());
+    assert!(String::from_utf8_lossy(&set.stderr).contains("host"));
+    assert!(requests.try_recv().is_err());
+    for args in [
+        ["bad/host", "--inject", "query"],
+        ["api.test", "--inject", "body"],
+    ] {
+        assert!(!run(&args).status.success());
+        assert!(requests.try_recv().is_err());
+    }
+    let out = run(&["API.test", "--inject", "query", "--approval", "off"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("upgrade"));
+    assert_eq!(
+        requests.try_recv().unwrap(),
+        (
+            "proxy-policy".into(),
+            json!({"hosts":["api.test"], "slots":["query"], "approval":false})
+        )
+    );
+    assert!(requests.try_recv().is_err());
+    for (args, route) in [
+        (vec!["--clear"], "proxy-hosts"),
+        (vec!["--approval", "on"], "proxy-approval"),
+        (vec!["--inject", "query"], "proxy-slots"),
+    ] {
+        assert!(run(&args).status.success());
+        assert_eq!(requests.try_recv().unwrap().0, route);
+    }
+    server.abort();
+}

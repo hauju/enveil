@@ -6,6 +6,59 @@
 
 use crate::error::{Error, Result};
 
+/// Project-wide changes. Omitted fields keep their current values.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProxyPolicyUpdate {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub hosts: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub slots: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub approval: Option<bool>,
+}
+
+// Reject explicit nulls so a malformed field cannot silently drop out of a save.
+fn present<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+impl ProxyPolicyUpdate {
+    pub fn validate(&mut self) -> Result<()> {
+        if *self == Self::default() {
+            return Err(Error::Validation("Choose a proxy setting to change".into()));
+        }
+        if let Some(hosts) = &mut self.hosts {
+            let mut clean = Vec::with_capacity(hosts.len());
+            for host in hosts.iter() {
+                let host = validate_host(host)?;
+                if !clean.contains(&host) {
+                    clean.push(host);
+                }
+            }
+            *hosts = clean;
+        }
+        if let Some(slots) = &mut self.slots {
+            *slots = validate_slots(slots)?;
+        }
+        Ok(())
+    }
+}
+
 /// Normalise one allowed host: a bare DNS name, lowercased.
 ///
 /// No scheme, path, port or wildcard. Matching is exact, so anything that is

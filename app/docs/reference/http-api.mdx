@@ -50,7 +50,7 @@ Branch on `reason`, never on `error`; the message is for people and may change. 
 | `401` | `unauthorized` | No credential, an invalid or revoked one, or a credential whose scope or role does not allow this action on a project it can see. |
 | `403` | — | The credential is valid but this route is not for it: a machine identity creating projects or identities, or a key without the `api` scope. |
 | `403` | `proxy_host_not_allowed` | The key cannot be used at this destination. Report the key and host to a person and stop. `retryable` is false. |
-| `403` | `proxy_slot_denied` | A proxy placeholder appeared outside its allowed slots. The message names the key, slot and command for a person to review. `retryable` is false. |
+| `403` | `proxy_slot_denied` | A proxy placeholder appeared outside its allowed slots. The message names the key and slot. Reserved headers cannot be enabled. `retryable` is false. |
 | `403` | `forbidden` | A person with the Member role reading or changing values in a [protected environment](/docs/concepts/projects-and-environments#protected-environments): `Production is protected: only admins can read or change its values`. |
 | `404` | `not_found` | The project, environment, key or version does not exist **or is outside the caller's scope**. |
 | `409` | `conflict` | Something with that name already exists. |
@@ -75,7 +75,7 @@ Some calls return secret values. Those are recorded in the audit trail against t
 | `GET …/export` | yes | yes, metered per secret |
 | `GET …/manifest` | yes | yes, metered per secret |
 | `POST …/proxy` | no | `secret_proxied` per key, metered before injection. Includes method, host, path without query or placeholder nonce, and upstream status if recorded. |
-| `PUT` / `DELETE …/secrets/{key}`, `PUT …/link`, `POST …/rollback`, `PUT …/proxy-hosts`, `PUT …/proxy-slots` | no | yes |
+| `PUT` / `DELETE …/secrets/{key}`, `PUT …/link`, `POST …/rollback`, `PUT …/proxy-hosts`, `PUT …/proxy-slots`, `PUT …/proxy-approval`, `PUT …/proxy-policy` | no | yes, per changed field for proxy settings |
 | `POST` / `DELETE /api/v1/identities` | no | yes |
 | `GET …/secrets`, `GET …/versions`, `GET /projects`, `GET …/environments`, `GET /whoami` | no | no |
 
@@ -262,6 +262,18 @@ Remove the value in this environment only; `write` on `dev` does not reach `prod
 curl -X DELETE -H "Authorization: Bearer $ENVEIL_TOKEN" \
   https://enveil.oxidt.com/api/v1/projects/acme-api/environments/dev/secrets/OLD_KEY
 ```
+
+### `PUT /api/v1/projects/{project}/secrets/{key}/proxy-policy`
+
+Update one or more settings in one transaction. Omitted fields keep their current values. Use `hosts: []` to clear hosts. Empty slot lists, nulls and unknown fields are invalid.
+
+```json
+{ "hosts": ["api.example.com"], "slots": ["auth"], "approval": true }
+```
+
+Requires Member or above and project-wide `write`. Only a person can submit `slots` or `approval`. Protected environments require an admin or owner for human callers. Linked environments follow their source. A key linked everywhere returns `409`.
+
+Success returns `204` and records one event per changed field. A rejected update changes nothing. The single-field routes remain available to older clients. The CLI never splits a combined request if a server lacks this route.
 
 ### `PUT /api/v1/projects/{project}/secrets/{key}/proxy-slots`
 

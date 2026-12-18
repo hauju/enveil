@@ -23,6 +23,10 @@ enveil set STRIPE_SECRET_KEY --hosts api.stripe.com,files.stripe.com
 
 `enveil hosts KEY` shows the current list. Supplying hosts **replaces the whole list**. Include every trusted host you want to keep. For a link, review the source key.
 
+You can combine hosts, slots and approval in one save, for example `enveil hosts KEY api.example.com --inject auth --approval on`. All supplied settings change together. If the server lacks combined saves, the CLI stops without writing. Single settings still work on older servers.
+
+In dashboard Settings, linked environments show their source policy read-only. If the key also has local values, the form edits only the local policy.
+
 Changing hosts needs write access to the whole project, and every change is recorded as `secret_proxy_hosts_changed`: adding a host widens where a credential can go.
 
 ## Running with `--proxy`
@@ -61,7 +65,11 @@ enveil hosts KEY --inject query                 # only the query string
 
 Each command replaces the whole list. At least one slot is required. Hop-by-hop headers, `Host` and `Content-Length` are reserved. Only a person with project-wide write access and at least the Member role can change slots. Protected environments require an admin or owner. Changes are recorded as `secret_proxy_slots_changed`. A link uses its source's slots.
 
-A placeholder in any forbidden slot stops the entire request with HTTP 403 and JSON reason `proxy_slot_denied`, even if another placement is allowed. The message names the key, slot and a command for a person to review. This happens before approval, metering, decryption or upstream contact. The server recognizes percent-encoded placeholders in either URL part and percent-encodes the injected value.
+A placeholder in any forbidden slot stops the entire request with HTTP 403 and JSON reason `proxy_slot_denied`, even if another placement is allowed. The message names the key and slot. For configurable slots it suggests a command for a person to review. This happens before approval, metering, decryption or upstream contact. The server recognizes percent-encoded placeholders in either URL part and percent-encodes the injected value.
+
+The adapter and server reject placeholders in hop-by-hop headers, including `Proxy-Authorization` and headers named by `Connection`, even under `header:*`. Remove those placements. No slot can enable them.
+
+In headers and decoded Basic credentials, percent-encoded placeholders count for policy checks. In an allowed slot they stay unchanged because headers have no general URL encoding. Use a literal placeholder for injection.
 
 **Request bodies are never substituted.** An API that requires a credential in a JSON body cannot use this mechanism.
 

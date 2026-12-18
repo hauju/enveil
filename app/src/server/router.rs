@@ -1229,6 +1229,71 @@ mod tests {
         assert_eq!(manifest("prod").await.unwrap().status(), 401);
     }
 
+    #[sqlx::test]
+    async fn proxy_policy_changes_are_atomic_and_audited_per_change(pool: PgPool) {
+        let (person, project) = seed_person_with_project(&pool).await;
+        let base = serve(pool.clone()).await;
+        let put = |body: serde_json::Value| {
+            client()
+                .put(format!(
+                    "{base}/api/v1/projects/{project}/secrets/DATABASE_URL/proxy-policy"
+                ))
+                .bearer_auth(&person)
+                .json(&body)
+                .send()
+        };
+        let policy = || {
+            sqlx::query_as::<_, (Vec<String>, Vec<String>, bool)>(
+            "SELECT proxy_hosts, proxy_slots, proxy_approval FROM secrets WHERE key = 'DATABASE_URL'"
+        ).fetch_one(&pool)
+        };
+        let before = policy().await.unwrap();
+        for invalid in [
+            serde_json::json!({"slots":["query"], "hosts":["bad/host"]}),
+            serde_json::json!({"hosts":["api.test"], "slots":[], "approval":true}),
+            serde_json::json!({"hosts":["api.test"], "slot":["query"]}),
+            serde_json::json!({"hosts":null, "slots":["query"]}),
+            serde_json::json!({}),
+        ] {
+            assert!(matches!(
+                put(invalid).await.unwrap().status().as_u16(),
+                400 | 422
+            ));
+            assert_eq!(policy().await.unwrap(), before);
+        }
+        let update =
+            serde_json::json!({"hosts":["API.test","api.test"],"slots":["query"],"approval":true});
+        for _ in 0..2 {
+            assert_eq!(put(update.clone()).await.unwrap().status(), 204);
+        }
+        assert_eq!(
+            policy().await.unwrap(),
+            (vec!["api.test".into()], vec!["query".into()], true)
+        );
+        let actions: Vec<String> = sqlx::query_scalar(
+            "SELECT action FROM audit_events WHERE action LIKE 'secret_proxy_%_changed' ORDER BY action"
+        ).fetch_all(&pool).await.unwrap();
+        assert_eq!(
+            actions,
+            [
+                "secret_proxy_approval_changed",
+                "secret_proxy_hosts_changed",
+                "secret_proxy_slots_changed"
+            ]
+        );
+        assert_eq!(
+            put(serde_json::json!({"hosts":[], "approval":false}))
+                .await
+                .unwrap()
+                .status(),
+            204
+        );
+        assert_eq!(
+            policy().await.unwrap(),
+            (vec![], vec!["query".into()], false)
+        );
+    }
+
     /// Proxy hosts apply in every environment, so an identity granted Write on
     /// `dev` alone must not be able to add a host that `prod` values then go to.
     #[sqlx::test]
@@ -1247,6 +1312,23 @@ mod tests {
                 .send()
         };
 
+        let policy = |body: serde_json::Value| {
+            client()
+                .put(format!(
+                    "{base}/api/v1/projects/{project}/secrets/DATABASE_URL/proxy-policy"
+                ))
+                .bearer_auth(&token)
+                .json(&body)
+                .send()
+        };
+        assert_eq!(
+            policy(serde_json::json!({"hosts":["api.test"]}))
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+
         let refused = put(serde_json::json!(["evil.example"])).await.unwrap();
         assert_eq!(refused.status(), 401, "a dev-only grant is not enough");
 
@@ -1254,6 +1336,19 @@ mod tests {
             .execute(&db.pool)
             .await
             .unwrap();
+
+        for body in [
+            serde_json::json!({"hosts":["api.test"], "slots":["query"]}),
+            serde_json::json!({"hosts":["api.test"], "approval":false}),
+        ] {
+            assert_eq!(policy(body).await.unwrap().status(), 403);
+        }
+        let hosts: Vec<String> =
+            sqlx::query_scalar("SELECT proxy_hosts FROM secrets WHERE key = 'DATABASE_URL'")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert!(hosts.is_empty());
 
         let invalid = put(serde_json::json!(["https://api.stripe.com/v1"]))
             .await

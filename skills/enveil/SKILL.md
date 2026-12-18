@@ -129,6 +129,9 @@ With `--proxy` the child sees `__enveil_KEY_…__` instead of the value, and the
 server injects it only on allowed HTTPS hosts and in allowed slots. New keys
 default to `auth` (credential headers including Basic). Check `proxy_slots` with
 `enveil hosts KEY --json`. Older keys may allow any header, path and query.
+Use literal placeholders in headers and Basic credentials. Percent-encoded
+ones are checked but never replaced there. Hop-by-hop headers, including
+`Proxy-Authorization` and fields named by `Connection`, always forbid placeholders.
 **Request bodies are never substituted**, so an API that wants the key in a JSON body won't work this way. Secrets without
 hosts are left out entirely; the command has to get them some other way.
 
@@ -138,9 +141,12 @@ bypass the proxy or fetch raw credentials. A person can check HTTPS, port 443
 and `enveil hosts KEY`. Supplying hosts replaces the entire list.
 
 A 403 with reason `proxy_slot_denied` means a placeholder was in a forbidden
-slot. Report the key and slot to the user and stop. The suggested `--inject`
+slot. Report the key and slot to the user and stop. Any suggested `--inject`
 command is for a person to review. Never widen slots, bypass the proxy or
 fall back to raw credentials to work around a refusal.
+
+A combined `enveil hosts` change to hosts, slots or approval succeeds or fails
+as a unit. If the server needs an upgrade, report that and stop. Never split the change.
 
 Hosts are stored on the server and apply to every environment. Changing them
 needs project write access, which is deliberate: don't try to widen them to

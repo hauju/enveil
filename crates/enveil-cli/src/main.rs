@@ -754,6 +754,13 @@ async fn dispatch() -> Result<()> {
             expires,
             no_expiry,
         } => {
+            // Before the value is written, so a bad host does not leave it
+            // stored without its hosts.
+            if let Some(hosts) = &hosts {
+                for host in hosts {
+                    enveil_core::proxy::validate_host(host)?;
+                }
+            }
             let value = match value {
                 Some(value) => Zeroizing::new(value),
                 None => read_value(&key)?,
@@ -785,6 +792,15 @@ async fn dispatch() -> Result<()> {
             approval,
             inject,
         } => {
+            let mut update = enveil_core::proxy::ProxyPolicyUpdate {
+                hosts: (clear || !hosts.is_empty()).then_some(hosts),
+                slots: inject,
+                approval,
+            };
+            let changing = update != Default::default();
+            if changing {
+                update.validate()?;
+            }
             // Look the key up before writing, so a typo cannot change the
             // hosts of nothing and then report a failure.
             let stored = client
@@ -793,25 +809,14 @@ async fn dispatch() -> Result<()> {
                 .into_iter()
                 .find(|s| s.key == key)
                 .with_context(|| format!("{key} has no value in {project}/{environment}"))?;
-            let slots = if let Some(inject) = inject {
+            if changing {
                 if let Some(source) = &stored.link {
-                    bail!("{key} is linked to {source}. Change injection slots at the source.");
+                    bail!("{key} is linked to {source}. Change proxy settings at the source.");
                 }
-                let slots = enveil_core::proxy::validate_slots(&inject)?;
-                client.set_proxy_slots(project, &key, &slots).await?;
-                slots
-            } else {
-                stored.proxy_slots
-            };
-            let current = if clear || !hosts.is_empty() {
-                client.set_proxy_hosts(project, &key, &hosts).await?;
-                hosts
-            } else {
-                stored.proxy_hosts
-            };
-            if let Some(required) = approval {
-                client.set_proxy_approval(project, &key, required).await?;
+                client.set_proxy_policy(project, &key, &update).await?;
             }
+            let slots = update.slots.unwrap_or(stored.proxy_slots);
+            let current = update.hosts.unwrap_or(stored.proxy_hosts);
             let approval = approval.unwrap_or(stored.proxy_approval);
             if cli.json {
                 return print_json(&HostsJson {
