@@ -1230,13 +1230,13 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn proxy_policy_changes_are_atomic_and_audited_per_change(pool: PgPool) {
+    async fn slots_save_atomically_with_hosts_and_approval(pool: PgPool) {
         let (person, project) = seed_person_with_project(&pool).await;
         let base = serve(pool.clone()).await;
         let put = |body: serde_json::Value| {
             client()
                 .put(format!(
-                    "{base}/api/v1/projects/{project}/secrets/DATABASE_URL/proxy-policy"
+                    "{base}/api/v1/projects/{project}/secrets/DATABASE_URL/proxy-slots"
                 ))
                 .bearer_auth(&person)
                 .json(&body)
@@ -1250,10 +1250,11 @@ mod tests {
         let before = policy().await.unwrap();
         for invalid in [
             serde_json::json!({"slots":["query"], "hosts":["bad/host"]}),
-            serde_json::json!({"hosts":["api.test"], "slots":[], "approval":true}),
+            serde_json::json!({"hosts":["api.test"], "slots":[], "required":true}),
             serde_json::json!({"hosts":["api.test"], "slot":["query"]}),
             serde_json::json!({"hosts":null, "slots":["query"]}),
-            serde_json::json!({}),
+            serde_json::json!({"required":null, "slots":["query"]}),
+            serde_json::json!({"hosts":["api.test"]}),
         ] {
             assert!(matches!(
                 put(invalid).await.unwrap().status().as_u16(),
@@ -1262,10 +1263,8 @@ mod tests {
             assert_eq!(policy().await.unwrap(), before);
         }
         let update =
-            serde_json::json!({"hosts":["API.test","api.test"],"slots":["query"],"approval":true});
-        for _ in 0..2 {
-            assert_eq!(put(update.clone()).await.unwrap().status(), 204);
-        }
+            serde_json::json!({"hosts":["API.test","api.test"],"slots":["query"],"required":true});
+        assert_eq!(put(update).await.unwrap().status(), 204);
         assert_eq!(
             policy().await.unwrap(),
             (vec!["api.test".into()], vec!["query".into()], true)
@@ -1282,7 +1281,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            put(serde_json::json!({"hosts":[], "approval":false}))
+            put(serde_json::json!({"slots":["query"], "hosts":[], "required":false}))
                 .await
                 .unwrap()
                 .status(),
@@ -1315,14 +1314,14 @@ mod tests {
         let policy = |body: serde_json::Value| {
             client()
                 .put(format!(
-                    "{base}/api/v1/projects/{project}/secrets/DATABASE_URL/proxy-policy"
+                    "{base}/api/v1/projects/{project}/secrets/DATABASE_URL/proxy-slots"
                 ))
                 .bearer_auth(&token)
                 .json(&body)
                 .send()
         };
         assert_eq!(
-            policy(serde_json::json!({"hosts":["api.test"]}))
+            policy(serde_json::json!({"hosts":["api.test"], "slots":["query"]}))
                 .await
                 .unwrap()
                 .status(),
@@ -1339,7 +1338,7 @@ mod tests {
 
         for body in [
             serde_json::json!({"hosts":["api.test"], "slots":["query"]}),
-            serde_json::json!({"hosts":["api.test"], "approval":false}),
+            serde_json::json!({"hosts":["api.test"], "slots":["auth"], "required":false}),
         ] {
             assert_eq!(policy(body).await.unwrap().status(), 403);
         }
@@ -1499,6 +1498,226 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(recorded, 1);
+    }
+
+    #[sqlx::test]
+    async fn combined_proxy_settings_require_a_person_and_both_fields(pool: PgPool) {
+        use serde_json::json;
+        let (agent, agent_project) =
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Write).await;
+        let (person, project) = seed_person_with_project(&pool).await;
+        let base = serve(pool.clone()).await;
+        let put = |token: &str, slug: &str, endpoint: &str, body: serde_json::Value| {
+            client()
+                .put(format!(
+                    "{base}/api/v1/projects/{slug}/secrets/DATABASE_URL/{endpoint}"
+                ))
+                .bearer_auth(token)
+                .json(&body)
+                .send()
+        };
+        let endpoint = "proxy-settings";
+        let both = json!({"hosts": ["GET api.example.test/status"], "required": true});
+        assert_eq!(
+            put(&agent, &agent_project, endpoint, both.clone())
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        sqlx::query("UPDATE machine_identity_scopes SET environment_id = NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            put(&agent, &agent_project, endpoint, both.clone())
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        for (route, body) in [
+            (endpoint, json!({"hosts": []})),
+            (endpoint, json!({"required": false})),
+            (
+                endpoint,
+                json!({"hosts": [], "required": true, "approval": false}),
+            ),
+            ("proxy-hosts", both.clone()),
+            ("proxy-approval", both.clone()),
+        ] {
+            assert_eq!(
+                put(&person, &project, route, body).await.unwrap().status(),
+                422
+            );
+        }
+        let invalid = json!({"hosts":["https://invalid"],"required":true});
+        assert_eq!(
+            put(&person, &project, endpoint, invalid)
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+        let changed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM secrets WHERE proxy_approval OR cardinality(proxy_hosts) > 0",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(changed, 0);
+
+        let settings = || async {
+            let list: serde_json::Value = client()
+                .get(format!(
+                    "{base}/api/v1/projects/{project}/environments/dev/secrets"
+                ))
+                .bearer_auth(&person)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            json!({"hosts":list[0]["proxy_hosts"], "required":list[0]["proxy_approval"]})
+        };
+        for body in [both, json!({"hosts":[],"required":false})] {
+            assert_eq!(
+                put(&person, &project, endpoint, body.clone())
+                    .await
+                    .unwrap()
+                    .status(),
+                204
+            );
+            assert_eq!(settings().await, body);
+        }
+    }
+
+    #[sqlx::test]
+    async fn rotation_commits_the_value_rules_and_expiry_together(pool: PgPool) {
+        use serde_json::json;
+        let (token, project) =
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Write).await;
+        let base = serve(pool.clone()).await;
+        let url = format!("{base}/api/v1/projects/{project}/environments/dev/secrets/DATABASE_URL");
+        let put = |suffix: &str, body: serde_json::Value| {
+            client()
+                .put(format!("{url}{suffix}"))
+                .bearer_auth(&token)
+                .json(&body)
+                .send()
+        };
+        let route = "/with-proxy-hosts";
+        let rotation = json!({
+            "value": "rotated", "proxy_hosts": ["GET api.example.test/status"],
+            "expires_at": "2030-01-31T00:00:00Z"
+        });
+        let clear = json!({"value": "next", "proxy_hosts": []});
+        assert_eq!(put(route, clear.clone()).await.unwrap().status(), 401);
+        sqlx::query("UPDATE machine_identity_scopes SET environment_id = NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Neither endpoint may silently ignore a missing or misplaced policy.
+        assert_eq!(put("", rotation.clone()).await.unwrap().status(), 422);
+        assert_eq!(
+            put(route, json!({"value": "bad"})).await.unwrap().status(),
+            422
+        );
+        let typo = json!({"value": "bad", "proxy_hosts": [], "expiresAt": null});
+        assert_eq!(put(route, typo).await.unwrap().status(), 422);
+        let invalid = json!({"value": "bad", "proxy_hosts": ["https://invalid"]});
+        assert_eq!(put(route, invalid).await.unwrap().status(), 400);
+
+        // Force the last UPDATE to fail after archiving and changing the rules.
+        sqlx::query("ALTER TABLE secrets ADD CONSTRAINT reject_expiry CHECK (expires_at IS NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let state = || async {
+            sqlx::query_as::<_, (i32, String, Vec<String>, bool)>(
+                "SELECT v.version, v.ciphertext, s.proxy_hosts, s.expires_at IS NOT NULL
+                 FROM secret_values v JOIN secrets s ON s.id = v.secret_id
+                 JOIN environments e ON e.id = v.environment_id WHERE e.slug = 'dev'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let before = state().await;
+        assert_eq!(before.0, 1);
+        assert_eq!(put(route, rotation.clone()).await.unwrap().status(), 500);
+        assert_eq!(state().await, before);
+        let history: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM secret_versions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(history, 0);
+
+        sqlx::query("ALTER TABLE secrets DROP CONSTRAINT reject_expiry")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(put(route, rotation).await.unwrap().status(), 200);
+        let (version, ciphertext, hosts, expires) = state().await;
+        assert_eq!(version, 2);
+        assert_ne!(ciphertext, before.1);
+        assert_eq!(hosts, ["GET api.example.test/status"]);
+        assert!(expires);
+        let actions: Vec<String> = sqlx::query_scalar(
+            "SELECT action FROM audit_events WHERE actor_kind = 'machine'
+             AND secret_key = 'DATABASE_URL' ORDER BY action",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            actions,
+            [
+                "secret_expiry_changed",
+                "secret_proxy_hosts_changed",
+                "secret_updated"
+            ]
+        );
+
+        assert_eq!(
+            put("", json!({"value": "plain"})).await.unwrap().status(),
+            200
+        );
+        assert_eq!(state().await.2, hosts);
+        assert_eq!(put(route, clear).await.unwrap().status(), 200);
+        assert!(state().await.2.is_empty());
+    }
+
+    #[sqlx::test]
+    async fn mcp_rejects_bad_proxy_rules_without_rotating_the_value(pool: PgPool) {
+        let (token, project) =
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Write).await;
+        sqlx::query("UPDATE machine_identity_scopes SET environment_id = NULL")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let base = serve(pool.clone()).await;
+        let session = mcp_handshake(&base, &token, "2025-06-18").await;
+        let (_, _, body) = mcp_call(
+            &base,
+            &token,
+            Some(&session),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "set_secret", "arguments": {
+                    "project": project, "environment": "dev", "key": "DATABASE_URL",
+                    "value": "rotated", "proxy_hosts": ["https://invalid"]
+                }}
+            }),
+        )
+        .await;
+        assert!(!body.unwrap()["error"].is_null());
+        let version: i32 = sqlx::query_scalar("SELECT MAX(version) FROM secret_values")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(version, 1);
     }
 
     /// The expiry is the key's in every environment, so Write on one

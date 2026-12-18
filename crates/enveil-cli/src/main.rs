@@ -60,7 +60,7 @@ struct Cli {
     server: Option<String>,
 
     /// Print one JSON document instead of text (list, deleted, history,
-    /// projects, environments, hosts, whoami, doctor, diff). Values are never included.
+    /// projects, environments, hosts, capabilities, whoami, doctor, diff). Values are never included.
     #[arg(long, global = true)]
     json: bool,
 
@@ -109,6 +109,8 @@ enum Command {
     Environments,
     /// List secret keys in the environment. Values are not fetched.
     List,
+    /// Show proxy keys, allowed routes and approval requirements without fetching values.
+    Capabilities,
     /// Print one secret value.
     Get { key: String },
     /// Create or replace one secret value.
@@ -118,7 +120,7 @@ enum Command {
     Set {
         key: String,
         value: Option<String>,
-        /// Also replace the hosts `run --proxy` may send it to (comma-separated).
+        /// Also replace the proxy rules (comma-separated hosts or exact routes).
         #[arg(long, value_delimiter = ',')]
         hosts: Option<Vec<String>>,
         /// When the credential lapses: RFC 3339, or from now as 30d, 12w or 1y.
@@ -129,12 +131,14 @@ enum Command {
         #[arg(long)]
         no_expiry: bool,
     },
-    /// Show or replace the hosts `run --proxy` may send a secret to.
+    /// Show or replace proxy rules. Quote exact routes, e.g. 'GET api.stripe.com/v1/balance'.
     ///
-    /// With no HOST, print the current list. The list is kept on the server
-    /// and applies in every environment of the project.
+    /// A bare host allows all routes. With no rules, print the list. It lives on the server
+    /// and applies in every environment of the project. Combine rules or --clear
+    /// with --approval to save both settings atomically.
     Hosts {
         key: String,
+        #[arg(value_name = "RULE")]
         hosts: Vec<String>,
         /// Remove the secret from proxy mode.
         #[arg(long, conflicts_with = "hosts")]
@@ -626,20 +630,23 @@ async fn dispatch() -> Result<()> {
         Command::Doctor => {
             let identity = client.whoami().await?;
             let proxy = is_proxy_only(&identity, project, &environment);
-            let keys = if proxy {
-                client.proxy_secrets(project, &environment).await
+            let (visible, proxied) = if proxy {
+                // The proxy manifest only lists keys with rules.
+                client.proxy_secrets(project, &environment).await.map(|keys| (keys.len(), keys.len()))
             } else {
-                client.secrets(project, &environment).await
+                client.secrets(project, &environment).await.map(|keys| {
+                    let proxied = keys.iter().filter(|s| !s.proxy_hosts.is_empty()).count();
+                    (keys.len(), proxied)
+                })
             }
             .with_context(|| format!("Cannot list {project}/{environment}. Run `enveil doctor` with the intended -p and -e flags."))?;
-            let proxied = keys.iter().filter(|s| !s.proxy_hosts.is_empty()).count();
             let server = reqwest::Url::parse(&resolved.server)?
                 .origin()
                 .ascii_serialization();
             if cli.json {
                 return print_json(&serde_json::json!({
                     "server": server, "project": project, "environment": environment,
-                    "identity": identity, "proxy_only": proxy, "visible_keys": keys.len(),
+                    "identity": identity, "proxy_only": proxy, "visible_keys": visible,
                     "proxy_keys": proxied,
                 }));
             }
@@ -650,10 +657,7 @@ async fn dispatch() -> Result<()> {
                     "Proxy only: {proxied} keys available. Use `enveil run --proxy -- <command>`."
                 );
             } else {
-                println!(
-                    "{} keys visible, {proxied} available through the proxy.",
-                    keys.len()
-                );
+                println!("{visible} keys visible, {proxied} available through the proxy.");
             }
             if proxied == 0 {
                 println!(
@@ -700,6 +704,31 @@ async fn dispatch() -> Result<()> {
             }
             for environment in &environments {
                 println!("{}", render_environment(environment));
+            }
+        }
+
+        Command::Capabilities => {
+            let entries = client.proxy_secrets(project, &environment).await?;
+            if cli.json {
+                return print_json(&entries);
+            }
+            if entries.is_empty() {
+                println!("No proxied secrets in {project}/{environment}.");
+            }
+            for entry in entries {
+                let approval = match entry.proxy_approval {
+                    Some(true) => " (machine approval required)",
+                    Some(false) => "",
+                    None => " (approval unknown)",
+                };
+                let rules = entry.proxy_rules.as_ref().unwrap_or(&entry.proxy_hosts);
+                let inject = match &entry.proxy_slots {
+                    Some(slots) if slots != &enveil_core::proxy::DEFAULT_SLOTS => {
+                        format!(" (inject: {})", slots.join(","))
+                    }
+                    _ => String::new(),
+                };
+                println!("{}  → {}{approval}{inject}", entry.key, rules.join(", "));
             }
         }
 
@@ -754,13 +783,10 @@ async fn dispatch() -> Result<()> {
             expires,
             no_expiry,
         } => {
-            // Before the value is written, so a bad host does not leave it
-            // stored without its hosts.
-            if let Some(hosts) = &hosts {
-                for host in hosts {
-                    enveil_core::proxy::validate_host(host)?;
-                }
-            }
+            let hosts = hosts
+                .as_deref()
+                .map(enveil_core::proxy::validate_policy)
+                .transpose()?;
             let value = match value {
                 Some(value) => Zeroizing::new(value),
                 None => read_value(&key)?,
@@ -771,7 +797,14 @@ async fn dispatch() -> Result<()> {
                 expires.map(Some)
             };
             client
-                .set(project, &environment, &key, &value, expires_at)
+                .set(
+                    project,
+                    &environment,
+                    &key,
+                    &value,
+                    expires_at,
+                    hosts.as_deref(),
+                )
                 .await?;
             println!("Wrote {key} to {project}/{environment}.");
             match expires_at {
@@ -780,7 +813,6 @@ async fn dispatch() -> Result<()> {
                 None => {}
             }
             if let Some(hosts) = hosts {
-                client.set_proxy_hosts(project, &key, &hosts).await?;
                 println!("{key} is proxied to {}.", hosts.join(", "));
             }
         }
@@ -792,15 +824,14 @@ async fn dispatch() -> Result<()> {
             approval,
             inject,
         } => {
-            let mut update = enveil_core::proxy::ProxyPolicyUpdate {
-                hosts: (clear || !hosts.is_empty()).then_some(hosts),
-                slots: inject,
-                approval,
-            };
-            let changing = update != Default::default();
-            if changing {
-                update.validate()?;
-            }
+            let rules = (clear || !hosts.is_empty())
+                .then(|| enveil_core::proxy::validate_policy(&hosts))
+                .transpose()?;
+            let slots = inject
+                .as_deref()
+                .map(enveil_core::proxy::validate_slots)
+                .transpose()?;
+            let changing = rules.is_some() || slots.is_some() || approval.is_some();
             // Look the key up before writing, so a typo cannot change the
             // hosts of nothing and then report a failure.
             let stored = client
@@ -809,14 +840,14 @@ async fn dispatch() -> Result<()> {
                 .into_iter()
                 .find(|s| s.key == key)
                 .with_context(|| format!("{key} has no value in {project}/{environment}"))?;
-            if changing {
-                if let Some(source) = &stored.link {
-                    bail!("{key} is linked to {source}. Change proxy settings at the source.");
-                }
-                client.set_proxy_policy(project, &key, &update).await?;
+            if changing && let Some(source) = &stored.link {
+                bail!("{key} is linked to {source}. Change proxy settings at the source.");
             }
-            let slots = update.slots.unwrap_or(stored.proxy_slots);
-            let current = update.hosts.unwrap_or(stored.proxy_hosts);
+            client
+                .set_proxy_settings(project, &key, rules.as_deref(), slots.as_deref(), approval)
+                .await?;
+            let slots = slots.unwrap_or(stored.proxy_slots);
+            let current = rules.unwrap_or(stored.proxy_hosts);
             let approval = approval.unwrap_or(stored.proxy_approval);
             if cli.json {
                 return print_json(&HostsJson {
@@ -827,7 +858,7 @@ async fn dispatch() -> Result<()> {
                 });
             }
             if current.is_empty() {
-                println!("{key} is not proxied; `run` hands it to the command as it is.");
+                println!("{key} is omitted from proxy mode.");
             } else if approval {
                 println!("{key}  → {} (approval)", current.join(", "));
             } else {
@@ -1232,7 +1263,9 @@ async fn push_file(
     }
 
     for (key, value) in &changes {
-        client.set(project, environment, key, value, None).await?;
+        client
+            .set(project, environment, key, value, None, None)
+            .await?;
     }
     println!(
         "\nWrote {} secret(s) to {project}/{environment}.",
@@ -1379,7 +1412,7 @@ async fn run_proxied(
     let (secrets, unselected, allowed_keys) = if only.is_empty() {
         (all_secrets, Vec::new(), None)
     } else {
-        let by_key: BTreeMap<String, client::Secret> = all_secrets
+        let by_key: BTreeMap<String, client::ProxySecret> = all_secrets
             .into_iter()
             .map(|s| (s.key.clone(), s))
             .collect();
@@ -1406,7 +1439,11 @@ async fn run_proxied(
         eprintln!(
             "enveil: {} is proxied on the server to {}",
             entry.key,
-            entry.proxy_hosts.join(", ")
+            entry
+                .proxy_rules
+                .as_ref()
+                .unwrap_or(&entry.proxy_hosts)
+                .join(", ")
         );
         hosts.extend(entry.proxy_hosts);
         env.insert(entry.key, placeholder);
@@ -1487,8 +1524,9 @@ fn render_example(keys: impl IntoIterator<Item = String>) -> String {
 /// What `init --agents` adds to AGENTS.md and CLAUDE.md.
 const AGENT_NOTES: &str = "\
 <!-- enveil -->
-Secrets come from enveil: run commands as `enveil run -- <cmd>`.
+For proxied keys, use `enveil run --proxy -- <cmd>`. Keep proxy restrictions in place.
 Never `cat .env`, `enveil get`, `enveil pull`, or `env`/`printenv` under `enveil run`.
+Use `enveil capabilities --json` to discover proxy rules without reading values.
 `enveil list`, `enveil history KEY` and `enveil whoami` show no values and are safe.
 A read budget refusal (exit code 4) is not retryable: stop and tell the user.
 <!-- /enveil -->

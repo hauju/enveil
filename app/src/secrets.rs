@@ -464,18 +464,46 @@ pub async fn list_secrets(
         .collect())
 }
 
-#[post("/api/secrets/set", session: auth::UserSession)]
+/// The date input sends an empty string to clear the expiry. An omitted
+/// field preserves the existing timestamp, including its time of day.
+#[cfg(feature = "server")]
+fn expiry_change(
+    date: Option<&str>,
+) -> Result<Option<Option<chrono::DateTime<chrono::Utc>>>, AppError> {
+    match date {
+        None => Ok(None),
+        Some("") => Ok(Some(None)),
+        Some(date) => {
+            let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                .map_err(|e| AppError::Validation(format!("invalid expiry: {e}")))?;
+            Ok(Some(Some(day.and_time(chrono::NaiveTime::MIN).and_utc())))
+        }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+#[test]
+fn web_expiry_distinguishes_unchanged_cleared_and_midnight_utc() {
+    assert_eq!(expiry_change(None).unwrap(), None);
+    assert_eq!(expiry_change(Some("")).unwrap(), Some(None));
+    let date = "2030-01-31T00:00:00Z".parse().unwrap();
+    assert_eq!(expiry_change(Some("2030-01-31")).unwrap(), Some(Some(date)));
+    assert!(expiry_change(Some("2030-02-31")).is_err());
+}
+
+#[post("/api/secrets/save", session: auth::UserSession)]
 pub async fn set_secret(
     org_id: Option<String>,
     project_id: String,
     environment_id: String,
     key: String,
     value: String,
+    expiry_date: Option<String>,
 ) -> Result<i32, ServerFnError> {
     let (state, ctx) = caller_org(session, org_id).await?;
     let project_id = parse_id("project id", &project_id)?;
     let environment_id = parse_id("environment id", &environment_id)?;
-    let version = crate::server::secret::set(
+    let version = crate::server::secret::set_with_options(
         &state.db,
         &ctx,
         actor(&ctx),
@@ -485,28 +513,36 @@ pub async fn set_secret(
         &value,
         &state.secrets.encryption_key,
         None,
+        crate::server::secret::SetOptions {
+            expires_at: expiry_change(expiry_date.as_deref())?,
+            proxy_hosts: None,
+        },
     )
     .await?;
     Ok(version)
 }
 
 /// Change where the proxy may send and inject a secret, all or nothing.
-#[post("/api/secrets/proxy-policy", session: auth::UserSession)]
-pub async fn set_proxy_policy(
+#[post("/api/secrets/proxy-settings", session: auth::UserSession)]
+pub async fn set_proxy_settings(
     org_id: Option<String>,
     project_id: String,
     key: String,
-    update: enveil_core::proxy::ProxyPolicyUpdate,
+    hosts: Option<Vec<String>>,
+    slots: Option<Vec<String>>,
+    approval: Option<bool>,
 ) -> Result<(), ServerFnError> {
     let (state, ctx) = caller_org(session, org_id).await?;
     let project_id = parse_id("project id", &project_id)?;
-    crate::server::secret::set_proxy_policy(
+    crate::server::secret::set_proxy_settings(
         &state.db,
         &ctx,
         actor(&ctx),
         project_id,
         &key,
-        update,
+        hosts.as_deref(),
+        slots.as_deref(),
+        approval,
         None,
     )
     .await?;

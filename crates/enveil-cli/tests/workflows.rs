@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use axum::{Json, Router, routing::get};
+use axum::{Json, Router, response::IntoResponse, routing::get};
 use serde_json::{Value, json};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -116,11 +116,15 @@ async fn hosts_validates_before_writing_and_never_falls_back_to_partial_updates(
         .fallback(
             move |uri: axum::http::Uri, Json(body): Json<Value>| async move {
                 let field = uri.path().rsplit('/').next().unwrap();
-                tx.send((field.to_string(), body)).unwrap();
-                if field == "proxy-policy" {
-                    axum::http::StatusCode::NOT_FOUND
+                tx.send((field.to_string(), body.clone())).unwrap();
+                if body["slots"] == json!(["query"]) {
+                    axum::http::StatusCode::NOT_FOUND.into_response()
+                } else if body["slots"] == json!(["header:x-gone"]) {
+                    let gone =
+                        json!({"error":"Not found", "reason":"not_found", "retryable":false});
+                    (axum::http::StatusCode::NOT_FOUND, Json(gone)).into_response()
                 } else {
-                    axum::http::StatusCode::NO_CONTENT
+                    axum::http::StatusCode::NO_CONTENT.into_response()
                 }
             },
         );
@@ -155,15 +159,20 @@ async fn hosts_validates_before_writing_and_never_falls_back_to_partial_updates(
     assert_eq!(
         requests.try_recv().unwrap(),
         (
-            "proxy-policy".into(),
-            json!({"hosts":["api.test"], "slots":["query"], "approval":false})
+            "proxy-slots".into(),
+            json!({"hosts":["api.test"], "slots":["query"], "required":false})
         )
     );
     assert!(requests.try_recv().is_err());
+    // The server knows the route but not the key: not a reason to upgrade.
+    let out = run(&["--inject", "header:x-gone"]);
+    assert_eq!(out.status.code(), Some(5));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("upgrade"));
+    assert_eq!(requests.try_recv().unwrap().0, "proxy-slots");
     for (args, route) in [
         (vec!["--clear"], "proxy-hosts"),
         (vec!["--approval", "on"], "proxy-approval"),
-        (vec!["--inject", "query"], "proxy-slots"),
+        (vec!["--inject", "path"], "proxy-slots"),
     ] {
         assert!(run(&args).status.success());
         assert_eq!(requests.try_recv().unwrap().0, route);

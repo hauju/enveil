@@ -25,8 +25,8 @@ use crate::routes::Route;
 use crate::secrets::{
     DeletedSecretInfo, EnvironmentInfo, ProjectInfo, ProjectSummary, SecretInfo, create_project,
     delete_secret, list_deleted_secrets, list_environments, list_projects, list_secrets,
-    project_summaries, rename_project, reveal_secret, set_environment_protected, set_proxy_policy,
-    set_secret, set_secret_expiry, undelete_secret,
+    project_summaries, rename_project, reveal_secret, set_environment_protected,
+    set_proxy_settings, set_secret, set_secret_expiry, undelete_secret,
 };
 
 #[component]
@@ -703,6 +703,7 @@ fn SecretEditor(
     // The stored value, once someone asks to see it. Opening the editor alone
     // must not read it: every read is in the audit trail.
     let mut stored = use_signal(|| None::<String>);
+    let mut revealing = use_signal(|| false);
     let initial_expiry = use_hook(|| current_expiry(&secrets, &name.peek()));
     let mut expiry = use_signal(|| initial_expiry.clone().unwrap_or_default());
     let mut saving = use_signal(|| false);
@@ -715,21 +716,24 @@ fn SecretEditor(
     let show_stored = {
         let project_id = project_id.clone();
         move |_| {
-            if !replacing || !value.peek().is_empty() || stored.peek().is_some() {
+            if !replacing
+                || *revealing.peek()
+                || !value.peek().is_empty()
+                || stored.peek().is_some()
+            {
                 return;
             }
             let project_id = project_id.clone();
+            revealing.set(true);
             spawn(async move {
                 match reveal_secret(org(), project_id, environment(), name()).await {
                     Ok(current) => {
-                        // Keep what was typed while it loaded.
-                        if value.peek().is_empty() {
-                            value.set(current.clone());
-                        }
+                        value.set(current.clone());
                         stored.set(Some(current));
                     }
                     Err(e) => error.set(Some(crate::models::error::error_text(&e))),
                 }
+                revealing.set(false);
             });
         }
     };
@@ -740,7 +744,7 @@ fn SecretEditor(
         .unwrap_or_default();
     let save = move |event: FormEvent| {
         event.prevent_default();
-        if saving() {
+        if saving() || !(value_changed || replacing && expiry_changed) {
             return;
         }
         let key = name().trim().to_string();
@@ -757,44 +761,35 @@ fn SecretEditor(
         let new_value = value();
         // Sent only when the field was changed, so saving a value, or adding
         // one to a key that already expires, leaves the expiry alone.
-        let wanted = Some(expiry().trim().to_string()).filter(|d| !d.is_empty());
-        let changed_expiry = (wanted != initial_expiry).then_some(wanted);
+        let wanted = expiry();
+        let changed_expiry =
+            (wanted != initial_expiry.as_deref().unwrap_or_default()).then_some(wanted);
         saving.set(true);
         error.set(None);
         spawn(async move {
-            if value_changed
-                && let Err(e) =
-                    set_secret(org(), project_id.clone(), env, key.clone(), new_value).await
-            {
+            let saved = if value_changed {
+                set_secret(
+                    org(),
+                    project_id,
+                    env,
+                    key.clone(),
+                    new_value,
+                    changed_expiry,
+                )
+                .await
+                .map(|_| ())
+            } else {
+                let date = changed_expiry.unwrap_or_default();
+                let at = (!date.is_empty()).then(|| format!("{date}T00:00:00Z"));
+                set_secret_expiry(org(), project_id, key.clone(), at).await
+            };
+            if let Err(e) = saved {
                 error.set(Some(crate::models::error::error_text(&e)));
                 saving.set(false);
                 return;
             }
             value.set(String::new());
-            if let Some(date) = changed_expiry
-                && let Err(e) = set_secret_expiry(
-                    org(),
-                    project_id,
-                    key.clone(),
-                    date.map(|d| format!("{d}T00:00:00Z")),
-                )
-                .await
-            {
-                if !value_changed {
-                    error.set(Some(crate::models::error::error_text(&e)));
-                    saving.set(false);
-                    return;
-                }
-                show_toast(
-                    format!(
-                        "{key} saved, but expiry was not updated. {}",
-                        crate::models::error::error_text(&e)
-                    ),
-                    ToastLevel::Error,
-                );
-            } else {
-                show_toast(format!("{key} saved"), ToastLevel::Success);
-            }
+            show_toast(format!("{key} saved"), ToastLevel::Success);
             on_saved.call(());
         });
     };
@@ -829,7 +824,9 @@ fn SecretEditor(
                 "Secret value"
             }
             SecretField {
-                id: "secret-draft", value: value(), focus: fixed, disabled: saving(),
+                id: "secret-draft", value: value(), focus: fixed,
+                // A value typed while the stored one loads would be overwritten.
+                disabled: saving() || revealing(),
                 placeholder: if replacing { "Show the current value or type a new one" } else { "" },
                 multiline: stored().is_some_and(|v| v.contains('\n')),
                 oninput: move |text| value.set(text), onshow: show_stored,
@@ -906,6 +903,14 @@ fn secret_is_set(secrets: &[SecretInfo], key: &str, environment_id: &str) -> boo
 mod workspace;
 use workspace::{ConnectCli, InspectSecret, SecretRow};
 
+fn comma_list(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 #[component]
 pub(crate) fn SecretSettings(
     project_id: String,
@@ -931,17 +936,20 @@ pub(crate) fn SecretSettings(
             }
         }
     });
-    let stored_hosts = secret.proxy_hosts.join(", ");
-    let mut hosts = use_signal(|| stored_hosts.clone());
-    let stored_slots = secret.proxy_slots.join(", ");
-    let mut slots = use_signal(|| stored_slots.clone());
+    let mut hosts = use_signal(|| secret.proxy_hosts.join(", "));
+    let mut slots = use_signal(|| secret.proxy_slots.join(", "));
     let stored_approval = secret.proxy_approval;
     let mut approval = use_signal(|| stored_approval);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
+    // Hosts, slots, approval: part of a save that failed, so possibly stored
+    // after all. The next save repeats those, and only those.
+    let mut unsure = use_signal(|| [false; 3]);
     let save = {
         let project_id = project_id.clone();
         let key = secret.key.clone();
+        let stored_hosts = secret.proxy_hosts.clone();
+        let stored_slots = secret.proxy_slots.clone();
         move |e: FormEvent| {
             e.prevent_default();
             if busy() {
@@ -949,36 +957,43 @@ pub(crate) fn SecretSettings(
             }
             let project_id = project_id.clone();
             let key = key.clone();
-            // Only what was changed, so a form opened a while ago does not undo
-            // someone else's change. After a failure it is unknown what is
-            // stored, so the retry sends everything.
-            let all = error.peek().is_some();
-            let update = enveil_core::proxy::ProxyPolicyUpdate {
-                hosts: (all || hosts() != stored_hosts).then(|| {
-                    hosts()
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .collect()
-                }),
-                slots: (all || slots() != stored_slots)
-                    .then(|| slots().split(',').map(str::to_owned).collect()),
-                approval: (all || approval() != stored_approval).then_some(approval()),
-            };
-            if update == Default::default() {
+            let [hosts_sent, slots_sent, approval_sent] = *unsure.peek();
+            let new_hosts = comma_list(&hosts());
+            let new_slots = comma_list(&slots());
+            let changed_hosts = (hosts_sent || new_hosts != stored_hosts).then_some(new_hosts);
+            let changed_slots = (slots_sent || new_slots != stored_slots).then_some(new_slots);
+            let changed_approval =
+                (approval_sent || approval() != stored_approval).then_some(approval());
+            let sent = [
+                changed_hosts.is_some(),
+                changed_slots.is_some(),
+                changed_approval.is_some(),
+            ];
+            if sent == [false; 3] {
                 on_close.call(());
                 return;
             }
             busy.set(true);
             error.set(None);
             spawn(async move {
-                match set_proxy_policy(org(), project_id, key, update).await {
+                let saved = set_proxy_settings(
+                    org(),
+                    project_id,
+                    key,
+                    changed_hosts,
+                    changed_slots,
+                    changed_approval,
+                )
+                .await;
+                match saved {
                     Ok(()) => {
                         show_toast("Secret settings saved", ToastLevel::Success);
                         on_changed.call(());
                     }
-                    Err(e) => error.set(Some(crate::models::error::error_text(&e))),
+                    Err(e) => {
+                        unsure.set(sent);
+                        error.set(Some(crate::models::error::error_text(&e)));
+                    }
                 }
                 busy.set(false);
             });
@@ -1036,10 +1051,10 @@ pub(crate) fn SecretSettings(
                 if local {
                     form { onsubmit: save,
                         label { class: "form-control",
-                            span { class: "label-text", "Allowed proxy hosts" }
-                            input { autofocus: true, class: "input font-mono", placeholder: "api.stripe.com, api.example.com", value: "{hosts}", disabled: busy(), oninput: move |e| hosts.set(e.value()), }
+                            span { class: "label-text", "Allowed proxy hosts or exact routes" }
+                            input { autofocus: true, class: "input font-mono", placeholder: "GET api.stripe.com/v1/balance", value: "{hosts}", disabled: busy(), oninput: move |e| hosts.set(e.value()), }
                         }
-                        p { class: "text-sm text-base-content/70 mt-2", "Hosts that enveil run --proxy may send this secret to. Separate hosts with commas." }
+                        p { class: "text-sm text-base-content/70 mt-2", "Separate rules with commas. A bare host allows all routes. Use METHOD host/path for an exact route without a query string." }
                         label { class: "form-control mt-3",
                             span { class: "label-text", "Injection slots" }
                             input { class: "input font-mono", value: "{slots}", disabled: busy(), oninput: move |e| slots.set(e.value()) }

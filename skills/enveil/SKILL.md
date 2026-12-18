@@ -117,16 +117,19 @@ print them. For a secret that is only ever sent to known HTTPS APIs, restrict it
 to those hosts and run through the proxy:
 
 ```sh
-enveil hosts STRIPE_SECRET_KEY api.stripe.com   # set allowed hosts
+enveil capabilities --json                      # works with proxy-only access
+enveil hosts STRIPE_SECRET_KEY 'GET api.stripe.com/v1/balance'  # replace with one exact rule
 enveil hosts STRIPE_SECRET_KEY                  # show them
 enveil hosts STRIPE_SECRET_KEY --clear          # stop proxying
 enveil hosts STRIPE_SECRET_KEY --approval on    # a person approves each agent first
 enveil set KEY --hosts a.com,b.com              # set value and hosts together
-enveil run --proxy -- npm run dev
+enveil run --proxy -- bun run dev
 ```
 
 With `--proxy` the child sees `__enveil_KEY_…__` instead of the value, and the
-server injects it only on allowed HTTPS hosts and in allowed slots. New keys
+server injects it only on allowed HTTPS requests and in allowed slots. A bare
+host permits all routes. An exact rule requires the listed method and path,
+without a query string, so put the key in a header there. New keys
 default to `auth` (credential headers including Basic). Check `proxy_slots` with
 `enveil hosts KEY --json`. Older keys may allow any header, path and query.
 Use literal placeholders in headers and Basic credentials. Percent-encoded
@@ -163,9 +166,7 @@ prints are safe to show. The CLI also reports host refusals once per key and
 host. The server audits the method, host, path with placeholders reduced to
 `{KEY}` and no query, and the upstream status when recorded.
 
-`hosts` and `run --proxy` need a server that stores per-secret hosts. If either
-fails with a 404, the server is older than the CLI. Fall back to plain `run`
-and tell the user.
+`hosts` and `run --proxy` need a server that stores per-secret hosts. If proxy mode is unavailable, stop and report it. Keep the credential out of the child process.
 
 ## Getting an identity for an agent
 

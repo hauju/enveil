@@ -24,3 +24,7 @@ dist = false
 pr-run-mode = "skip"
 # Build only enveil-cli, not the whole workspace (the server app is heavy)
 precise-builds = true
+
+# The default macos-14 Apple Silicon runner is no longer available.
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"

@@ -168,12 +168,25 @@ run commands can also run `env`. For a secret that is only ever sent to known
 APIs, give it allowed hosts:
 
 ```sh
-enveil hosts STRIPE_SECRET_KEY api.stripe.com   # or: enveil set KEY --hosts a,b
+enveil hosts STRIPE_SECRET_KEY 'GET api.stripe.com/v1/balance'
+enveil capabilities --json                      # proxy rules and approval requirements
 enveil hosts STRIPE_SECRET_KEY                  # show them; --clear removes them
 enveil hosts STRIPE_SECRET_KEY --inject auth    # restrict injection to credential headers
 enveil hosts STRIPE_SECRET_KEY --approval on    # a person approves each agent first
 enveil run --proxy -- bun run dev
 ```
+
+A bare host allows all routes at that host. Pass one quoted `METHOD host/path`
+per allowed route to narrow access. Each update replaces the full list across
+the project. Exact routes match the method and case-sensitive path together.
+They accept no query string, URL escapes, wildcards or path placeholders.
+Use headers for credentials on these routes. The server checks every key used
+before seeking approval or decrypting a value.
+
+`enveil capabilities` works with a proxy-only identity. It shows the configured
+keys, allowed rules and whether machine approval is required in this environment.
+It makes no provider request. Keep credentials and sensitive identifiers out
+of route names because agents can see this metadata.
 
 With `--proxy`, the CLI fetches **metadata only** and gives the command random
 placeholders (`__enveil_STRIPE_SECRET_KEY_…__`). A local HTTPS adapter forwards
@@ -242,8 +255,8 @@ WebSocket upgrades and non-HTTP protocols are unsupported.
 
 Trust the allowed upstreams: the proxy controls where it sends credentials, but
 cannot prevent an upstream from reflecting a value in a response or storing it.
-A proxy-only identity still authorises actions at those upstreams. It is not a
-sandbox or an API-operation allowlist.
+Route rules do not inspect request bodies or filter responses. A single endpoint
+such as GraphQL can still execute many operations. Limit the provider token too.
 
 ### CI without a stored token
 

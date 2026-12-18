@@ -75,24 +75,49 @@ struct LinkBody {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProxyHostsBody {
     hosts: Vec<String>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProxySlotsBody {
     slots: Vec<String>,
+    /// Saved together with the slots, or left as they are when absent.
+    #[serde(default, deserialize_with = "given")]
+    hosts: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "given")]
+    required: Option<bool>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProxyApprovalBody {
     required: bool,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProxySettingsBody {
+    hosts: Vec<String>,
+    required: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SetBody {
     value: String,
     /// Absent leaves the secret's expiry alone; `null` clears it.
+    #[serde(default, deserialize_with = "present")]
+    expires_at: Option<Option<DateTime<Utc>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetWithHostsBody {
+    value: String,
+    proxy_hosts: Vec<String>,
     #[serde(default, deserialize_with = "present")]
     expires_at: Option<Option<DateTime<Utc>>>,
 }
@@ -105,6 +130,16 @@ where
     T: Deserialize<'de>,
 {
     Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// Refuses an explicit `null`, so a malformed field cannot silently drop out
+/// of a combined save.
+fn given<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -279,10 +314,6 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
             get(environment_manifest),
         )
         .route(
-            "/api/v1/projects/{project}/secrets/{key}/proxy-policy",
-            axum::routing::put(set_proxy_policy),
-        )
-        .route(
             "/api/v1/projects/{project}/secrets/{key}/proxy-hosts",
             axum::routing::put(set_proxy_hosts),
         )
@@ -295,8 +326,16 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
             axum::routing::put(set_proxy_slots),
         )
         .route(
+            "/api/v1/projects/{project}/secrets/{key}/proxy-settings",
+            axum::routing::put(set_proxy_settings),
+        )
+        .route(
             "/api/v1/projects/{project}/environments/{environment}/secrets/{key}",
             get(get_secret).put(set_secret).delete(delete_secret),
+        )
+        .route(
+            "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/with-proxy-hosts",
+            axum::routing::put(set_secret_with_hosts),
         )
         .route(
             "/api/v1/projects/{project}/environments/{environment}/secrets/{key}/link",
@@ -900,11 +939,67 @@ async fn environment_manifest(
     }
 }
 
-async fn set_proxy_policy(
+async fn set_proxy_hosts(
     State(state): State<AppState>,
-    Path((project_slug, key)): Path<(String, String)>,
+    Path(path): Path<(String, String)>,
     headers: HeaderMap,
-    Json(body): Json<enveil_core::proxy::ProxyPolicyUpdate>,
+    Json(body): Json<ProxyHostsBody>,
+) -> Response {
+    write_proxy_settings(state, path, headers, Some(body.hosts), None, None).await
+}
+
+async fn set_proxy_approval(
+    State(state): State<AppState>,
+    Path(path): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<ProxyApprovalBody>,
+) -> Response {
+    write_proxy_settings(state, path, headers, None, None, Some(body.required)).await
+}
+
+async fn set_proxy_settings(
+    State(state): State<AppState>,
+    Path(path): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<ProxySettingsBody>,
+) -> Response {
+    write_proxy_settings(
+        state,
+        path,
+        headers,
+        Some(body.hosts),
+        None,
+        Some(body.required),
+    )
+    .await
+}
+
+async fn set_proxy_slots(
+    State(state): State<AppState>,
+    Path(path): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<ProxySlotsBody>,
+) -> Response {
+    write_proxy_settings(
+        state,
+        path,
+        headers,
+        body.hosts,
+        Some(body.slots),
+        body.required,
+    )
+    .await
+}
+
+/// These settings affect every environment. The store also refuses slot and
+/// approval changes from machine identities, including in a combined write.
+async fn write_proxy_settings(
+    state: AppState,
+    (project_slug, key): (String, String),
+    headers: HeaderMap,
+    hosts: Option<Vec<String>>,
+    slots: Option<Vec<String>>,
+    approval: Option<bool>,
 ) -> Response {
     let caller = match caller(&state, &headers).await {
         Ok(caller) => caller,
@@ -917,13 +1012,15 @@ async fn set_proxy_policy(
         };
 
     let ip = source_ip(&headers, state.config.trust_proxy_headers);
-    match secret::set_proxy_policy(
+    match secret::set_proxy_settings(
         &state.db,
         caller.org(),
         caller.principal(),
         project.id,
         &key,
-        body,
+        hosts.as_deref(),
+        slots.as_deref(),
+        approval,
         ip.as_deref(),
     )
     .await
@@ -931,46 +1028,6 @@ async fn set_proxy_policy(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => fail(error),
     }
-}
-
-// Legacy routes accept only their own field and share the project-wide write check.
-async fn set_proxy_hosts(
-    state: State<AppState>,
-    path: Path<(String, String)>,
-    headers: HeaderMap,
-    Json(body): Json<ProxyHostsBody>,
-) -> Response {
-    let update = enveil_core::proxy::ProxyPolicyUpdate {
-        hosts: Some(body.hosts),
-        ..Default::default()
-    };
-    set_proxy_policy(state, path, headers, Json(update)).await
-}
-
-async fn set_proxy_approval(
-    state: State<AppState>,
-    path: Path<(String, String)>,
-    headers: HeaderMap,
-    Json(body): Json<ProxyApprovalBody>,
-) -> Response {
-    let update = enveil_core::proxy::ProxyPolicyUpdate {
-        approval: Some(body.required),
-        ..Default::default()
-    };
-    set_proxy_policy(state, path, headers, Json(update)).await
-}
-
-async fn set_proxy_slots(
-    state: State<AppState>,
-    path: Path<(String, String)>,
-    headers: HeaderMap,
-    Json(body): Json<ProxySlotsBody>,
-) -> Response {
-    let update = enveil_core::proxy::ProxyPolicyUpdate {
-        slots: Some(body.slots),
-        ..Default::default()
-    };
-    set_proxy_policy(state, path, headers, Json(update)).await
 }
 
 async fn get_secret(
@@ -1015,9 +1072,36 @@ async fn get_secret(
 
 async fn set_secret(
     State(state): State<AppState>,
-    Path((project_slug, environment_slug, key)): Path<(String, String, String)>,
+    Path(path): Path<(String, String, String)>,
     headers: HeaderMap,
     Json(body): Json<SetBody>,
+) -> Response {
+    let options = secret::SetOptions {
+        proxy_hosts: None,
+        expires_at: body.expires_at,
+    };
+    write_secret(state, path, headers, &body.value, options).await
+}
+
+async fn set_secret_with_hosts(
+    State(state): State<AppState>,
+    Path(path): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<SetWithHostsBody>,
+) -> Response {
+    let options = secret::SetOptions {
+        proxy_hosts: Some(&body.proxy_hosts),
+        expires_at: body.expires_at,
+    };
+    write_secret(state, path, headers, &body.value, options).await
+}
+
+async fn write_secret(
+    state: AppState,
+    (project_slug, environment_slug, key): (String, String, String),
+    headers: HeaderMap,
+    value: &str,
+    options: secret::SetOptions<'_>,
 ) -> Response {
     let caller = match caller(&state, &headers).await {
         Ok(caller) => caller,
@@ -1035,10 +1119,8 @@ async fn set_secret(
         Ok(pair) => pair,
         Err(error) => return fail(error),
     };
-    // The expiry is the key's in every environment, like its proxy hosts, so
-    // changing it needs Write on the whole project. Checked before the value
-    // is written, so a refusal changes nothing.
-    if body.expires_at.is_some()
+    // Both settings apply to the key in every environment.
+    if (options.expires_at.is_some() || options.proxy_hosts.is_some())
         && let Err(error) =
             access::project_for(&state.db, &caller, &project_slug, Capability::Write).await
     {
@@ -1046,36 +1128,23 @@ async fn set_secret(
     }
 
     let ip = source_ip(&headers, state.config.trust_proxy_headers);
-    let version = match secret::set(
+    let version = match secret::set_with_options(
         &state.db,
         caller.org(),
         caller.principal(),
         project.id,
         environment.id,
         &key,
-        &body.value,
+        value,
         &state.secrets.encryption_key,
         ip.as_deref(),
+        options,
     )
     .await
     {
         Ok(version) => version,
         Err(error) => return fail(error),
     };
-    if let Some(expires_at) = body.expires_at
-        && let Err(error) = secret::set_expiry(
-            &state.db,
-            caller.org(),
-            caller.principal(),
-            project.id,
-            &key,
-            expires_at,
-            ip.as_deref(),
-        )
-        .await
-    {
-        return fail(error);
-    }
     Json(VersionBody { version }).into_response()
 }
 

@@ -75,7 +75,7 @@ Some calls return secret values. Those are recorded in the audit trail against t
 | `GET …/export` | yes | yes, metered per secret |
 | `GET …/manifest` | yes | yes, metered per secret |
 | `POST …/proxy` | no | `secret_proxied` per key, metered before injection. Includes method, host, path without query or placeholder nonce, and upstream status if recorded. |
-| `PUT` / `DELETE …/secrets/{key}`, `PUT …/link`, `POST …/rollback`, `PUT …/proxy-hosts`, `PUT …/proxy-slots`, `PUT …/proxy-approval`, `PUT …/proxy-policy` | no | yes, per changed field for proxy settings |
+| `PUT` / `DELETE …/secrets/{key}`, `PUT …/link`, `POST …/rollback`, `PUT …/proxy-hosts`, `PUT …/proxy-slots`, `PUT …/proxy-approval`, `PUT …/proxy-settings`, `PUT …/with-proxy-hosts` | no | yes |
 | `POST` / `DELETE /api/v1/identities` | no | yes |
 | `GET …/secrets`, `GET …/versions`, `GET /projects`, `GET …/environments`, `GET /whoami` | no | no |
 
@@ -237,6 +237,18 @@ curl -X PUT -H "Authorization: Bearer $ENVEIL_TOKEN" -H "Content-Type: applicati
 
 `PUT` on a linked key is refused with `409 conflict` naming the source; change the value there.
 
+### `PUT …/secrets/{key}/with-proxy-hosts`
+
+Save the environment value, project-wide proxy rules and optional expiry in one transaction. Requires project-wide `write` and role Member or above. Returns the new version and records each change.
+
+Send the same fields as the value PUT plus a required `proxy_hosts` array of bare hosts or exact routes. An empty array disables proxying. Use the plain value PUT to keep the current rules.
+
+```json
+{ "value": "example", "proxy_hosts": ["GET api.example.com/status"], "expires_at": null }
+```
+
+If the server lacks this endpoint, upgrade it before rotating. Sending separate requests can expose the new value under the old rules.
+
 ### `PUT …/secrets/{key}/link`
 
 Make the key a link to a value in another project of the organization. Needs `write` here, `read` on the source, and a person's credential of an admin or owner: a link lets whoever reads this environment read the source. The source must be a value, not a link. Recorded as `secret_linked`. Returns `204`.
@@ -263,18 +275,6 @@ curl -X DELETE -H "Authorization: Bearer $ENVEIL_TOKEN" \
   https://enveil.oxidt.com/api/v1/projects/acme-api/environments/dev/secrets/OLD_KEY
 ```
 
-### `PUT /api/v1/projects/{project}/secrets/{key}/proxy-policy`
-
-Update one or more settings in one transaction. Omitted fields keep their current values. Use `hosts: []` to clear hosts. Empty slot lists, nulls and unknown fields are invalid.
-
-```json
-{ "hosts": ["api.example.com"], "slots": ["auth"], "approval": true }
-```
-
-Requires Member or above and project-wide `write`. Only a person can submit `slots` or `approval`. Protected environments require an admin or owner for human callers. Linked environments follow their source. A key linked everywhere returns `409`.
-
-Success returns `204` and records one event per changed field. A rejected update changes nothing. The single-field routes remain available to older clients. The CLI never splits a combined request if a server lacks this route.
-
 ### `PUT /api/v1/projects/{project}/secrets/{key}/proxy-slots`
 
 Replace the project-wide [injection slots](/docs/concepts/proxy-mode#injection-slots). Requires a person's credential, Member or above, and `write` across the project. Protected environments require an admin or owner. Change a linked key at its source. Returns `204` and records `secret_proxy_slots_changed`.
@@ -282,6 +282,8 @@ Replace the project-wide [injection slots](/docs/concepts/proxy-mode#injection-s
 ```json
 { "slots": ["auth", "header:X-Vendor", "query"] }
 ```
+
+Add `hosts`, `required` or both to save the proxy rules and the approval requirement in the same transaction. A field you leave out keeps its value. If any part is refused, nothing changes. Nulls and unknown fields are refused with `422`.
 
 The server lowercases header names and removes duplicates. Empty lists, unknown slots, invalid header names, hop-by-hop fields, `Host` and `Content-Length` return `400`. New keys default to `["auth"]`. Previously proxied keys retain `["header:*", "path", "query"]`.
 
@@ -299,7 +301,31 @@ curl -X PUT -H "Authorization: Bearer $ENVEIL_TOKEN" -H "Content-Type: applicati
   https://enveil.oxidt.com/api/v1/projects/acme-api/secrets/STRIPE_SECRET_KEY/proxy-hosts
 ```
 
-See [Proxy mode](/docs/concepts/proxy-mode). The relay itself, `GET`/`POST …/environments/{environment}/proxy`, is internal to `enveil run --proxy` and not meant to be called by hand.
+Each `hosts` item accepts a bare hostname or an exact route such as `GET api.stripe.com/v1/balance`.
+A bare host and exact routes for that same host cannot be combined. See [Proxy mode](/docs/concepts/proxy-mode).
+
+### `PUT /api/v1/projects/{project}/secrets/{key}/proxy-settings`
+
+Replace the proxy rules and approval requirement together. Both fields are required. Pass an empty `hosts` array to remove the key from proxy mode. The same rules apply in every environment.
+
+```json
+{ "hosts": ["GET api.stripe.com/v1/balance"], "required": true }
+```
+
+Requires a person with project-wide `write` and role Member or above. Returns `204` and records both changes. If either change fails, both settings retain their previous values. Use `PUT …/proxy-hosts` for rules alone or `PUT …/proxy-approval` with just `required` for approval alone. All three endpoints reject unknown fields with `422` so a misplaced setting cannot be ignored.
+
+### `GET …/environments/{environment}/proxy`
+
+Requires `proxy`. Returns the same metadata as `enveil capabilities --json` without fetching plaintext.
+`proxy_hosts` here contains bare names for TLS routing. `proxy_rules` is the effective allowlist.
+`proxy_slots` lists where in a request the key may be injected.
+`proxy_approval` indicates whether a machine identity needs human approval.
+
+```json
+[{"key":"STRIPE_SECRET_KEY","proxy_hosts":["api.stripe.com"],"proxy_rules":["GET api.stripe.com/v1/balance"],"proxy_slots":["auth"],"proxy_approval":true}]
+```
+
+The corresponding `POST` is internal to the relay.
 
 On the proxy path, enveil sets `x-enveil-error` to the reason on its own refusals and strips it from upstream responses. The adapter and server both return JSON with `error`, `reason` and `retryable` for host refusals. An unknown key and a disallowed host look the same. A person can check `enveil hosts KEY` before replacing the entire host list.
 

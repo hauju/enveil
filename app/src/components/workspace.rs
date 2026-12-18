@@ -104,9 +104,10 @@ pub fn SecretField(
             if multiline {
                 textarea {
                     id, class: "textarea font-mono w-full", rows: "6",
-                    style: if !visible() { "-webkit-text-security: disc" },
                     autocomplete: "off", spellcheck: "false", autocapitalize: "none",
-                    readonly: oninput.is_none(), disabled, value: "{value}",
+                    // A textarea cannot mask its text, so hidden means not rendered.
+                    readonly: oninput.is_none() || !visible(), disabled,
+                    value: if visible() || value.is_empty() { "{value}" } else { "••••••••" },
                     oninput: move |event| {
                         if let Some(update) = oninput { update.call(event.value()); }
                     },

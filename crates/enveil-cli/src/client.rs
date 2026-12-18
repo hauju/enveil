@@ -77,6 +77,18 @@ pub struct Secret {
     pub link: Option<String>,
 }
 
+/// Only the proxy manifest can be read with a proxy-only credential.
+/// Older servers report hosts but omit the rules and approval requirement.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProxySecret {
+    pub key: String,
+    pub proxy_hosts: Vec<String>,
+    pub proxy_rules: Option<Vec<String>>,
+    pub proxy_approval: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_slots: Option<Vec<String>>,
+}
+
 #[derive(Debug, Deserialize)]
 struct SecretValue {
     value: String,
@@ -393,7 +405,11 @@ impl Client {
     }
 
     /// Metadata only: this endpoint never returns plaintext values.
-    pub async fn proxy_secrets(&self, project: &str, environment: &str) -> Result<Vec<Secret>> {
+    pub async fn proxy_secrets(
+        &self,
+        project: &str,
+        environment: &str,
+    ) -> Result<Vec<ProxySecret>> {
         let response = self
             .send(self.http.get(self.url(&format!(
                 "/api/v1/projects/{project}/environments/{environment}/proxy"
@@ -435,85 +451,72 @@ impl Client {
         })
     }
 
-    /// Replace the hosts a secret may be sent to through the proxy, in every
-    /// environment of the project.
-    pub async fn set_proxy_hosts(&self, project: &str, key: &str, hosts: &[String]) -> Result<()> {
-        let response = self
-            .send(
-                self.http
-                    .put(self.url(&format!(
-                        "/api/v1/projects/{project}/secrets/{key}/proxy-hosts"
-                    )))
-                    .json(&serde_json::json!({ "hosts": hosts })),
-            )
-            .await?;
-        Self::check(response, &format!("setting the proxy hosts of {key}")).await?;
-        Ok(())
-    }
-
-    pub async fn set_proxy_policy(
+    /// Omitted settings keep their current values.
+    pub async fn set_proxy_settings(
         &self,
         project: &str,
         key: &str,
-        update: &enveil_core::proxy::ProxyPolicyUpdate,
+        hosts: Option<&[String]>,
+        slots: Option<&[String]>,
+        approval: Option<bool>,
     ) -> Result<()> {
-        // Old servers support single fields. Never split a combined save.
-        match (&update.hosts, &update.slots, update.approval) {
-            (Some(hosts), None, None) => return self.set_proxy_hosts(project, key, hosts).await,
-            (None, Some(slots), None) => return self.set_proxy_slots(project, key, slots).await,
-            (None, None, Some(required)) => {
-                return self.set_proxy_approval(project, key, required).await;
+        // Keep single edits compatible with older servers. Never retry a
+        // combined edit as two writes if the server lacks this endpoint.
+        let (endpoint, body) = match (hosts, slots, approval) {
+            (hosts, Some(slots), approval) => {
+                let mut body = serde_json::json!({ "slots": slots });
+                if let Some(hosts) = hosts {
+                    body["hosts"] = serde_json::json!(hosts);
+                }
+                if let Some(required) = approval {
+                    body["required"] = serde_json::json!(required);
+                }
+                ("proxy-slots", body)
             }
-            _ => {}
-        }
+            (Some(hosts), None, Some(required)) => (
+                "proxy-settings",
+                serde_json::json!({ "hosts": hosts, "required": required }),
+            ),
+            (Some(hosts), None, None) => ("proxy-hosts", serde_json::json!({ "hosts": hosts })),
+            (None, None, Some(required)) => (
+                "proxy-approval",
+                serde_json::json!({ "required": required }),
+            ),
+            (None, None, None) => return Ok(()),
+        };
         let response = self
             .send(
                 self.http
                     .put(self.url(&format!(
-                        "/api/v1/projects/{project}/secrets/{key}/proxy-policy"
+                        "/api/v1/projects/{project}/secrets/{key}/{endpoint}"
                     )))
-                    .json(update),
+                    .json(&body),
             )
             .await?;
-        if matches!(response.status().as_u16(), 404 | 405)
-            || (response.status().is_success()
-                && response.status() != reqwest::StatusCode::NO_CONTENT)
+        let response = match Self::check(response, &format!("updating proxy settings for {key}"))
+            .await
+        {
+            // Only enveil's own answer names a reason. Without one the server
+            // does not know the endpoint.
+            Err(error)
+                if slots.is_some()
+                    && error.downcast_ref::<ApiError>().is_some_and(|e| {
+                        matches!(e.status.as_u16(), 404 | 405) && e.reason.is_none()
+                    }) =>
+            {
+                return Err(error.context(
+                    "The server cannot save injection slots. Nothing was changed; upgrade the enveil server.",
+                ));
+            }
+            other => other?,
+        };
+        if (slots.is_some() || hosts.is_some() && approval.is_some())
+            && response.status() != reqwest::StatusCode::NO_CONTENT
         {
             anyhow::bail!(
-                "Combined proxy changes are unavailable. Check the key and upgrade the enveil server. No individual changes were sent."
+                "Server did not confirm the proxy update for {key}. Check the server version."
             );
         }
-        Self::check(response, &format!("setting the proxy policy of {key}")).await?;
-        Ok(())
-    }
-
-    pub async fn set_proxy_slots(&self, project: &str, key: &str, slots: &[String]) -> Result<()> {
-        let response = self
-            .send(
-                self.http
-                    .put(self.url(&format!(
-                        "/api/v1/projects/{project}/secrets/{key}/proxy-slots"
-                    )))
-                    .json(&serde_json::json!({ "slots": slots })),
-            )
-            .await?;
-        Self::check(response, &format!("setting the proxy slots of {key}")).await?;
-        Ok(())
-    }
-
-    /// Require, or stop requiring, a person's approval before the proxy
-    /// injects a secret for a machine identity, in every environment.
-    pub async fn set_proxy_approval(&self, project: &str, key: &str, required: bool) -> Result<()> {
-        let response = self
-            .send(
-                self.http
-                    .put(self.url(&format!(
-                        "/api/v1/projects/{project}/secrets/{key}/proxy-approval"
-                    )))
-                    .json(&serde_json::json!({ "required": required })),
-            )
-            .await?;
-        Self::check(response, &format!("setting whether {key} needs approval")).await?;
         Ok(())
     }
 
@@ -539,19 +542,21 @@ impl Client {
         key: &str,
         value: &str,
         expires_at: Option<Option<DateTime<Utc>>>,
+        proxy_hosts: Option<&[String]>,
     ) -> Result<()> {
+        let mut path =
+            format!("/api/v1/projects/{project}/environments/{environment}/secrets/{key}");
         let mut body = serde_json::json!({ "value": value });
+        if let Some(hosts) = proxy_hosts {
+            // A legacy server could ignore an extra field on the plain PUT.
+            path.push_str("/with-proxy-hosts");
+            body["proxy_hosts"] = serde_json::json!(hosts);
+        }
         if let Some(expires_at) = expires_at {
             body["expires_at"] = serde_json::json!(expires_at.map(|t| t.to_rfc3339()));
         }
         let response = self
-            .send(
-                self.http
-                    .put(self.url(&format!(
-                        "/api/v1/projects/{project}/environments/{environment}/secrets/{key}"
-                    )))
-                    .json(&body),
-            )
+            .send(self.http.put(self.url(&path)).json(&body))
             .await?;
         Self::check(response, &format!("writing {key}")).await?;
         Ok(())

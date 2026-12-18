@@ -446,7 +446,7 @@ impl McpTools {
                 .map_err(|_| denied(&caller, "change proxy hosts of", &project.slug, "*"))?;
         }
 
-        let version = crate::server::secret::set(
+        let version = crate::server::secret::set_with_options(
             &self.state.db,
             caller.org(),
             caller.principal(),
@@ -456,6 +456,10 @@ impl McpTools {
             &params.0.value,
             &self.state.secrets.encryption_key,
             None,
+            crate::server::secret::SetOptions {
+                proxy_hosts: params.0.proxy_hosts.as_deref(),
+                expires_at: None,
+            },
         )
         .await
         .map_err(to_mcp_error)?;
@@ -465,17 +469,6 @@ impl McpTools {
             params.0.key, project.slug, environment.slug, version
         );
         if let Some(hosts) = &params.0.proxy_hosts {
-            crate::server::secret::set_proxy_hosts(
-                &self.state.db,
-                caller.org(),
-                caller.principal(),
-                project.id,
-                &params.0.key,
-                hosts,
-                None,
-            )
-            .await
-            .map_err(to_mcp_error)?;
             text.push_str(&format!(" Proxy hosts: {}.", hosts.join(", ")));
         }
 

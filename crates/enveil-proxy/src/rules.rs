@@ -85,11 +85,14 @@ pub(crate) fn placeholder_keys(input: &[u8], nonce: &str) -> Vec<(std::ops::Rang
             continue;
         }
         let after = start + prefix.len();
-        let Some(len) = decoded[after..]
+        // Bounded, so repeated prefixes cannot make this scan quadratic.
+        // 255 is the longest key `validate_key` accepts.
+        let limit = decoded.len().min(after + 255 + suffix.len());
+        let Some(len) = decoded[after..limit]
             .windows(suffix.len())
             .position(|w| w == suffix.as_bytes())
         else {
-            break;
+            continue;
         };
         let Ok(key) = std::str::from_utf8(&decoded[after..after + len]) else {
             continue;
@@ -309,6 +312,12 @@ mod tests {
         assert_eq!(
             audit_path(&target.replace('_', "%5f"), nonce),
             "/{TOKEN}/{APP__enveil_TOKEN}"
+        );
+        // Prefixes that never become a placeholder do not hide a later one.
+        let noise = "__enveil_".repeat(60);
+        assert_eq!(
+            placeholder_keys(format!("{noise}/{inner}").as_bytes(), nonce).len(),
+            1
         );
         let mut r = rule();
         r.key = "TOKEN".into();
