@@ -124,6 +124,14 @@ fn AuditRow(entry: AuditEntry, projects: Vec<ProjectInfo>) -> Element {
                 if let Some(slug) = project {
                     span { class: "text-base-content/50 text-xs ml-2", "{slug}" }
                 }
+                if let (Some(method), Some(host), Some(path)) = (&entry.proxy_method, &entry.proxy_host, &entry.proxy_path) {
+                    div { class: "font-mono text-xs text-base-content/70 break-all",
+                        "{method} {host}{path}"
+                        if let Some(status) = entry.upstream_status {
+                            " · {status}"
+                        }
+                    }
+                }
             }
             td { "data-label": "Secret",
                 match entry.secret_key.clone() {

@@ -164,6 +164,10 @@ pub struct AuditEvent {
     /// the trail can say a secret was seen but not which value — the question
     /// that matters once history and rollback exist.
     pub secret_version: Option<i32>,
+    pub proxy_host: Option<String>,
+    pub proxy_method: Option<String>,
+    pub proxy_path: Option<String>,
+    pub upstream_status: Option<i16>,
     pub source_ip: Option<String>,
     pub occurred_at: DateTime<Utc>,
 }
@@ -231,6 +235,10 @@ mod tests {
             environment_id: Some(Uuid::new_v4()),
             secret_key: Some("DATABASE_URL".into()),
             secret_version: Some(3),
+            proxy_host: None,
+            proxy_method: None,
+            proxy_path: None,
+            upstream_status: None,
             source_ip: None,
             occurred_at: Utc::now(),
         };

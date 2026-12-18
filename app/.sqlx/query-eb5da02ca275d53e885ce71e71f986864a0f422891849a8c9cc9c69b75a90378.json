@@ -1,0 +1,109 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.id, a.org_id, a.actor_kind, a.actor_id, a.action, a.project_id,\n                  a.environment_id, a.secret_key, a.secret_version,\n                  a.proxy_host, a.proxy_method, a.proxy_path, a.upstream_status,\n                  host(a.source_ip) as \"source_ip?\", a.occurred_at as \"occurred_at: Ts\"\n           FROM audit_events a\n           JOIN projects p ON p.id = a.project_id\n           WHERE a.org_id = $1 AND p.org_id = $1\n             AND ((a.project_id = $2\n                   AND ((a.action = 'secret_read' AND a.secret_key = $3)\n                        -- An export from before `disclosed_keys` may have\n                        -- carried it; an incident list that leaves out a\n                        -- possible reader is the worse mistake.\n                        OR (a.action = 'environment_exported'\n                            AND (a.disclosed_keys IS NULL OR $3 = ANY(a.disclosed_keys)))))\n                  -- Read in another project through a link to this key.\n                  OR (a.action IN ('secret_read', 'environment_exported')\n                      AND a.linked_from @> jsonb_build_array(\n                            jsonb_build_object('project_id', $2::uuid, 'source_key', $3::text))))\n           ORDER BY a.occurred_at DESC\n           LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "actor_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "actor_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "action",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "project_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "environment_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 7,
+        "name": "secret_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "secret_version",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 9,
+        "name": "proxy_host",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "proxy_method",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "proxy_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "upstream_status",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 13,
+        "name": "source_ip?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
+        "name": "occurred_at: Ts",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      false
+    ]
+  },
+  "hash": "eb5da02ca275d53e885ce71e71f986864a0f422891849a8c9cc9c69b75a90378"
+}

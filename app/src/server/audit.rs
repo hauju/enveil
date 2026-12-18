@@ -54,7 +54,7 @@ pub async fn record(db: &Database, entry: Record<'_>) {
 pub async fn record_link(db: &Database, entry: Record<'_>, linked: &[LinkedFrom]) {
     let action = entry.action.as_db_str();
     let org_id = entry.org_id;
-    if let Err(error) = insert(db, entry, None, linked).await {
+    if let Err(error) = insert(db, entry, None, linked, None).await {
         tracing::error!(
             %error,
             action,
@@ -67,7 +67,7 @@ pub async fn record_link(db: &Database, entry: Record<'_>, linked: &[LinkedFrom]
 /// Append the event for a disclosure, or fail: the caller must not hand out
 /// the value unless this returned `Ok`.
 pub async fn record_disclosure(db: &Database, entry: Record<'_>) -> Result<(), AppError> {
-    disclose(db, entry, None, &[]).await
+    disclose(db, entry, None, &[], None).await.map(drop)
 }
 
 /// [`record_disclosure`] for a value read through a link, naming its source so
@@ -77,7 +77,9 @@ pub async fn record_linked_disclosure(
     entry: Record<'_>,
     linked: &LinkedFrom,
 ) -> Result<(), AppError> {
-    disclose(db, entry, None, std::slice::from_ref(linked)).await
+    disclose(db, entry, None, std::slice::from_ref(linked), None)
+        .await
+        .map(drop)
 }
 
 /// [`record_disclosure`] for a bulk export, naming every key it carried so
@@ -89,7 +91,46 @@ pub async fn record_export(
     keys: &[String],
     linked: &[LinkedFrom],
 ) -> Result<(), AppError> {
-    disclose(db, entry, Some(keys), linked).await
+    disclose(db, entry, Some(keys), linked, None)
+        .await
+        .map(drop)
+}
+
+pub struct Destination<'a> {
+    pub host: &'a str,
+    pub method: &'a str,
+    pub path: &'a str,
+}
+
+/// Record the destination before injection, including the source of a linked key.
+pub async fn record_proxy(
+    db: &Database,
+    entry: Record<'_>,
+    linked: Option<LinkedFrom>,
+    destination: &Destination<'_>,
+) -> Result<Uuid, AppError> {
+    disclose(db, entry, None, linked.as_slice(), Some(destination)).await
+}
+
+/// One bounded update for all the keys in a request. Never hold up the stream
+/// waiting for a connection or a locked audit row.
+pub async fn upstream_status(db: &Database, ids: &[Uuid], status: u16) {
+    if ids.is_empty() {
+        return;
+    }
+    let update = sqlx::query(
+        "UPDATE audit_events SET upstream_status = $1
+         WHERE id = ANY($2) AND action = 'secret_proxied' AND upstream_status IS NULL",
+    )
+    .bind(status as i16)
+    .bind(ids)
+    .execute(&db.pool);
+    if !matches!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), update).await,
+        Ok(Ok(_))
+    ) {
+        tracing::warn!("could not record proxy upstream status");
+    }
 }
 
 async fn disclose(
@@ -97,18 +138,21 @@ async fn disclose(
     entry: Record<'_>,
     keys: Option<&[String]>,
     linked: &[LinkedFrom],
-) -> Result<(), AppError> {
+    destination: Option<&Destination<'_>>,
+) -> Result<Uuid, AppError> {
     let action = entry.action.as_db_str();
     let org_id = entry.org_id;
-    insert(db, entry, keys, linked).await.map_err(|error| {
-        tracing::error!(
-            %error,
-            action,
-            org_id = %org_id,
-            "audit write failed; refusing the disclosure"
-        );
-        AppError::Internal("could not record this read, so it was refused".to_string())
-    })
+    insert(db, entry, keys, linked, destination)
+        .await
+        .map_err(|error| {
+            tracing::error!(
+                %error,
+                action,
+                org_id = %org_id,
+                "audit write failed; refusing the disclosure"
+            );
+            AppError::Internal("could not record this read, so it was refused".to_string())
+        })
 }
 
 async fn insert(
@@ -116,13 +160,14 @@ async fn insert(
     entry: Record<'_>,
     disclosed_keys: Option<&[String]>,
     linked: &[LinkedFrom],
-) -> Result<(), sqlx::Error> {
+    destination: Option<&Destination<'_>>,
+) -> Result<Uuid, sqlx::Error> {
     let linked = (!linked.is_empty()).then_some(sqlx::types::Json(linked));
-    sqlx::query(
+    sqlx::query_scalar(
         r#"INSERT INTO audit_events
              (org_id, actor_kind, actor_id, action, project_id, environment_id, secret_key,
-              secret_version, source_ip, disclosed_keys, linked_from)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::TEXT::INET, $10, $11)"#,
+              secret_version, source_ip, disclosed_keys, linked_from, proxy_host, proxy_method, proxy_path)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::TEXT::INET, $10, $11, $12, $13, $14) RETURNING id"#,
     )
     .bind(entry.org_id)
     .bind(entry.actor.kind_str())
@@ -135,9 +180,11 @@ async fn insert(
     .bind(entry.source_ip)
     .bind(disclosed_keys)
     .bind(linked)
-    .execute(&db.pool)
-    .await?;
-    Ok(())
+    .bind(destination.map(|d| d.host))
+    .bind(destination.map(|d| d.method))
+    .bind(destination.map(|d| d.path))
+    .fetch_one(&db.pool)
+    .await
 }
 
 /// Most recent events for an organization, newest first.
@@ -149,7 +196,7 @@ pub async fn list(
     let limit = limit.clamp(1, 500);
     let rows = sqlx::query!(
         r#"SELECT id, org_id, actor_kind, actor_id, action, project_id, environment_id,
-                  secret_key, secret_version,
+                  secret_key, secret_version, proxy_host, proxy_method, proxy_path, upstream_status,
                   host(source_ip) as "source_ip?", occurred_at as "occurred_at: Ts"
            FROM audit_events
            WHERE org_id = $1
@@ -176,6 +223,10 @@ pub async fn list(
                 environment_id: row.environment_id,
                 secret_key: row.secret_key,
                 secret_version: row.secret_version,
+                proxy_host: row.proxy_host,
+                proxy_method: row.proxy_method,
+                proxy_path: row.proxy_path,
+                upstream_status: row.upstream_status,
                 source_ip: row.source_ip,
                 occurred_at: row.occurred_at,
             })
@@ -235,6 +286,7 @@ pub async fn readers_of(
     let rows = sqlx::query!(
         r#"SELECT a.id, a.org_id, a.actor_kind, a.actor_id, a.action, a.project_id,
                   a.environment_id, a.secret_key, a.secret_version,
+                  a.proxy_host, a.proxy_method, a.proxy_path, a.upstream_status,
                   host(a.source_ip) as "source_ip?", a.occurred_at as "occurred_at: Ts"
            FROM audit_events a
            JOIN projects p ON p.id = a.project_id
@@ -272,6 +324,10 @@ pub async fn readers_of(
                 environment_id: row.environment_id,
                 secret_key: row.secret_key,
                 secret_version: row.secret_version,
+                proxy_host: row.proxy_host,
+                proxy_method: row.proxy_method,
+                proxy_path: row.proxy_path,
+                upstream_status: row.upstream_status,
                 source_ip: row.source_ip,
                 occurred_at: row.occurred_at,
             })

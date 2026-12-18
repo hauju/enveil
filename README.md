@@ -188,6 +188,8 @@ Give agents a machine identity with **Proxy only** access to the required
 environment. This grants use through the proxy, but denies reads, exports,
 history and writes. Read/write tokens still work, but retain their ability to
 fetch plaintext. Proxy usage is metered and audited separately as `secret_proxied`.
+The audit trail shows method, host, path (placeholders reduced to `{KEY}`, no
+query) and upstream status when recorded.
 
 With `--approval on`, an identity's first use of the key at a host is refused
 with a 403 naming the web app's Approvals page, where a person approves it for

@@ -17,7 +17,9 @@ Each event holds:
 - **when**;
 - **from where**: the source IP address.
 
-An event never holds a value.
+For `secret_proxied`, the event also records the method, host and original path. Enveil removes the query, replaces each placeholder with its key in braces (even when percent-encoded), then keeps at most 1,024 bytes on a character boundary. It stores no request headers, body or injected value. Keep sensitive data out of literal paths.
+
+After upstream headers arrive, enveil tries once to add the HTTP status. A null status means no upstream answer was recorded. The request may still have reached the host. Older events have no destination or status.
 
 The audit write for a disclosure lives inside the same function that decrypts. The value is returned only after its event is stored, and if the write fails the read is refused. A new endpoint therefore cannot hand out a secret without recording it. Events for other actions, such as writes, are recorded on a best-effort basis: a failed audit write is logged, and the write itself stands.
 
@@ -29,7 +31,7 @@ In the dashboard, **Audit trail** shows recent activity with disclosures highlig
 | --- | --- |
 | `secret_read` | One value was disclosed: `enveil get`, the `get_secret` MCP tool, a historical version, Reveal in the dashboard |
 | `environment_exported` | A whole environment was disclosed at once: `enveil run`, `pull`, `export_environment`. One event per export, naming every key it carried |
-| `secret_proxied` | A value was injected by [proxy mode](/docs/concepts/proxy-mode) on its way to an allowed host, not disclosed to the caller |
+| `secret_proxied` | [Proxy mode](/docs/concepts/proxy-mode) recorded the key before injecting it for an allowed host. The caller receives no value from enveil |
 | `secret_created`, `secret_updated`, `secret_deleted` | A value was written, replaced (including by rollback) or removed |
 | `secret_proxy_hosts_changed` | A secret's allowed hosts changed, which widens or narrows where it can be sent |
 | `secret_expiry_changed` | A secret's expiry was set or cleared |

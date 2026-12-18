@@ -2070,7 +2070,7 @@ pub async fn proxy_rules(
     metadata: &enveil_proxy::relay::Metadata,
     request: &axum::http::Request<()>,
     source_ip: Option<&str>,
-) -> Result<Vec<enveil_proxy::Rule>, AppError> {
+) -> Result<(Vec<enveil_proxy::Rule>, Vec<Uuid>), AppError> {
     project::get(db, ctx, project_id).await?;
     // Not shown to the caller, but used on their behalf: still a value.
     require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
@@ -2158,6 +2158,13 @@ pub async fn proxy_rules(
     if let Some(error) = pending {
         return Err(error);
     }
+    let path = enveil_proxy::rules::audit_path(&metadata.target, &metadata.nonce);
+    let destination = audit::Destination {
+        host: &metadata.host,
+        method: &metadata.method,
+        path: &path,
+    };
+    let mut audit_ids = Vec::new();
     let mut rules = Vec::new();
     let mut dek = None;
     for (mut rule, ciphertext, mut version, _, _) in used {
@@ -2202,13 +2209,10 @@ pub async fn proxy_rules(
             secret_version: Some(version),
             source_ip,
         };
-        match link {
-            Some(link) => audit::record_linked_disclosure(db, entry, &link.audit()).await?,
-            None => audit::record_disclosure(db, entry).await?,
-        }
+        audit_ids.push(audit::record_proxy(db, entry, link.map(Link::audit), &destination).await?);
         rules.push(rule);
     }
-    Ok(rules)
+    Ok((rules, audit_ids))
 }
 
 #[cfg(test)]
@@ -4090,6 +4094,76 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn proxy_audits_the_original_path_or_refuses_injection(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (ctx, project, dev) = fixture(&db, &master).await;
+        let actor = Principal::User(ctx.user_id());
+        let nonce = enveil_proxy::relay::nonce();
+        let host = "api.example.test";
+        for key in ["KEY", "SECOND"] {
+            set(
+                &db, &ctx, actor, project, dev, key, "private", &master, None,
+            )
+            .await
+            .unwrap();
+            set_proxy_hosts(&db, &ctx, actor, project, key, &[host.into()], None)
+                .await
+                .unwrap();
+            set_proxy_slots(&db, &ctx, actor, project, key, &["path".into()], None)
+                .await
+                .unwrap();
+        }
+        let first = enveil_proxy::relay::placeholder("KEY", &nonce);
+        let second = enveil_proxy::relay::placeholder("SECOND", &nonce).replace('_', "%5f");
+        let meta = enveil_proxy::relay::Metadata {
+            host: host.into(),
+            method: "POST".into(),
+            target: format!("/v1/{first}/{second}?token=private"),
+            headers: vec![],
+            nonce,
+            keys: None,
+        };
+        let request = meta.request().unwrap();
+        let inject = || {
+            proxy_rules(
+                &db, &ctx, actor, project, dev, &master, &meta, &request, None,
+            )
+        };
+        let (_, ids) = inject().await.unwrap();
+        assert_eq!(ids.len(), 2);
+        for event in audit::list(&db, &ctx, 50).await.unwrap() {
+            if ids.contains(&event.id) {
+                assert_eq!(event.proxy_host.as_deref(), Some(host));
+                assert_eq!(event.proxy_method.as_deref(), Some("POST"));
+                assert_eq!(event.proxy_path.as_deref(), Some("/v1/{KEY}/{SECOND}"));
+            } else {
+                assert!(
+                    event.proxy_host.is_none()
+                        && event.proxy_method.is_none()
+                        && event.proxy_path.is_none()
+                );
+            }
+            assert_eq!(event.upstream_status, None);
+        }
+        audit::upstream_status(&db, &ids, 404).await;
+        let events = audit::list(&db, &ctx, 50).await.unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e.upstream_status == Some(404))
+                .count(),
+            2
+        );
+
+        sqlx::query("DROP TABLE audit_events CASCADE")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert!(matches!(inject().await, Err(AppError::Internal(_))));
+    }
+
+    #[sqlx::test]
     async fn the_proxy_injects_a_link_with_its_sources_hosts(pool: PgPool) {
         let db = Database::from_pool(pool);
         let f = linked_fixture(&db).await;
@@ -4160,7 +4234,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let rules = proxy_rules(
+        let (rules, ids) = proxy_rules(
             &db,
             &f.ctx,
             f.owner(),
@@ -4175,6 +4249,14 @@ mod tests {
         .unwrap();
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].value, "first");
+        audit::upstream_status(&db, &ids, 201).await;
+        audit::upstream_status(&db, &ids, 500).await;
+        let events = audit::list(&db, &f.ctx, 50).await.unwrap();
+        let event = events.iter().find(|e| e.id == ids[0]).unwrap();
+        assert_eq!(event.proxy_host.as_deref(), Some("smtp.example.test"));
+        assert_eq!(event.proxy_method.as_deref(), Some("GET"));
+        assert_eq!(event.proxy_path.as_deref(), Some("/"));
+        assert_eq!(event.upstream_status, Some(201));
         let linked_from: serde_json::Value = sqlx::query_scalar(
             "SELECT linked_from FROM audit_events WHERE action = 'secret_proxied'",
         )

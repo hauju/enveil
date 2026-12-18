@@ -117,7 +117,7 @@ pub async fn forward(
         Err(_) => return fail(AppError::Validation("Invalid proxy request".into())),
     };
     let ip = source_ip(&headers, state.config.trust_proxy_headers);
-    let rules = match secret::proxy_rules(
+    let (rules, audit_ids) = match secret::proxy_rules(
         &state.db,
         caller.org(),
         caller.principal(),
@@ -158,8 +158,20 @@ pub async fn forward(
     *request.headers_mut() = rewritten.headers;
     let (parts, _) = request.into_parts();
     let request = Request::from_parts(parts, reqwest::Body::wrap_stream(body.into_data_stream()));
-    match enveil_proxy::relay::forward(&metadata.host, request).await {
-        Ok(response) => upstream_response(response),
+    let result = enveil_proxy::relay::forward(&metadata.host, request).await;
+    relay_response(&state.db, &audit_ids, result).await
+}
+
+async fn relay_response(
+    db: &super::db::Database,
+    audit_ids: &[uuid::Uuid],
+    result: std::io::Result<axum::http::Response<enveil_proxy::relay::Body>>,
+) -> Response {
+    match result {
+        Ok(response) => {
+            super::audit::upstream_status(db, audit_ids, response.status().as_u16()).await;
+            upstream_response(response)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
             (StatusCode::FORBIDDEN, "Upstream address is not allowed").into_response()
         }
@@ -543,6 +555,53 @@ mod tests {
         server.abort();
     }
 
+    #[sqlx::test]
+    async fn only_upstream_answers_record_status_even_on_errors(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let user = seed_user(&db, "status").await;
+        let org = org::create_personal(&db, user, "status@example.test")
+            .await
+            .unwrap();
+        let id: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO audit_events (org_id, actor_kind, actor_id, action)
+             VALUES ($1, 'user', $2, 'secret_proxied') RETURNING id",
+        )
+        .bind(org.id)
+        .bind(user)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        let status = || {
+            sqlx::query_scalar::<_, Option<i16>>(
+                "SELECT upstream_status FROM audit_events WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&db.pool)
+        };
+
+        let failure = Err(std::io::ErrorKind::ConnectionRefused.into());
+        let response = relay_response(&db, &[id], failure).await;
+        assert_eq!(response.status(), 502);
+        assert_eq!(status().await.unwrap(), None);
+
+        let upstream = || {
+            Ok(axum::http::Response::builder()
+                .status(502)
+                .body(enveil_proxy::relay::Body::default())
+                .unwrap())
+        };
+        let response = relay_response(&db, &[id], upstream()).await;
+        assert_eq!(response.status(), 502);
+        assert_eq!(status().await.unwrap(), Some(502));
+
+        sqlx::query("DROP TABLE audit_events CASCADE")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let response = relay_response(&db, &[id], upstream()).await;
+        assert_eq!(response.status(), 502);
+    }
+
     #[test]
     fn an_upstream_cannot_send_the_server_markers() {
         let upstream = axum::http::Response::builder()
@@ -638,7 +697,7 @@ mod tests {
             )
             .await
             .unwrap();
-            let rules = secret::proxy_rules(
+            let (rules, _) = secret::proxy_rules(
                 &db,
                 &ctx,
                 actor,
@@ -679,7 +738,7 @@ mod tests {
             keys: Some(vec!["UNUSED".into()]),
         };
         let narrowed_req = narrowed.request().unwrap();
-        let rules = secret::proxy_rules(
+        let (rules, _) = secret::proxy_rules(
             &db,
             &ctx,
             actor,
@@ -697,7 +756,7 @@ mod tests {
         secret::set_proxy_hosts(&db, &ctx, actor, project.id, "API_TOKEN", &[], None)
             .await
             .unwrap();
-        let rules = secret::proxy_rules(
+        let (rules, _) = secret::proxy_rules(
             &db,
             &ctx,
             actor,

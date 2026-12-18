@@ -436,6 +436,7 @@ mod tests {
             None,
         )
         .await
+        .map(|(rules, _)| rules)
     }
 
     fn pending_id(result: Result<Vec<enveil_proxy::Rule>, AppError>) -> Uuid {

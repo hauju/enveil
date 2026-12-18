@@ -37,7 +37,7 @@ What happens:
 4. For an HTTPS request to an allowed host, the adapter sends the request, placeholders included, over authenticated HTTPS to the enveil server.
 5. The server checks the credential, allowed hosts and injection slots on that request, decrypts only the secrets whose placeholders appear in it, substitutes them, and connects to the upstream itself. The response streams back, SSE included.
 
-At startup the CLI prints, on stderr, each proxied key and the hosts it goes to. It contains no value and is safe to show. What was actually injected, and where, is in the audit trail.
+At startup the CLI prints, on stderr, each proxied key and the hosts it goes to. It contains no value and is safe to show. The [audit trail](/docs/concepts/audit-and-budgets) records each key and version before injection, with the method, host and original path. Placeholders appear as `{KEY}` and the query is omitted. For example, `POST api.stripe.com/v1/charges · 200` includes the upstream status. A missing status means no upstream answer was recorded.
 
 ### Injection slots
 

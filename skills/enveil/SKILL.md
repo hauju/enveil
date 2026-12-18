@@ -148,8 +148,8 @@ the user, wait until they say it is approved, then retry. Don't switch approval
 off yourself.
 
 Prefer `--proxy` whenever the project has proxied secrets. The startup lines it
-prints (which key is proxied to which hosts) are safe to show; individual
-requests are not logged locally.
+prints are safe to show. The server audits the method, host, path with placeholders reduced to
+`{KEY}` and no query, and the upstream status when recorded.
 
 `hosts` and `run --proxy` need a server that stores per-secret hosts. If either
 fails with a 404, the server is older than the CLI. Fall back to plain `run`

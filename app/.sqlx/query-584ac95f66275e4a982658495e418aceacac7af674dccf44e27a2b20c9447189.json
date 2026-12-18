@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, org_id, actor_kind, actor_id, action, project_id, environment_id,\n                  secret_key, secret_version,\n                  host(source_ip) as \"source_ip?\", occurred_at as \"occurred_at: Ts\"\n           FROM audit_events\n           WHERE org_id = $1\n           ORDER BY occurred_at DESC\n           LIMIT $2",
+  "query": "SELECT id, org_id, actor_kind, actor_id, action, project_id, environment_id,\n                  secret_key, secret_version, proxy_host, proxy_method, proxy_path, upstream_status,\n                  host(source_ip) as \"source_ip?\", occurred_at as \"occurred_at: Ts\"\n           FROM audit_events\n           WHERE org_id = $1\n           ORDER BY occurred_at DESC\n           LIMIT $2",
   "describe": {
     "columns": [
       {
@@ -50,11 +50,31 @@
       },
       {
         "ordinal": 9,
-        "name": "source_ip?",
+        "name": "proxy_host",
         "type_info": "Text"
       },
       {
         "ordinal": 10,
+        "name": "proxy_method",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "proxy_path",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "upstream_status",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 13,
+        "name": "source_ip?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
         "name": "occurred_at: Ts",
         "type_info": "Timestamptz"
       }
@@ -75,9 +95,13 @@
       true,
       true,
       true,
+      true,
+      true,
+      true,
+      true,
       null,
       false
     ]
   },
-  "hash": "fa7d29e42f649fe9c0243bf75b02b71631033f6b0c73b3477a353b32ec802ac3"
+  "hash": "584ac95f66275e4a982658495e418aceacac7af674dccf44e27a2b20c9447189"
 }

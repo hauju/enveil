@@ -73,6 +73,7 @@ Some calls return secret values. Those are recorded in the audit trail against t
 | `GET …/versions/{version}` | yes | yes, metered |
 | `GET …/export` | yes | yes, metered per secret |
 | `GET …/manifest` | yes | yes, metered per secret |
+| `POST …/proxy` | no | `secret_proxied` per key, metered before injection. Includes method, host, path without query or placeholder nonce, and upstream status if recorded. |
 | `PUT` / `DELETE …/secrets/{key}`, `PUT …/link`, `POST …/rollback`, `PUT …/proxy-hosts`, `PUT …/proxy-slots` | no | yes |
 | `POST` / `DELETE /api/v1/identities` | no | yes |
 | `GET …/secrets`, `GET …/versions`, `GET /projects`, `GET …/environments`, `GET /whoami` | no | no |

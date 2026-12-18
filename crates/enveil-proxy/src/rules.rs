@@ -110,6 +110,32 @@ fn url_matches(part: &str, placeholder: &str) -> Vec<std::ops::Range<usize>> {
     ranges
 }
 
+/// Only valid keys from this run, never surrounding header or URL data.
+pub(crate) fn placeholder_keys<'a>(text: &'a str, nonce: &str) -> impl Iterator<Item = &'a str> {
+    let suffix = format!("_{nonce}__");
+    text.match_indices("__enveil")
+        .filter_map(move |(start, _)| {
+            let after = text[start..].strip_prefix("__enveil_")?;
+            let (key, _) = after.split_once(&suffix)?;
+            (key == key.trim() && enveil_core::secret::validate_key(key).is_ok()).then_some(key)
+        })
+}
+
+/// Redact before truncating so even a placeholder crossing the limit loses its nonce.
+pub fn audit_path(target: &str, nonce: &str) -> String {
+    let original = target.split('?').next().unwrap();
+    let decoded = percent_encoding::percent_decode_str(original).decode_utf8_lossy();
+    let mut path = original.to_owned();
+    for key in placeholder_keys(&decoded, nonce) {
+        let token = crate::relay::placeholder(key, nonce);
+        for range in url_matches(&path, &token).into_iter().rev() {
+            path.replace_range(range, &format!("{{{key}}}"));
+        }
+    }
+    path.truncate(path.floor_char_boundary(1024));
+    path
+}
+
 pub fn rewrite(
     host: &str,
     path_and_query: &str,
@@ -249,6 +275,17 @@ mod tests {
             map.insert(*name, HeaderValue::from_str(value).unwrap());
         }
         map
+    }
+
+    #[test]
+    fn audit_paths_are_redacted_before_the_byte_limit() {
+        let r = rule();
+        let prefix = "/".repeat(1011);
+        let target = format!("{prefix}{}é?private", r.placeholder);
+        assert_eq!(
+            audit_path(&target, "0123456789abcdef"),
+            format!("{prefix}{{STRIPE_KEY}}")
+        );
     }
 
     #[test]
