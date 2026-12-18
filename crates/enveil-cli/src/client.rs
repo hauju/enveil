@@ -51,6 +51,11 @@ pub struct Environment {
     pub protected: bool,
 }
 
+// Servers predating slots inject into any header, path or query.
+fn legacy_slots() -> Vec<String> {
+    enveil_core::proxy::LEGACY_SLOTS.map(String::from).into()
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Secret {
     pub key: String,
@@ -61,6 +66,8 @@ pub struct Secret {
     /// Absent from servers that predate proxy approvals.
     #[serde(default)]
     pub proxy_approval: bool,
+    #[serde(default = "legacy_slots")]
+    pub proxy_slots: Vec<String>,
     /// Absent from servers that predate expiry.
     #[serde(default)]
     pub expires_at: Option<DateTime<Utc>>,
@@ -444,6 +451,20 @@ impl Client {
         Ok(())
     }
 
+    pub async fn set_proxy_slots(&self, project: &str, key: &str, slots: &[String]) -> Result<()> {
+        let response = self
+            .send(
+                self.http
+                    .put(self.url(&format!(
+                        "/api/v1/projects/{project}/secrets/{key}/proxy-slots"
+                    )))
+                    .json(&serde_json::json!({ "slots": slots })),
+            )
+            .await?;
+        Self::check(response, &format!("setting the proxy slots of {key}")).await?;
+        Ok(())
+    }
+
     /// Require, or stop requiring, a person's approval before the proxy
     /// injects a secret for a machine identity, in every environment.
     pub async fn set_proxy_approval(&self, project: &str, key: &str, required: bool) -> Result<()> {
@@ -729,12 +750,20 @@ mod tests {
     }
 
     #[test]
+    fn old_servers_do_not_claim_auth_only() {
+        let secret: Secret =
+            serde_json::from_str(r#"{"key":"TOKEN","proxy_hosts":["example.test"]}"#).unwrap();
+        assert_eq!(secret.proxy_slots, ["header:*", "path", "query"]);
+    }
+
+    #[test]
     fn json_output_has_stable_field_names() {
         let secret = Secret {
             key: "STRIPE_KEY".to_string(),
             note: None,
             proxy_hosts: vec!["api.stripe.com".to_string()],
             proxy_approval: true,
+            proxy_slots: vec!["auth".into()],
             expires_at: Some("2027-01-01T00:00:00Z".parse().unwrap()),
             link: None,
         };
@@ -745,6 +774,7 @@ mod tests {
                 "note": null,
                 "proxy_hosts": ["api.stripe.com"],
                 "proxy_approval": true,
+                "proxy_slots": ["auth"],
                 "expires_at": "2027-01-01T00:00:00Z"
             })
         );

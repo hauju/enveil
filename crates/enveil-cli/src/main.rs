@@ -143,6 +143,9 @@ enum Command {
         /// injects it for a machine identity.
         #[arg(long, value_name = "on|off", value_parser = clap::builder::BoolishValueParser::new())]
         approval: Option<bool>,
+        /// Replace injection slots (auth, header:NAME, header:*, path, query).
+        #[arg(long, value_delimiter = ',')]
+        inject: Option<Vec<String>>,
     },
     /// Make a key a link to a value in another project.
     ///
@@ -365,6 +368,7 @@ struct HostsJson<'a> {
     key: &'a str,
     proxy_hosts: &'a [String],
     proxy_approval: bool,
+    proxy_slots: &'a [String],
 }
 
 #[tokio::main]
@@ -717,6 +721,9 @@ async fn dispatch() -> Result<()> {
                     if secret.proxy_approval {
                         line.push_str(" (approval)");
                     }
+                    if secret.proxy_slots != enveil_core::proxy::DEFAULT_SLOTS {
+                        line.push_str(&format!(" (inject: {})", secret.proxy_slots.join(",")));
+                    }
                 }
                 if let Some(note) = secret.note {
                     line.push_str(&format!("\t{note}"));
@@ -776,6 +783,7 @@ async fn dispatch() -> Result<()> {
             hosts,
             clear,
             approval,
+            inject,
         } => {
             // Look the key up before writing, so a typo cannot change the
             // hosts of nothing and then report a failure.
@@ -785,6 +793,16 @@ async fn dispatch() -> Result<()> {
                 .into_iter()
                 .find(|s| s.key == key)
                 .with_context(|| format!("{key} has no value in {project}/{environment}"))?;
+            let slots = if let Some(inject) = inject {
+                if let Some(source) = &stored.link {
+                    bail!("{key} is linked to {source}. Change injection slots at the source.");
+                }
+                let slots = enveil_core::proxy::validate_slots(&inject)?;
+                client.set_proxy_slots(project, &key, &slots).await?;
+                slots
+            } else {
+                stored.proxy_slots
+            };
             let current = if clear || !hosts.is_empty() {
                 client.set_proxy_hosts(project, &key, &hosts).await?;
                 hosts
@@ -800,6 +818,7 @@ async fn dispatch() -> Result<()> {
                     key: &key,
                     proxy_hosts: &current,
                     proxy_approval: approval,
+                    proxy_slots: &slots,
                 });
             }
             if current.is_empty() {
@@ -809,6 +828,7 @@ async fn dispatch() -> Result<()> {
             } else {
                 println!("{key}  → {}", current.join(", "));
             }
+            println!("Injection slots: {}", slots.join(", "));
         }
 
         Command::Link { key, from, replace } => {
@@ -1814,6 +1834,7 @@ mod tests {
             key: "STRIPE_KEY",
             proxy_hosts: &hosts,
             proxy_approval: true,
+            proxy_slots: &["auth".into()],
         })
         .unwrap();
         assert_eq!(
@@ -1821,7 +1842,8 @@ mod tests {
             serde_json::json!({
                 "key": "STRIPE_KEY",
                 "proxy_hosts": ["api.stripe.com"],
-                "proxy_approval": true
+                "proxy_approval": true,
+                "proxy_slots": ["auth"]
             })
         );
     }

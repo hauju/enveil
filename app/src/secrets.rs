@@ -61,6 +61,7 @@ pub struct SecretInfo {
     pub proxy_hosts: Vec<String>,
     /// Whether a person must approve before the proxy injects it for an agent.
     pub proxy_approval: bool,
+    pub proxy_slots: Vec<String>,
     /// RFC 3339, when the credential lapses.
     pub expires_at: Option<String>,
     /// Environments where the key is a link to a value in another project.
@@ -89,6 +90,7 @@ pub struct LinkInfo {
     pub source: String,
     pub proxy_hosts: Vec<String>,
     pub proxy_approval: bool,
+    pub proxy_slots: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -398,6 +400,7 @@ pub async fn list_secrets(
             set_in: s.set_in.iter().map(uuid::Uuid::to_string).collect(),
             proxy_hosts: s.proxy_hosts,
             proxy_approval: s.proxy_approval,
+            proxy_slots: s.proxy_slots,
             expires_at: s.expires_at.map(|t| t.to_rfc3339()),
             links: s
                 .links
@@ -407,6 +410,7 @@ pub async fn list_secrets(
                     source: l.source(),
                     proxy_hosts: l.proxy_hosts.clone(),
                     proxy_approval: l.proxy_approval,
+                    proxy_slots: l.proxy_slots.clone(),
                 })
                 .collect(),
         })
@@ -480,6 +484,28 @@ pub async fn set_proxy_approval(
         project_id,
         &key,
         required,
+        None,
+    )
+    .await?;
+    Ok(())
+}
+
+#[post("/api/secrets/proxy-slots", session: auth::UserSession)]
+pub async fn set_proxy_slots(
+    org_id: Option<String>,
+    project_id: String,
+    key: String,
+    slots: Vec<String>,
+) -> Result<(), ServerFnError> {
+    let (state, ctx) = caller_org(session, org_id).await?;
+    let project_id = parse_id("project id", &project_id)?;
+    crate::server::secret::set_proxy_slots(
+        &state.db,
+        &ctx,
+        actor(&ctx),
+        project_id,
+        &key,
+        &slots,
         None,
     )
     .await?;

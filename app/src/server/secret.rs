@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 use enveil_core::audit::AuditAction;
 use enveil_core::identity::{Principal, ReadLimits};
-use enveil_core::proxy::validate_host;
+use enveil_core::proxy::{validate_host, validate_slots};
 use enveil_core::secret::{SecretVersion, validate_key};
 use uuid::Uuid;
 
@@ -147,6 +147,7 @@ pub struct SecretSummary {
     pub proxy_hosts: Vec<String>,
     /// Whether a person must approve before the proxy injects it for an agent.
     pub proxy_approval: bool,
+    pub proxy_slots: Vec<String>,
     /// When the credential lapses, if it has a known lifetime.
     pub expires_at: Option<Ts>,
     /// Environments where the key is a link to another value instead.
@@ -165,6 +166,7 @@ pub struct SecretLink {
     /// source is, so these are not kept twice.
     pub proxy_hosts: Vec<String>,
     pub proxy_approval: bool,
+    pub proxy_slots: Vec<String>,
     pub expires_at: Option<Ts>,
 }
 
@@ -191,6 +193,7 @@ struct Link {
     source_key: String,
     proxy_hosts: Vec<String>,
     proxy_approval: bool,
+    proxy_slots: Vec<String>,
     expires_at: Option<Ts>,
     /// `None` only if the source value is gone, which the foreign key rules
     /// out; still an error rather than an empty value if it ever happens.
@@ -207,6 +210,7 @@ impl Link {
             source_key: self.source_key.clone(),
             proxy_hosts: self.proxy_hosts.clone(),
             proxy_approval: self.proxy_approval,
+            proxy_slots: self.proxy_slots.clone(),
             expires_at: self.expires_at,
         }
     }
@@ -257,7 +261,7 @@ async fn links<'c>(
         r#"SELECT l.secret_id, s.key, l.environment_id,
                   ss.project_id AS source_project_id, sp.slug AS source_project,
                   l.source_environment_id, se.slug AS source_environment,
-                  ss.key AS source_key, ss.proxy_hosts, ss.proxy_approval, ss.expires_at,
+                  ss.key AS source_key, ss.proxy_hosts, ss.proxy_slots, ss.proxy_approval, ss.expires_at,
                   v.ciphertext, v.version
            FROM secret_links l
            JOIN secrets s ON s.id = l.secret_id
@@ -987,6 +991,58 @@ pub async fn set_proxy_approval(
     Ok(())
 }
 
+pub async fn set_proxy_slots(
+    db: &Database,
+    ctx: &OrgContext,
+    actor: Principal,
+    project_id: Uuid,
+    key: &str,
+    slots: &[String],
+    source_ip: Option<&str>,
+) -> Result<(), AppError> {
+    if actor.is_machine() {
+        return Err(AppError::Forbidden(
+            "Only a person can change proxy injection slots.".into(),
+        ));
+    }
+    ctx.require_role(Role::Member)?;
+    project::get(db, ctx, project_id).await?;
+    require_unprotected(db, ctx, actor, project_id, None).await?;
+    refuse_only_linked(db, project_id, key).await?;
+
+    let slots = validate_slots(slots).map_err(|e| AppError::Validation(e.to_string()))?;
+    let updated = sqlx::query!(
+        r#"UPDATE secrets SET proxy_slots = $1, updated_at = NOW()
+           WHERE project_id = $2 AND key = $3"#,
+        &slots,
+        project_id,
+        key
+    )
+    .execute(&db.pool)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(AppError::NotFound);
+    }
+
+    audit::record(
+        db,
+        Record {
+            org_id: ctx.org_id(),
+            actor,
+            action: AuditAction::SecretProxySlotsChanged,
+            project_id: Some(project_id),
+            environment_id: None,
+            secret_key: Some(key),
+            secret_version: None,
+            source_ip,
+        },
+    )
+    .await;
+
+    Ok(())
+}
+
 /// Set or clear when a secret's credential lapses.
 ///
 /// Project-wide, like the proxy hosts. A changed expiry starts the reminders
@@ -1060,18 +1116,19 @@ pub async fn list(
         note: Option<String>,
         proxy_hosts: Vec<String>,
         proxy_approval: bool,
+        proxy_slots: Vec<String>,
         expires_at: Option<Ts>,
         set_in: Vec<Uuid>,
     }
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT s.id, s.key, s.note, s.proxy_hosts, s.proxy_approval,
+        "SELECT s.id, s.key, s.note, s.proxy_hosts, s.proxy_slots, s.proxy_approval,
                 s.expires_at,
                 COALESCE(ARRAY_AGG(v.environment_id) FILTER (WHERE v.environment_id IS NOT NULL), '{}') AS set_in
          FROM secrets s
          LEFT JOIN secret_values v ON v.secret_id = s.id AND v.deleted_at IS NULL
          WHERE s.project_id = $1 AND (v.secret_id IS NOT NULL
              OR EXISTS (SELECT 1 FROM secret_links l WHERE l.secret_id = s.id))
-         GROUP BY s.id, s.key, s.note, s.proxy_hosts, s.proxy_approval, s.expires_at
+         GROUP BY s.id, s.key, s.note, s.proxy_hosts, s.proxy_slots, s.proxy_approval, s.expires_at
          ORDER BY s.key",
     )
     .bind(project_id)
@@ -1094,6 +1151,7 @@ pub async fn list(
             set_in: row.set_in,
             proxy_hosts: row.proxy_hosts,
             proxy_approval: row.proxy_approval,
+            proxy_slots: row.proxy_slots,
             expires_at: row.expires_at,
         })
         .collect())
@@ -1961,6 +2019,40 @@ pub async fn purge_deleted(db: &Database) -> Result<u64, AppError> {
     Ok(total)
 }
 
+pub(super) fn slot_denied(
+    denied: enveil_proxy::rules::SlotDenied,
+    source: Option<SecretLink>,
+) -> AppError {
+    let enveil_proxy::rules::SlotDenied {
+        key,
+        slot,
+        mut slots,
+    } = denied;
+    let target = match source {
+        Some(link) => format!(
+            "{} -p {} -e {}",
+            link.source_key, link.source_project, link.source_environment
+        ),
+        None => key.clone(),
+    };
+    slots.push(slot.clone());
+    // HTTP field names may contain shell metacharacters, including single quotes.
+    let args = slots.join(",");
+    let args = if args
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-_:,.".contains(&b))
+    {
+        args
+    } else {
+        format!("'{}'", args.replace('\'', "'\\''"))
+    };
+    AppError::ProxySlotDenied {
+        key,
+        slot,
+        command: format!("enveil hosts {target} --inject {args}"),
+    }
+}
+
 /// Decrypt only placeholders used on an allowed host. Host policy and values
 /// come from the same database snapshot; no caller supplies either of them.
 ///
@@ -1982,8 +2074,8 @@ pub async fn proxy_rules(
     project::get(db, ctx, project_id).await?;
     // Not shown to the caller, but used on their behalf: still a value.
     require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
-    let mut rows: Vec<(Uuid, String, bool, String, i32)> = sqlx::query_as(
-        "SELECT s.id, s.key, s.proxy_approval, v.ciphertext, v.version FROM secrets s
+    let mut rows: Vec<(Uuid, String, bool, Vec<String>, String, i32)> = sqlx::query_as(
+        "SELECT s.id, s.key, s.proxy_approval, s.proxy_slots, v.ciphertext, v.version FROM secrets s
          JOIN secret_values v ON v.secret_id = s.id
          WHERE s.project_id = $1 AND v.environment_id = $2
            AND v.deleted_at IS NULL
@@ -2003,6 +2095,7 @@ pub async fn proxy_rules(
                 link.secret_id,
                 link.key.clone(),
                 link.proxy_approval,
+                link.proxy_slots.clone(),
                 String::new(),
                 0,
             ));
@@ -2013,8 +2106,7 @@ pub async fn proxy_rules(
         return Err(AppError::Unauthorized);
     }
     let mut used = Vec::new();
-    let mut pending = None;
-    for (secret_id, key, proxy_approval, ciphertext, version) in rows {
+    for (secret_id, key, proxy_approval, slots, ciphertext, version) in rows {
         if let Some(allowed) = &metadata.keys
             && !allowed.iter().any(|k| k == &key)
         {
@@ -2025,17 +2117,27 @@ pub async fn proxy_rules(
             key,
             value: String::new(),
             hosts: vec![metadata.host.clone()],
+            slots,
         };
         let probe = enveil_proxy::rules::rewrite(
             &metadata.host,
             &metadata.target,
             request.headers(),
             std::slice::from_ref(&rule),
-        );
-        if probe.applied.is_empty() {
-            continue;
+        )
+        .map_err(|denied| {
+            let source = linked.iter().find(|l| l.key == rule.key).map(Link::summary);
+            slot_denied(denied, source)
+        })?;
+        if !probe.applied.is_empty() {
+            used.push((rule, ciphertext, version, secret_id, proxy_approval));
         }
-        if proxy_approval
+    }
+
+    // Check every slot before even creating a pending grant for another key.
+    let mut pending = None;
+    for (rule, _, _, secret_id, proxy_approval) in &used {
+        if *proxy_approval
             && let Principal::Machine(identity_id) = actor
             && let Err(error) = approval::require(
                 db,
@@ -2043,7 +2145,7 @@ pub async fn proxy_rules(
                 identity_id,
                 project_id,
                 environment_id,
-                secret_id,
+                *secret_id,
                 &rule.key,
                 &metadata.host,
                 source_ip,
@@ -2051,16 +2153,14 @@ pub async fn proxy_rules(
             .await
         {
             pending.get_or_insert(error);
-            continue;
         }
-        used.push((rule, ciphertext, version));
     }
     if let Some(error) = pending {
         return Err(error);
     }
     let mut rules = Vec::new();
     let mut dek = None;
-    for (mut rule, ciphertext, mut version) in used {
+    for (mut rule, ciphertext, mut version, _, _) in used {
         meter(
             db,
             ctx,
@@ -2132,6 +2232,34 @@ mod tests {
         let envs = project::environments(db, &ctx, project.id).await.unwrap();
         let dev = envs.iter().find(|e| e.slug == "dev").unwrap().id;
         (ctx, project.id, dev)
+    }
+
+    #[sqlx::test]
+    async fn slot_migration_preserves_only_existing_proxy_integrations(pool: PgPool) {
+        let mut conn = pool.acquire().await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TEMP TABLE secrets (key TEXT, proxy_hosts TEXT[] NOT NULL DEFAULT '{}');
+            INSERT INTO secrets VALUES ('existing', '{api.example.test}'), ('inactive', '{}');",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0037_proxy_slots.sql"))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO secrets VALUES ('new', '{api.example.test}')")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        let rows: Vec<Vec<String>> =
+            sqlx::query_scalar("SELECT proxy_slots FROM secrets ORDER BY key")
+                .fetch_all(&mut *conn)
+                .await
+                .unwrap();
+        assert_eq!(rows[0], ["header:*", "path", "query"]);
+        assert_eq!(rows[1], ["auth"]);
+        assert_eq!(rows[2], ["auth"]);
     }
 
     #[sqlx::test]
@@ -3101,6 +3229,19 @@ mod tests {
             set_proxy_hosts(&db, &member, actor, project, "DATABASE_URL", &[], None).await,
         );
 
+        assert_protected(
+            set_proxy_slots(
+                &db,
+                &member,
+                actor,
+                project,
+                "DATABASE_URL",
+                &["query".into()],
+                None,
+            )
+            .await,
+        );
+
         // Metadata stays visible, and unprotected environments are untouched.
         assert_eq!(list(&db, &member, project).await.unwrap().len(), 1);
         assert_eq!(
@@ -3979,6 +4120,46 @@ mod tests {
             )],
         };
         let req = meta.request().unwrap();
+        set_proxy_slots(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.shared,
+            "SMTP_PASSWORD",
+            &["query".into()],
+            None,
+        )
+        .await
+        .unwrap();
+        let listed = list(&db, &f.ctx, f.app).await.unwrap();
+        assert_eq!(listed[0].links[0].proxy_slots, ["query"]);
+        let refused = proxy_rules(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.app,
+            f.app_prod,
+            &f.master,
+            &meta,
+            &req,
+            None,
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(AppError::ProxySlotDenied { slot, command, .. })
+            if slot == "header:authorization" && command.contains("SMTP_PASSWORD -p shared -e prod --inject query,header:authorization"))
+        );
+        set_proxy_slots(
+            &db,
+            &f.ctx,
+            f.owner(),
+            f.shared,
+            "SMTP_PASSWORD",
+            &["header:authorization".into()],
+            None,
+        )
+        .await
+        .unwrap();
         let rules = proxy_rules(
             &db,
             &f.ctx,

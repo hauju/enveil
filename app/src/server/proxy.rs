@@ -59,16 +59,16 @@ pub async fn manifest(
                 .into_iter()
                 .filter_map(|s| {
                     // A link is proxied to its source's hosts.
-                    let hosts = if s.set_in.contains(&environment.id) {
-                        s.proxy_hosts
+                    let (hosts, slots) = if s.set_in.contains(&environment.id) {
+                        (s.proxy_hosts, s.proxy_slots)
                     } else {
-                        s.links
+                        let link = s.links
                             .into_iter()
-                            .find(|l| l.environment_id == environment.id)?
-                            .proxy_hosts
+                            .find(|l| l.environment_id == environment.id)?;
+                        (link.proxy_hosts, link.proxy_slots)
                     };
                     (!hosts.is_empty())
-                        .then(|| serde_json::json!({"key": s.key, "proxy_hosts": hosts}))
+                        .then(|| serde_json::json!({"key": s.key, "proxy_hosts": hosts, "proxy_slots": slots}))
                 })
                 .collect::<Vec<_>>(),
         )
@@ -142,8 +142,15 @@ pub async fn forward(
         }
         Err(error) => return fail(error),
     };
-    let rewritten =
-        enveil_proxy::rules::rewrite(&metadata.host, &metadata.target, request.headers(), &rules);
+    let rewritten = match enveil_proxy::rules::rewrite(
+        &metadata.host,
+        &metadata.target,
+        request.headers(),
+        &rules,
+    ) {
+        Ok(rewritten) => rewritten,
+        Err(denied) => return fail(secret::slot_denied(denied, None)),
+    };
     let Ok(uri) = rewritten.path_and_query.parse() else {
         return fail(AppError::Validation("Invalid proxy target".into()));
     };
@@ -279,6 +286,7 @@ mod tests {
         assert_eq!(metadata.status(), 200);
         let text = metadata.text().await.unwrap();
         assert!(text.contains("API_TOKEN"));
+        assert!(text.contains(r#""proxy_slots":["auth"]"#));
         assert!(!text.contains("never-download-this") && !text.contains("UNPROXIED"));
         assert!(!text.contains("\"value\""));
         for path in [
@@ -435,7 +443,7 @@ mod tests {
             axum::serve(listener, router).await.unwrap();
         });
         let nonce = enveil_proxy::relay::nonce();
-        let meta = Metadata {
+        let mut meta = Metadata {
             host: "api.example.test".into(),
             method: "GET".into(),
             target: "/".into(),
@@ -446,6 +454,70 @@ mod tests {
             nonce,
             keys: None,
         };
+
+        // A second key in a forbidden slot prevents even the approval for API_TOKEN.
+        secret::set(
+            &db,
+            &ctx,
+            person,
+            project.id,
+            dev,
+            "OTHER",
+            "never-download-this",
+            &TEST_MASTER_KEY,
+            None,
+        )
+        .await
+        .unwrap();
+        secret::set_proxy_hosts(
+            &db,
+            &ctx,
+            person,
+            project.id,
+            "OTHER",
+            &["api.example.test".into()],
+            None,
+        )
+        .await
+        .unwrap();
+        let other = enveil_proxy::relay::placeholder("OTHER", &meta.nonce);
+        meta.target = format!("/?k={}", other.replace('_', "%5f"));
+        let denied = reqwest::Client::new()
+            .post(&url)
+            .bearer_auth(&minted.token)
+            .header(METADATA_HEADER, meta.encode().unwrap())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), 403);
+        assert!(!denied.headers().contains_key(APPROVAL_HEADER));
+        let body: serde_json::Value = denied.json().await.unwrap();
+        assert_eq!(body["reason"], "proxy_slot_denied");
+        assert_eq!(body["retryable"], false);
+        let message = body["error"].as_str().unwrap();
+        assert!(message.contains("OTHER cannot be injected into query"));
+        assert!(message.contains("enveil hosts OTHER --inject auth,query"));
+        assert!(!body.to_string().contains("never-download-this"));
+        for sql in [
+            "SELECT COUNT(*) FROM proxy_grants",
+            "SELECT COUNT(*) FROM audit_events WHERE action IN ('secret_proxied','proxy_approval_requested')",
+        ] {
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(sql)
+                    .fetch_one(&db.pool)
+                    .await
+                    .unwrap(),
+                0
+            );
+        }
+        let charges: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM rate_limits WHERE key LIKE '%' || $1 || '%'")
+                .bind(minted.identity.id.to_string())
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(charges, 0);
+        meta.target = "/".into();
 
         let refused = reqwest::Client::new()
             .post(url)
@@ -528,6 +600,17 @@ mod tests {
             .unwrap();
         }
         let nonce = enveil_proxy::relay::nonce();
+        secret::set_proxy_slots(
+            &db,
+            &ctx,
+            actor,
+            project.id,
+            "API_TOKEN",
+            &["auth".into(), "query".into()],
+            None,
+        )
+        .await
+        .unwrap();
         let placeholder = enveil_proxy::relay::placeholder("API_TOKEN", &nonce);
         let meta = Metadata {
             host: "api.example.test".into(),
@@ -569,7 +652,8 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(rules.len(), 1);
-            let out = enveil_proxy::rules::rewrite(&meta.host, &meta.target, req.headers(), &rules);
+            let out = enveil_proxy::rules::rewrite(&meta.host, &meta.target, req.headers(), &rules)
+                .unwrap();
             assert_eq!(out.headers["authorization"], format!("Bearer {value}"));
             assert_eq!(out.path_and_query, format!("/v1?key={value}"));
         }

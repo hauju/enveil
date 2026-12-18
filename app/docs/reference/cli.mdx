@@ -161,7 +161,7 @@ enveil link MAIL_PASS -p entitle -e prod --from shared/prod:SMTP_PASSWORD
 - Anyone who may read this environment reads the value through the link, without access to the source project. So creating a link needs an admin or owner, with a person's login (a machine identity is refused), and is recorded as `secret_linked`.
 - If `KEY` holds its own value here, `link` is refused unless you pass `--replace`: that archives the value and creates the link in one transaction, so a `pull` or `k8s-sync` running meanwhile sees either the old value or the source's, never a missing key. A value that other links point at cannot be replaced. The source must be a value, not another link. Linking again points the link elsewhere.
 - While linked, the replaced value's history is out of reach. `delete` removes the link and keeps that archive: `history` lists it again and `rollback KEY VERSION` makes it the value again.
-- A linked key has no value or history of its own: `set`, `history` and `rollback` on it are refused and name the source. Its proxy hosts, approval and expiry are the source's.
+- A linked key has no value or history of its own: `set`, `history` and `rollback` on it are refused and name the source. Its proxy hosts, injection slots, approval and expiry are the source's.
 - A source value that something links to cannot be deleted; the refusal lists the links. Neither can its project.
 
 ### `delete KEY`
@@ -172,7 +172,7 @@ Delete the secret from this environment, together with its history there. On a l
 
 Copy an archived version forward as the new current value. The value is never decrypted for you or printed, so a bad rotation can be undone without seeing the credential. Find the version with `history`.
 
-### `hosts KEY [HOST]...`
+### `hosts KEY [HOST]... [--inject SLOTS]`
 
 Show or replace the hosts `run --proxy` may send a secret to.
 
@@ -180,10 +180,14 @@ Show or replace the hosts `run --proxy` may send a secret to.
 enveil hosts STRIPE_SECRET_KEY api.stripe.com   # replace the list
 enveil hosts STRIPE_SECRET_KEY                  # show it
 enveil hosts STRIPE_SECRET_KEY --clear          # take it out of proxy mode
+enveil hosts STRIPE_SECRET_KEY --inject auth    # only credential headers
+enveil hosts KEY --inject auth,query             # also allow the query string
 enveil hosts STRIPE_SECRET_KEY --approval on    # a person approves each agent first
 ```
 
 The list lives on the server and applies in every environment of the project. Changing it needs write access to the whole project. `--approval on|off` sets whether a machine identity needs a person's approval, given in the web app, before the proxy injects the secret for it; `list` and `hosts` mark such a secret `(approval)`. A machine identity cannot change it. See [Proxy mode](/docs/concepts/proxy-mode#approvals).
+
+`--inject` replaces the [injection slots](/docs/concepts/proxy-mode#injection-slots). Supply one or more comma-separated entries from `auth` (default), `header:NAME`, `header:*`, `path` and `query`. Quote wildcards in the shell. Changing slots has the same permissions as changing approval. `hosts KEY` displays the slots, `hosts KEY --json` includes `proxy_slots`, and plain `list` shows only non-default slots. Servers predating slots allow `header:*,path,query`.
 
 ## Running
 

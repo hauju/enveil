@@ -65,6 +65,7 @@ async fn harness() -> Harness {
         placeholder: PLACEHOLDER.into(),
         value: VALUE.into(),
         hosts: vec!["api.example.test".into()],
+        slots: enveil_core::proxy::LEGACY_SLOTS.map(String::from).into(),
     }];
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = events.clone();

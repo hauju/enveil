@@ -170,6 +170,7 @@ APIs, give it allowed hosts:
 ```sh
 enveil hosts STRIPE_SECRET_KEY api.stripe.com   # or: enveil set KEY --hosts a,b
 enveil hosts STRIPE_SECRET_KEY                  # show them; --clear removes them
+enveil hosts STRIPE_SECRET_KEY --inject auth    # restrict injection to credential headers
 enveil hosts STRIPE_SECRET_KEY --approval on    # a person approves each agent first
 enveil run --proxy -- bun run dev
 ```
@@ -191,7 +192,7 @@ fetch plaintext. Proxy usage is metered and audited separately as `secret_proxie
 With `--approval on`, an identity's first use of the key at a host is refused
 with a 403 naming the web app's Approvals page, where a person approves it for
 1 hour, 1 day, 30 days or until revoked. The agent retries afterwards and still
-never sees the value.
+receives only a placeholder from enveil.
 
 Only secrets with allowed hosts are supplied in proxy mode. Other values, such as
 `DATABASE_URL`, must come from your application's development configuration.
@@ -210,8 +211,15 @@ HTTPS on port 443. Private, loopback and link-local upstream addresses are
 refused, DNS answers are pinned to the connection, and redirects are returned
 to the client for a fresh policy check. Responses stream back, including SSE.
 
-Substitution covers request headers, the URL path and query (percent-encoded),
-and `Authorization: Basic`. Request bodies are unchanged. Plain HTTP requests,
+New secrets allow injection only in `auth` headers (`authorization`, including
+Basic, `x-api-key`, `api-key`, `x-goog-api-key`, `x-auth-token` and `private-token`).
+A person can replace the list with `enveil hosts KEY --inject auth,query`.
+Other slots are `header:NAME`, `header:*` and `path`. Keys already proxied at
+upgrade keep `header:*,path,query`. Review them with `enveil hosts KEY` and
+narrow them where possible. Links use the source's slots. A forbidden placement
+refuses the whole request with `403 proxy_slot_denied` before approval or use.
+
+Request bodies are unchanged. Plain HTTP requests,
 and HTTPS requests to hosts not on any secret's allowed list, pass through the
 local adapter without injection. Clients must honour the proxy
 and CA settings; certificate pinning and non-HTTP protocols are unsupported.

@@ -125,11 +125,17 @@ enveil set KEY --hosts a.com,b.com              # set value and hosts together
 enveil run --proxy -- npm run dev
 ```
 
-With `--proxy` the child sees `__enveil_KEY_…__` instead of the value, and a
-local proxy swaps it in only on HTTPS requests to the allowed hosts: headers,
-path, query string and Basic auth. **Request bodies are never substituted**, so
-an API that wants the key in a JSON body won't work this way. Secrets without
+With `--proxy` the child sees `__enveil_KEY_…__` instead of the value, and the
+server injects it only on allowed HTTPS hosts and in allowed slots. New keys
+default to `auth` (credential headers including Basic). Check `proxy_slots` with
+`enveil hosts KEY --json`. Older keys may allow any header, path and query.
+**Request bodies are never substituted**, so an API that wants the key in a JSON body won't work this way. Secrets without
 hosts are left out entirely; the command has to get them some other way.
+
+A 403 with reason `proxy_slot_denied` means a placeholder was in a forbidden
+slot. Report the key and slot to the user and stop. The suggested `--inject`
+command is for a person to review. Never widen slots, bypass the proxy or
+fall back to raw credentials to work around a refusal.
 
 Hosts are stored on the server and apply to every environment. Changing them
 needs project write access, which is deliberate: don't try to widen them to

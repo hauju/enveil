@@ -33,6 +33,7 @@ pub enum AuditAction {
     /// for an agent was switched. Recorded because switching it off lets every
     /// agent with proxy access use the key unasked.
     SecretProxyApprovalChanged,
+    SecretProxySlotsChanged,
     /// A key in one environment was linked to a value in another project, or
     /// the link was pointed elsewhere. Recorded because a link is a standing
     /// grant: whoever may read the environment now reads the source's value.
@@ -83,6 +84,7 @@ impl AuditAction {
             Self::SecretProxyHostsChanged => "secret_proxy_hosts_changed",
             Self::SecretExpiryChanged => "secret_expiry_changed",
             Self::SecretProxyApprovalChanged => "secret_proxy_approval_changed",
+            Self::SecretProxySlotsChanged => "secret_proxy_slots_changed",
             Self::SecretLinked => "secret_linked",
             Self::SecretUnlinked => "secret_unlinked",
             Self::ProxyApprovalRequested => "proxy_approval_requested",
@@ -115,6 +117,7 @@ impl AuditAction {
             "secret_proxy_hosts_changed" => Self::SecretProxyHostsChanged,
             "secret_expiry_changed" => Self::SecretExpiryChanged,
             "secret_proxy_approval_changed" => Self::SecretProxyApprovalChanged,
+            "secret_proxy_slots_changed" => Self::SecretProxySlotsChanged,
             "secret_linked" => Self::SecretLinked,
             "secret_unlinked" => Self::SecretUnlinked,
             "proxy_approval_requested" => Self::ProxyApprovalRequested,
@@ -183,6 +186,7 @@ mod tests {
             AuditAction::SecretProxyHostsChanged,
             AuditAction::SecretExpiryChanged,
             AuditAction::SecretProxyApprovalChanged,
+            AuditAction::SecretProxySlotsChanged,
             AuditAction::SecretLinked,
             AuditAction::SecretUnlinked,
             AuditAction::ProxyApprovalRequested,

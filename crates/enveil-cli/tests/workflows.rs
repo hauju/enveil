@@ -34,7 +34,17 @@ async fn setup_previews_import_and_diagnostics_use_metadata() {
         .route(
             "/api/v1/projects/app/environments/dev/secrets",
             get(|| async {
-                Json(json!([{"key":"SHARED"}, {"key":"DEV_ONLY","proxy_hosts":["example.test"]}]))
+                Json(json!([
+                    {"key":"SHARED"},
+                    {"key":"DEV_ONLY","proxy_hosts":["example.test"],"proxy_slots":["auth","query"]}
+                ]))
+            }),
+        )
+        .route(
+            "/api/v1/projects/app/secrets/DEV_ONLY/proxy-slots",
+            axum::routing::put(|Json(body): Json<Value>| async move {
+                assert_eq!(body, json!({"slots":["auth","header:x-key"]}));
+                axum::http::StatusCode::NO_CONTENT
             }),
         )
         .route(
@@ -73,6 +83,22 @@ async fn setup_previews_import_and_diagnostics_use_metadata() {
     let doctor: Value = serde_json::from_str(&run(&["doctor", "--json"], b"")).unwrap();
     assert_eq!(doctor["visible_keys"], 2);
     assert_eq!(doctor["proxy_keys"], 1);
+    let list = run(&["list"], b"");
+    assert_eq!(list.lines().next(), Some("SHARED"));
+    assert!(list.contains("(inject: auth,query)"));
+    assert!(run(&["hosts", "DEV_ONLY"], b"").contains("Injection slots: auth, query"));
+    let saved: Value = serde_json::from_str(&run(
+        &[
+            "hosts",
+            "DEV_ONLY",
+            "--inject",
+            "auth,header:X-Key,auth",
+            "--json",
+        ],
+        b"",
+    ))
+    .unwrap();
+    assert_eq!(saved["proxy_slots"], json!(["auth", "header:x-key"]));
     let diff: Value = serde_json::from_str(&run(&["diff", "dev", "prod", "--json"], b"")).unwrap();
     assert_eq!(diff["only_in_from"], json!(["DEV_ONLY"]));
     assert_eq!(diff["only_in_to"], json!(["PROD_ONLY"]));

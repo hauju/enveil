@@ -377,22 +377,19 @@ fn contains_disallowed_placeholder(
         false
     };
 
-    if has_forbidden(target) {
+    if has_forbidden(&percent_encoding::percent_decode_str(target).decode_utf8_lossy()) {
         return true;
     }
     for (name, value) in headers {
-        let Ok(text) = std::str::from_utf8(value) else {
-            continue;
-        };
-        if has_forbidden(text) {
+        let text = String::from_utf8_lossy(value);
+        if has_forbidden(&text) {
             return true;
         }
         if name.eq_ignore_ascii_case("authorization")
-            && let Some((scheme, encoded)) = text.split_once(' ')
+            && let Some((scheme, encoded)) = text.trim().split_once(' ')
             && scheme.eq_ignore_ascii_case("basic")
             && let Ok(decoded) = STANDARD.decode(encoded.trim())
-            && let Ok(decoded) = std::str::from_utf8(&decoded)
-            && has_forbidden(decoded)
+            && has_forbidden(&String::from_utf8_lossy(&decoded))
         {
             return true;
         }
@@ -439,6 +436,13 @@ mod tests {
         let forged_query = format!("/v1?k={}", placeholder("KEY_B", &n));
         assert!(contains_disallowed_placeholder(
             &forged_query,
+            &[],
+            &n,
+            &allowed
+        ));
+
+        assert!(contains_disallowed_placeholder(
+            &forged_query.replace('_', "%5F"),
             &[],
             &n,
             &allowed

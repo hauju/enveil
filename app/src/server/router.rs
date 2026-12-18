@@ -1343,6 +1343,69 @@ mod tests {
         assert_eq!(recorded, 1);
     }
 
+    #[sqlx::test]
+    async fn proxy_slots_need_a_person_with_write_on_the_whole_project(pool: PgPool) {
+        let db = Database::from_pool(pool.clone());
+        let (agent, agent_project) =
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Write).await;
+        let (person, person_project) = seed_person_with_project(&pool).await;
+        let base = serve(pool).await;
+        let put = |token: &str, project: &str, slots: &[&str]| {
+            client()
+                .put(format!(
+                    "{base}/api/v1/projects/{project}/secrets/DATABASE_URL/proxy-slots"
+                ))
+                .bearer_auth(token)
+                .json(&serde_json::json!({ "slots": slots }))
+                .send()
+        };
+
+        let refused = put(&agent, &agent_project, &["query"]).await.unwrap();
+        assert_eq!(refused.status(), 401, "a dev-only grant is not enough");
+        sqlx::query("UPDATE machine_identity_scopes SET environment_id = NULL")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let refused = put(&agent, &agent_project, &["query"]).await.unwrap();
+        assert_eq!(refused.status(), 403, "nor is any agent");
+
+        assert_eq!(
+            put(&person, &person_project, &[]).await.unwrap().status(),
+            400
+        );
+        let saved = put(
+            &person,
+            &person_project,
+            &["auth", "header:X-Key", "header:x-key"],
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.status(), 204);
+        let listed: serde_json::Value = client()
+            .get(format!(
+                "{base}/api/v1/projects/{person_project}/environments/dev/secrets"
+            ))
+            .bearer_auth(&person)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            listed[0]["proxy_slots"],
+            serde_json::json!(["auth", "header:x-key"])
+        );
+
+        let recorded: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM audit_events WHERE action = 'secret_proxy_slots_changed'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(recorded, 1);
+    }
+
     /// The expiry is the key's in every environment, so Write on one
     /// environment cannot change it, and a refused request writes nothing.
     #[sqlx::test]

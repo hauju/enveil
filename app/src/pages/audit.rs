@@ -154,6 +154,7 @@ pub(crate) fn humanize(action: &str) -> String {
         "secret_proxied" => "used through proxy",
         "secret_proxy_hosts_changed" => "changed proxy hosts",
         "secret_expiry_changed" => "changed expiry",
+        "secret_proxy_slots_changed" => "changed proxy injection slots",
         "secret_proxy_approval_changed" => "changed proxy approval",
         "secret_linked" => "linked secret",
         "secret_unlinked" => "unlinked secret",

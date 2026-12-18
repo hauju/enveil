@@ -8,6 +8,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use enveil_core::proxy::Slot;
 use hyper::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use zeroize::{Zeroize, Zeroizing};
@@ -20,6 +21,7 @@ pub struct Rule {
     pub value: String,
     /// Exact host names, lowercased.
     pub hosts: Vec<String>,
+    pub slots: Vec<String>,
 }
 
 impl Drop for Rule {
@@ -63,46 +65,134 @@ const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 
-pub fn rewrite(host: &str, path_and_query: &str, headers: &HeaderMap, rules: &[Rule]) -> Rewritten {
-    let mut out = Rewritten {
-        path_and_query: path_and_query.to_string(),
-        headers: headers.clone(),
-        applied: Vec::new(),
-        blocked: Vec::new(),
-    };
+#[derive(Debug, PartialEq, Eq)]
+pub struct SlotDenied {
+    pub key: String,
+    pub slot: String,
+    pub slots: Vec<String>,
+}
 
+/// Locate a placeholder even if some or all of its ASCII bytes are escaped.
+/// Keep offsets in the original target so unrelated escapes stay byte-for-byte intact.
+fn url_matches(part: &str, placeholder: &str) -> Vec<std::ops::Range<usize>> {
+    if !part.contains('%') {
+        return part
+            .match_indices(placeholder)
+            .map(|(i, _)| i..i + placeholder.len())
+            .collect();
+    }
+    let mut ranges = Vec::new();
+    let mut end = 0;
+    for (start, _) in part.match_indices(['_', '%']) {
+        if start < end {
+            continue;
+        }
+        let mut i = start;
+        if placeholder.bytes().all(|byte| {
+            if part.as_bytes().get(i) == Some(&byte) {
+                i += 1;
+            } else if part.as_bytes().get(i) == Some(&b'%')
+                && part
+                    .get(i + 1..i + 3)
+                    .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                    == Some(byte)
+            {
+                i += 3;
+            } else {
+                return false;
+            }
+            true
+        }) {
+            ranges.push(start..i);
+            end = i;
+        }
+    }
+    ranges
+}
+
+pub fn rewrite(
+    host: &str,
+    path_and_query: &str,
+    headers: &HeaderMap,
+    rules: &[Rule],
+) -> Result<Rewritten, SlotDenied> {
+    let (path, query) = path_and_query
+        .split_once('?')
+        .unwrap_or((path_and_query, ""));
+    let mut path = path.to_owned();
+    let mut query = query.to_owned();
+    let mut headers = headers.clone();
+    let mut applied = Vec::new();
+    let mut blocked = Vec::new();
     for rule in rules {
         let allowed = rule.allows(host);
         let mut seen = false;
+        let check = |slot: Slot<'_>| {
+            if allowed && !slot.allowed_by(&rule.slots) {
+                return Err(SlotDenied {
+                    key: rule.key.clone(),
+                    slot: slot.to_string(),
+                    slots: rule.slots.clone(),
+                });
+            }
+            Ok(())
+        };
 
-        if out.path_and_query.contains(&rule.placeholder) {
+        for (slot, part) in [(Slot::Path, &mut path), (Slot::Query, &mut query)] {
+            let ranges = url_matches(part, &rule.placeholder);
+            if ranges.is_empty() {
+                continue;
+            }
+            check(slot)?;
             seen = true;
             if allowed {
                 let encoded =
                     Zeroizing::new(utf8_percent_encode(&rule.value, COMPONENT).to_string());
-                out.path_and_query = out.path_and_query.replace(&rule.placeholder, &encoded);
+                for range in ranges.into_iter().rev() {
+                    part.replace_range(range, &encoded);
+                }
             }
         }
 
-        for (name, value) in out.headers.iter_mut() {
-            let Ok(text) = value.to_str() else { continue };
-            let replaced = if text.contains(&rule.placeholder) {
-                Some(Zeroizing::new(text.replace(&rule.placeholder, &rule.value)))
-            } else if name == AUTHORIZATION {
-                // SDKs base64 `user:pass` before the request reaches us, so
-                // the placeholder is only visible after decoding.
-                basic_auth(text, rule)
+        for (name, value) in headers.iter_mut() {
+            // Basic usernames and other header bytes need not be UTF-8.
+            let basic = if name == AUTHORIZATION {
+                basic_auth(value)
             } else {
                 None
             };
-            let Some(replaced) = replaced else { continue };
-            if !allowed {
-                seen = true;
+            let mut input = match &basic {
+                Some((_, raw)) => raw.as_slice(),
+                None => value.as_bytes(),
+            };
+            let original_len = input.len();
+            let placeholder = rule.placeholder.as_bytes();
+            let mut replaced = Zeroizing::new(Vec::new());
+            while let Some(i) = input
+                .windows(placeholder.len())
+                .position(|w| w == placeholder)
+            {
+                check(Slot::Header(name.as_str()))?;
+                if !allowed {
+                    seen = true;
+                    break;
+                }
+                replaced.extend_from_slice(&input[..i]);
+                replaced.extend_from_slice(rule.value.as_bytes());
+                input = &input[i + placeholder.len()..];
+            }
+            if !allowed || input.len() == original_len {
                 continue;
+            }
+            replaced.extend_from_slice(input);
+            if let Some((scheme, _)) = basic {
+                replaced = Zeroizing::new(
+                    format!("{scheme} {}", STANDARD.encode(&*replaced)).into_bytes(),
+                );
             }
             // A value that is not a legal header value (a newline, say) stays
             // out: injecting it would be header injection.
-            if let Ok(new) = HeaderValue::from_str(&replaced) {
+            if let Ok(new) = HeaderValue::from_bytes(&replaced) {
                 *value = new;
                 seen = true;
             }
@@ -110,32 +200,33 @@ pub fn rewrite(host: &str, path_and_query: &str, headers: &HeaderMap, rules: &[R
 
         if seen {
             if allowed {
-                out.applied.push(rule.key.clone());
+                applied.push(rule.key.clone());
             } else {
-                out.blocked.push(rule.key.clone());
+                blocked.push(rule.key.clone());
             }
         }
     }
-    out
+    if path_and_query.contains('?') {
+        path.push('?');
+        path.push_str(&query);
+    }
+    Ok(Rewritten {
+        path_and_query: path,
+        headers,
+        applied,
+        blocked,
+    })
 }
 
-/// `Basic <base64>` with the placeholder substituted inside, or `None` when
-/// the header is not Basic or does not carry the placeholder.
-fn basic_auth(header: &str, rule: &Rule) -> Option<Zeroizing<String>> {
-    let (scheme, encoded) = header.split_once(' ')?;
+fn basic_auth(header: &HeaderValue) -> Option<(&str, Zeroizing<Vec<u8>>)> {
+    let (scheme, encoded) = header.to_str().ok()?.trim().split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("basic") {
         return None;
     }
-    let raw = Zeroizing::new(STANDARD.decode(encoded.trim()).ok()?);
-    let decoded = Zeroizing::new(String::from_utf8(raw.to_vec()).ok()?);
-    if !decoded.contains(&rule.placeholder) {
-        return None;
-    }
-    let replaced = Zeroizing::new(decoded.replace(&rule.placeholder, &rule.value));
-    Some(Zeroizing::new(format!(
-        "{scheme} {}",
-        STANDARD.encode(replaced.as_bytes())
-    )))
+    Some((
+        scheme,
+        Zeroizing::new(STANDARD.decode(encoded.trim()).ok()?),
+    ))
 }
 
 #[cfg(test)]
@@ -148,6 +239,7 @@ mod tests {
             placeholder: "__enveil_STRIPE_KEY_0123456789abcdef__".into(),
             value: "sk live/+&=".into(),
             hosts: vec!["api.stripe.com".into()],
+            slots: enveil_core::proxy::DEFAULT_SLOTS.map(String::from).into(),
         }
     }
 
@@ -171,7 +263,7 @@ mod tests {
     fn headers_are_substituted_on_an_allowed_host() {
         let r = rule();
         let h = headers(&[("authorization", &format!("Bearer {}", r.placeholder))]);
-        let out = rewrite("API.stripe.com", "/v1/charges", &h, &[r]);
+        let out = rewrite("API.stripe.com", "/v1/charges", &h, &[r]).unwrap();
         assert_eq!(out.headers["authorization"], "Bearer sk live/+&=");
         assert_eq!(out.applied, vec!["STRIPE_KEY"]);
         assert!(out.blocked.is_empty());
@@ -179,9 +271,10 @@ mod tests {
 
     #[test]
     fn path_and_query_get_the_value_percent_encoded() {
-        let r = rule();
+        let mut r = rule();
+        r.slots = vec!["path".into(), "query".into()];
         let target = format!("/v1/{}/x?key={}", r.placeholder, r.placeholder);
-        let out = rewrite("api.stripe.com", &target, &HeaderMap::new(), &[r]);
+        let out = rewrite("api.stripe.com", &target, &HeaderMap::new(), &[r]).unwrap();
         assert_eq!(
             out.path_and_query,
             "/v1/sk%20live%2F%2B%26%3D/x?key=sk%20live%2F%2B%26%3D"
@@ -193,7 +286,7 @@ mod tests {
         let r = rule();
         let encoded = STANDARD.encode(format!("{}:", r.placeholder));
         let h = headers(&[("authorization", &format!("Basic {encoded}"))]);
-        let out = rewrite("api.stripe.com", "/", &h, &[r]);
+        let out = rewrite("api.stripe.com", "/", &h, &[r]).unwrap();
         let sent = out.headers["authorization"].to_str().unwrap();
         let decoded = STANDARD
             .decode(sent.strip_prefix("Basic ").unwrap())
@@ -203,11 +296,109 @@ mod tests {
     }
 
     #[test]
+    fn basic_checks_and_preserves_non_utf8_usernames() {
+        let mut r = rule();
+        let raw = [b"\xff:".as_slice(), r.placeholder.as_bytes()].concat();
+        let h = headers(&[("authorization", &format!("Basic {}", STANDARD.encode(raw)))]);
+        let out = rewrite("api.stripe.com", "/", &h, std::slice::from_ref(&r)).unwrap();
+        assert_eq!(
+            out.headers["authorization"],
+            format!("Basic {}", STANDARD.encode(b"\xff:sk live/+&="))
+        );
+        r.slots = vec!["path".into()];
+        assert!(rewrite("api.stripe.com", "/", &h, &[r]).is_err());
+    }
+
+    #[test]
+    fn header_slots_cover_exact_names_wildcards_and_decoded_basic() {
+        let mut r = rule();
+        let basic = format!(
+            "Basic {}",
+            STANDARD.encode(format!("user:{}", r.placeholder))
+        );
+        for (name, value, slot, allowed) in [
+            ("authorization", &basic, "auth", true),
+            ("authorization", &basic, "header:authorization", true),
+            ("authorization", &basic, "query", false),
+            ("x-api-key", &r.placeholder, "auth", true),
+            ("origin", &r.placeholder, "auth", false),
+            ("x-request-id", &r.placeholder, "header:x-request-id", true),
+            ("x-request-id", &r.placeholder, "header:x-other", false),
+            ("idempotency-key", &r.placeholder, "header:*", true),
+        ] {
+            r.slots = vec![slot.into()];
+            let h = headers(&[(name, value)]);
+            let out = rewrite("api.stripe.com", "/", &h, std::slice::from_ref(&r));
+            if allowed {
+                assert_ne!(out.unwrap().headers[name], h[name]);
+            } else {
+                assert_eq!(out.err().unwrap().slot, format!("header:{name}"));
+            }
+        }
+    }
+
+    #[test]
+    fn path_and_query_are_independent_even_with_percent_escapes() {
+        let mut r = rule();
+        let mixed = r.placeholder.replace('_', "%5f").replace('T', "%54");
+        let escaped: String = r.placeholder.bytes().map(|b| format!("%{b:02X}")).collect();
+        let encoded = "sk%20live%2F%2B%26%3D";
+        for (slot, target, expected) in [
+            (
+                "path",
+                format!("/%3F/{mixed}/{escaped}?x=%26"),
+                format!("/%3F/{encoded}/{encoded}?x=%26"),
+            ),
+            (
+                "query",
+                format!("/%2F?q={mixed}&k={escaped}"),
+                format!("/%2F?q={encoded}&k={encoded}"),
+            ),
+        ] {
+            for policy in ["auth", "header:*", "path", "query"] {
+                r.slots = vec![policy.into()];
+                let result = rewrite(
+                    "api.stripe.com",
+                    &target,
+                    &HeaderMap::new(),
+                    std::slice::from_ref(&r),
+                );
+                if slot == policy {
+                    assert_eq!(result.unwrap().path_and_query, expected);
+                } else {
+                    assert_eq!(result.err().unwrap().slot, slot);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_forbidden_occurrence_refuses_the_whole_request() {
+        let r = rule();
+        let h = headers(&[
+            ("authorization", &r.placeholder),
+            ("origin", &r.placeholder),
+        ]);
+        let denied = rewrite("api.stripe.com", "/", &h, std::slice::from_ref(&r))
+            .err()
+            .unwrap();
+        assert_eq!(denied.key, "STRIPE_KEY");
+        assert_eq!(denied.slot, "header:origin");
+        let target = format!("/{}?k={}", r.placeholder, r.placeholder);
+        let mut r = r;
+        r.slots = vec!["path".into()];
+        let denied = rewrite("api.stripe.com", &target, &HeaderMap::new(), &[r])
+            .err()
+            .unwrap();
+        assert_eq!(denied.slot, "query");
+    }
+
+    #[test]
     fn another_host_gets_the_placeholder_and_is_reported() {
         let r = rule();
         let h = headers(&[("x-api-key", &r.placeholder)]);
         let target = format!("/?k={}", r.placeholder);
-        let out = rewrite("evil.example", &target, &h, std::slice::from_ref(&r));
+        let out = rewrite("evil.example", &target, &h, std::slice::from_ref(&r)).unwrap();
         assert_eq!(out.headers["x-api-key"], r.placeholder.as_str());
         assert_eq!(out.path_and_query, target);
         assert!(out.applied.is_empty());
@@ -219,7 +410,7 @@ mod tests {
         let mut r = rule();
         r.value = "a\r\nX-Injected: 1".into();
         let h = headers(&[("authorization", &r.placeholder)]);
-        let out = rewrite("api.stripe.com", "/", &h, std::slice::from_ref(&r));
+        let out = rewrite("api.stripe.com", "/", &h, std::slice::from_ref(&r)).unwrap();
         assert_eq!(out.headers["authorization"], r.placeholder.as_str());
         assert!(out.applied.is_empty());
     }
@@ -227,7 +418,7 @@ mod tests {
     #[test]
     fn requests_without_a_placeholder_pass_untouched() {
         let h = headers(&[("authorization", "Bearer something-else")]);
-        let out = rewrite("api.stripe.com", "/v1?x=1", &h, &[rule()]);
+        let out = rewrite("api.stripe.com", "/v1?x=1", &h, &[rule()]).unwrap();
         assert_eq!(out.headers, h);
         assert_eq!(out.path_and_query, "/v1?x=1");
         assert!(out.applied.is_empty() && out.blocked.is_empty());

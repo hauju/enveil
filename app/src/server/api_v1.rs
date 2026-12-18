@@ -54,6 +54,7 @@ struct SecretBody {
     proxy_hosts: Vec<String>,
     /// Whether a person must approve before the proxy injects it for an agent.
     proxy_approval: bool,
+    proxy_slots: Vec<String>,
     expires_at: Option<String>,
     /// Set when the key is a link here: where its value is read from, as
     /// `project/environment:KEY`. Its proxy hosts, approval and expiry are
@@ -76,6 +77,11 @@ struct LinkBody {
 #[derive(Deserialize)]
 struct ProxyHostsBody {
     hosts: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ProxySlotsBody {
+    slots: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -279,6 +285,10 @@ pub fn router(state: AppState, trust_proxy: bool) -> Router {
         .route(
             "/api/v1/projects/{project}/secrets/{key}/proxy-approval",
             axum::routing::put(set_proxy_approval),
+        )
+        .route(
+            "/api/v1/projects/{project}/secrets/{key}/proxy-slots",
+            axum::routing::put(set_proxy_slots),
         )
         .route(
             "/api/v1/projects/{project}/environments/{environment}/secrets/{key}",
@@ -708,6 +718,7 @@ async fn list_secrets(
                             note: s.note,
                             proxy_hosts: s.proxy_hosts,
                             proxy_approval: s.proxy_approval,
+                            proxy_slots: s.proxy_slots,
                             expires_at: s.expires_at.map(|t| t.to_rfc3339()),
                             link: None,
                         });
@@ -722,6 +733,7 @@ async fn list_secrets(
                         link: Some(link.source()),
                         proxy_hosts: link.proxy_hosts,
                         proxy_approval: link.proxy_approval,
+                        proxy_slots: link.proxy_slots,
                         expires_at: link.expires_at.map(|t| t.to_rfc3339()),
                     })
                 })
@@ -946,6 +958,39 @@ async fn set_proxy_approval(
         project.id,
         &key,
         body.required,
+        ip.as_deref(),
+    )
+    .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => fail(error),
+    }
+}
+
+async fn set_proxy_slots(
+    State(state): State<AppState>,
+    Path((project_slug, key)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<ProxySlotsBody>,
+) -> Response {
+    let caller = match caller(&state, &headers).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    let project =
+        match access::project_for(&state.db, &caller, &project_slug, Capability::Write).await {
+            Ok(project) => project,
+            Err(error) => return fail(error),
+        };
+
+    let ip = source_ip(&headers, state.config.trust_proxy_headers);
+    match secret::set_proxy_slots(
+        &state.db,
+        caller.org(),
+        caller.principal(),
+        project.id,
+        &key,
+        &body.slots,
         ip.as_deref(),
     )
     .await

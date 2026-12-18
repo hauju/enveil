@@ -49,6 +49,7 @@ Branch on `reason`, never on `error`; the message is for people and may change. 
 | `400` | `validation_failed` | A malformed field: a bad key name, an unknown host, an expiry in the past. |
 | `401` | `unauthorized` | No credential, an invalid or revoked one, or a credential whose scope or role does not allow this action on a project it can see. |
 | `403` | — | The credential is valid but this route is not for it: a machine identity creating projects or identities, or a key without the `api` scope. |
+| `403` | `proxy_slot_denied` | A proxy placeholder appeared outside its allowed slots. The message names the key, slot and command for a person to review. `retryable` is false. |
 | `403` | `forbidden` | A person with the Member role reading or changing values in a [protected environment](/docs/concepts/projects-and-environments#protected-environments): `Production is protected: only admins can read or change its values`. |
 | `404` | `not_found` | The project, environment, key or version does not exist **or is outside the caller's scope**. |
 | `409` | `conflict` | Something with that name already exists. |
@@ -72,7 +73,7 @@ Some calls return secret values. Those are recorded in the audit trail against t
 | `GET …/versions/{version}` | yes | yes, metered |
 | `GET …/export` | yes | yes, metered per secret |
 | `GET …/manifest` | yes | yes, metered per secret |
-| `PUT` / `DELETE …/secrets/{key}`, `PUT …/link`, `POST …/rollback`, `PUT …/proxy-hosts` | no | yes |
+| `PUT` / `DELETE …/secrets/{key}`, `PUT …/link`, `POST …/rollback`, `PUT …/proxy-hosts`, `PUT …/proxy-slots` | no | yes |
 | `POST` / `DELETE /api/v1/identities` | no | yes |
 | `GET …/secrets`, `GET …/versions`, `GET /projects`, `GET …/environments`, `GET /whoami` | no | no |
 
@@ -173,7 +174,7 @@ Paths below are under `/api/v1/projects/{project}/environments/{environment}` un
 
 ### `GET …/secrets`
 
-Key names and metadata for the secrets that have a value, or are a link, in this environment. No values. Needs `read`. A linked key carries `link`, its source as `project/environment:KEY`, and the source's proxy hosts, approval and expiry.
+Key names and metadata for the secrets that have a value, or are a link, in this environment. No values. Needs `read`. A linked key carries `link`, its source as `project/environment:KEY`, and the source's proxy hosts, injection slots, approval and expiry.
 
 ```bash
 curl -H "Authorization: Bearer $ENVEIL_TOKEN" \
@@ -181,8 +182,8 @@ curl -H "Authorization: Bearer $ENVEIL_TOKEN" \
 ```
 
 ```json
-[{ "key": "STRIPE_SECRET_KEY", "note": null, "proxy_hosts": ["api.stripe.com"], "expires_at": null },
- { "key": "SMTP_PASSWORD", "note": null, "proxy_hosts": [], "expires_at": null, "link": "shared/prod:SMTP_PASSWORD" }]
+[{ "key": "STRIPE_SECRET_KEY", "note": null, "proxy_hosts": ["api.stripe.com"], "proxy_slots": ["auth"], "expires_at": null },
+ { "key": "SMTP_PASSWORD", "note": null, "proxy_hosts": [], "proxy_slots": ["auth"], "expires_at": null, "link": "shared/prod:SMTP_PASSWORD" }]
 ```
 
 Reads of a linked key (`export`, `manifest`, `secrets/{key}`, the proxy) return the source's current value and are recorded against this environment with the source named. A link whose source cannot be read fails the whole export rather than leaving the key out.
@@ -259,6 +260,16 @@ Remove the value in this environment only; `write` on `dev` does not reach `prod
 curl -X DELETE -H "Authorization: Bearer $ENVEIL_TOKEN" \
   https://enveil.oxidt.com/api/v1/projects/acme-api/environments/dev/secrets/OLD_KEY
 ```
+
+### `PUT /api/v1/projects/{project}/secrets/{key}/proxy-slots`
+
+Replace the project-wide [injection slots](/docs/concepts/proxy-mode#injection-slots). Requires a person's credential, Member or above, and `write` across the project. Protected environments require an admin or owner. Change a linked key at its source. Returns `204` and records `secret_proxy_slots_changed`.
+
+```json
+{ "slots": ["auth", "header:X-Vendor", "query"] }
+```
+
+The server lowercases header names and removes duplicates. Empty lists, unknown slots, invalid header names, hop-by-hop fields, `Host` and `Content-Length` return `400`. New keys default to `["auth"]`. Previously proxied keys retain `["header:*", "path", "query"]`.
 
 ### `PUT /api/v1/projects/{project}/secrets/{key}/proxy-hosts`
 

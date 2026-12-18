@@ -276,7 +276,9 @@ async fn intercept(
     }
 
     let target = parts.uri.path_and_query().map_or("/", |p| p.as_str());
-    let out = rewrite(host, target, &parts.headers, &shared.rules);
+    let Ok(out) = rewrite(host, target, &parts.headers, &shared.rules) else {
+        return text(StatusCode::FORBIDDEN, "Injection slot not allowed");
+    };
 
     for key in out.applied {
         (shared.on_event)(Event::Injected {
@@ -389,17 +391,7 @@ pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap) {
     for name in named {
         headers.remove(name.as_str());
     }
-    for name in [
-        "connection",
-        "keep-alive",
-        "proxy-connection",
-        "proxy-authenticate",
-        "proxy-authorization",
-        "te",
-        "trailer",
-        "transfer-encoding",
-        "upgrade",
-    ] {
+    for &name in enveil_core::proxy::HOP_BY_HOP {
         headers.remove(name);
     }
 }

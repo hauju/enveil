@@ -35,13 +35,33 @@ What happens:
 2. The child gets a random placeholder per key, such as `__enveil_STRIPE_SECRET_KEY_…__`, new on every run.
 3. The CLI starts a local HTTPS adapter and points the child at it with `HTTPS_PROXY` and friends.
 4. For an HTTPS request to an allowed host, the adapter sends the request, placeholders included, over authenticated HTTPS to the enveil server.
-5. The server checks the credential and the allowed hosts on that request, decrypts only the secrets whose placeholders appear in it, substitutes them, and connects to the upstream itself. The response streams back, SSE included.
+5. The server checks the credential, allowed hosts and injection slots on that request, decrypts only the secrets whose placeholders appear in it, substitutes them, and connects to the upstream itself. The response streams back, SSE included.
 
 At startup the CLI prints, on stderr, each proxied key and the hosts it goes to. It contains no value and is safe to show. What was actually injected, and where, is in the audit trail.
 
-### What is substituted
+### Injection slots
 
-Request headers, the URL path and query string (percent-encoded), and `Authorization: Basic` credentials. **Request bodies are never substituted**, so an API that wants its key in a JSON body cannot be used this way. A value in a body is one the application chose to send, and rewriting arbitrary payloads would put credentials into places no host list can reason about.
+A slot specifies where a placeholder may appear on an allowed host. **New secrets default to `auth` only.** Keys that already had proxy hosts at upgrade keep `header:*,path,query` for compatibility. Check them with `enveil hosts KEY` and narrow them to what the client uses.
+
+| Slot | Where the server can inject |
+| --- | --- |
+| `auth` | Only `authorization` (including decoded Basic credentials), `x-api-key`, `api-key`, `x-goog-api-key`, `x-auth-token` and `private-token` |
+| `header:NAME` | One named header, case-insensitive |
+| `header:*` | Any forwarded header |
+| `path` | The URL path, excluding the query |
+| `query` | The query string only |
+
+```sh
+enveil hosts KEY --inject auth                  # return to the default
+enveil hosts KEY --inject auth,header:X-Vendor  # include one extra header
+enveil hosts KEY --inject query                 # only the query string
+```
+
+Each command replaces the whole list. At least one slot is required. Hop-by-hop headers, `Host` and `Content-Length` are reserved. Only a person with project-wide write access and at least the Member role can change slots. Protected environments require an admin or owner. Changes are recorded as `secret_proxy_slots_changed`. A link uses its source's slots.
+
+A placeholder in any forbidden slot stops the entire request with HTTP 403 and JSON reason `proxy_slot_denied`, even if another placement is allowed. The message names the key, slot and a command for a person to review. This happens before approval, metering, decryption or upstream contact. The server recognizes percent-encoded placeholders in either URL part and percent-encodes the injected value.
+
+**Request bodies are never substituted.** An API that requires a credential in a JSON body cannot use this mechanism.
 
 Plain HTTP requests, and HTTPS requests to hosts on no secret's list, pass through the adapter untouched, placeholders and all.
 
@@ -51,7 +71,7 @@ Upstream requests go only to the allowed hosts, over HTTPS on port 443. Private,
 
 ### Changes apply live, mostly
 
-The server reads the credential, the hosts and the value on every request. Revoking the identity, its expiry, rotating the value or removing a host takes effect on the next request without restarting the command.
+The server reads the credential, the hosts, the slots and the value on every request. Revoking the identity, its expiry, rotating the value or removing a host takes effect on the next request without restarting the command.
 
 The local adapter learns the allowed hosts at startup. A host added while the command runs is not relayed until the command restarts.
 
@@ -94,7 +114,7 @@ The first time an identity uses the key at a host, the server refuses the reques
 Approval needed to use STRIPE_SECRET_KEY at api.stripe.com: https://enveil.example/approvals
 ```
 
-The CLI prints the same line once on stderr, for whoever is watching the command. The request now waits on the **Approvals** page in the web app. Approve it for 1 hour, 1 day, 30 days or until revoked, or deny it; then the agent retries. Nothing is decrypted, metered or recorded as `secret_proxied` while it waits, and the agent never sees the value either way.
+The CLI prints the same line once on stderr, for whoever is watching the command. The request now waits on the **Approvals** page in the web app. Approve it for 1 hour, 1 day, 30 days or until revoked, or deny it; then the agent retries. Nothing is decrypted, metered or recorded as `secret_proxied` while it waits, and enveil sends no plaintext to the agent.
 
 - A grant covers one identity, one secret, one environment and one host. The same agent using the key in `prod`, or at another host, asks again.
 - Retries while a request waits update it rather than adding more. A denied, revoked or expired grant is asked for again on the next use.
@@ -106,4 +126,4 @@ The CLI prints the same line once on stderr, for whoever is watching the command
 
 - **Not a sandbox.** The command still runs with your user's permissions and network.
 - **Not an operation allowlist.** A proxy-only identity can do anything at the allowed host that the key itself allows: create charges, delete data.
-- **Not a guarantee the value stays hidden.** The proxy controls where a credential is sent. It cannot stop an upstream from reflecting it in a response, logging it or storing it. Only allow hosts you trust with the key.
+- **Not a guarantee the value stays hidden.** The proxy controls where a credential is sent. It cannot stop an upstream from reflecting it in a response, logging it or storing it. A URL may reappear in an error or pagination link, and a request ID may be echoed in a response header. Even an allowed credential header may be reflected. Only allow hosts and slots you trust with the key.
