@@ -92,12 +92,51 @@ pub fn loggable(metadata: &tracing::Metadata<'_>) -> bool {
 }
 
 // ============================================================================
+// Same-origin check
+// ============================================================================
+
+/// Whether the browser sent this request from a page of this deployment.
+///
+/// `SameSite` does not answer that: every subdomain of one registrable domain
+/// is the same site, so another app on it could act with the user's session.
+pub fn is_same_origin(headers: &HeaderMap, base_url: &str) -> bool {
+    let Some(value) = headers
+        .get(header::ORIGIN)
+        .or_else(|| headers.get(header::REFERER))
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    match (url::Url::parse(value), url::Url::parse(base_url)) {
+        (Ok(o), Ok(b)) => {
+            o.scheme() == b.scheme()
+                && o.host() == b.host()
+                && o.port_or_known_default() == b.port_or_known_default()
+        }
+        _ => false,
+    }
+}
+
+/// Middleware for routes that act on the session cookie: refuse anything but
+/// a read unless it passes [`is_same_origin`].
+pub async fn require_same_origin(base_url: Arc<str>, request: Request, next: Next) -> Response {
+    if !request.method().is_safe() && !is_same_origin(request.headers(), &base_url) {
+        tracing::warn!(expected = %base_url, "refused a request from another origin");
+        return (StatusCode::FORBIDDEN, "Bad origin").into_response();
+    }
+    next.run(request).await
+}
+
+// ============================================================================
 // Per-IP rate limiter
 // ============================================================================
 
 /// Keyed rate limiter: one token bucket per client-IP string.
 type KeyedLimiter =
     RateLimiter<String, DefaultKeyedStateStore<String>, governor::clock::DefaultClock>;
+
+/// Past this many tracked clients, those with a full quota are forgotten.
+const MAX_IDLE_KEYS: usize = 10_000;
 
 /// Where the counters live.
 #[derive(Clone)]
@@ -157,7 +196,13 @@ impl IpRateLimiter {
     #[allow(clippy::ptr_arg)]
     async fn check(&self, key: &String) -> bool {
         match &self.backend {
-            Backend::Local(limiter) => limiter.check_key(key).is_ok(),
+            Backend::Local(limiter) => {
+                // Keys are client addresses, so without this the map only grows.
+                if limiter.len() > MAX_IDLE_KEYS {
+                    limiter.retain_recent();
+                }
+                limiter.check_key(key).is_ok()
+            }
             // Fail open on database errors: every route behind a shared limiter
             // needs the same database to serve a real response, so rejecting
             // here would convert a database blip into a hard outage while
@@ -190,17 +235,26 @@ pub fn forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
         .ok()
 }
 
+/// The address a quota belongs to. One IPv6 client usually holds a whole /64,
+/// so counting single addresses would hand it 2^64 quotas.
+fn client_network(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & !u128::from(u64::MAX)).into()),
+        v4 => v4,
+    }
+}
+
 pub fn rate_limit_key(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
     trust_proxy_headers: bool,
 ) -> String {
     if trust_proxy_headers && let Some(ip) = forwarded_ip(headers) {
-        return format!("fwd:{ip}");
+        return format!("fwd:{}", client_network(ip));
     }
 
     match peer {
-        Some(addr) => format!("peer:{}", addr.ip()),
+        Some(addr) => format!("peer:{}", client_network(addr.ip())),
         None => "peer:unknown".to_string(),
     }
 }
@@ -276,6 +330,17 @@ mod tests {
             "198.51.100.9, 203.0.113.5".parse().unwrap(),
         );
         assert_eq!(rate_limit_key(&headers, None, true), "fwd:203.0.113.5");
+    }
+
+    #[test]
+    fn an_ipv6_client_is_counted_by_its_network() {
+        let key = |ip: &str| {
+            let peer = SocketAddr::new(ip.parse().unwrap(), 443);
+            rate_limit_key(&HeaderMap::new(), Some(peer), false)
+        };
+        assert_eq!(key("2001:db8:1:2::1"), key("2001:db8:1:2:ffff::9"));
+        assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+        assert_eq!(key("::ffff:203.0.113.7"), "peer:203.0.113.7");
     }
 
     #[test]

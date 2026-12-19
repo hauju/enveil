@@ -4298,7 +4298,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~~
 
-## oxidt-ui, dioxus-docs-kit 0.10.2, dioxus-mdx 0.10.2, hl-lite 0.10.2, oxidt-auth 0.17.0, oxidt-crypto 0.1.1, oxidt-icons 0.1.1, oxidt-smtp 0.1.0
+## oxidt-ui, dioxus-docs-kit 0.10.2, dioxus-mdx 0.10.2, hl-lite 0.10.2, oxidt-auth 0.23.0, oxidt-crypto 0.1.1, oxidt-icons 0.1.1, oxidt-smtp 0.1.0
 
 ~~~~
 MIT License

@@ -127,7 +127,7 @@ pub async fn decision(
     Form(form): Form<DecisionForm>,
 ) -> Response {
     // CSRF: same-origin POST + one-shot session token.
-    if !origin_ok(&headers, &state.config.base_url) {
+    if !crate::server::security::is_same_origin(&headers, &state.config.base_url) {
         return (StatusCode::FORBIDDEN, "Bad origin").into_response();
     }
     let stored_csrf: Option<String> = session.get(CSRF_KEY).await.ok().flatten();
@@ -248,24 +248,6 @@ async fn render_consent_or_login(
         return error_page("Could not render consent.");
     }
     consent_page(client, &user.email, &csrf, &orgs)
-}
-
-fn origin_ok(headers: &HeaderMap, base_url: &str) -> bool {
-    let Some(value) = headers
-        .get(header::ORIGIN)
-        .or_else(|| headers.get(header::REFERER))
-        .and_then(|v| v.to_str().ok())
-    else {
-        return false;
-    };
-    match (url::Url::parse(value), url::Url::parse(base_url)) {
-        (Ok(o), Ok(b)) => {
-            o.scheme() == b.scheme()
-                && o.host() == b.host()
-                && o.port_or_known_default() == b.port_or_known_default()
-        }
-        _ => false,
-    }
 }
 
 fn redirect_with_params(redirect_uri: &str, params: &[(&str, &str)]) -> Response {

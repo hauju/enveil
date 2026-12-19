@@ -45,8 +45,15 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
     // OAuth consent page by a top-level cross-site navigation, and Strict
     // withholds the cookie on it — so a user who was already signed in got
     // the login form on every MCP connect. Cross-site POSTs carry no cookie
-    // under Lax either, and oxidt-auth's origin check covers those.
+    // under Lax either, but a sibling subdomain counts as the same site: the
+    // origin checks here, in oxidt-auth and on the consent form cover those.
+    // `__Host-` keeps a sibling from planting a session of its own.
     let session_layer = SessionManagerLayer::new(session_store)
+        .with_name(if app_state.config.secure_cookies {
+            "__Host-id"
+        } else {
+            "id"
+        })
         .with_secure(app_state.config.secure_cookies)
         .with_same_site(tower_sessions::cookie::SameSite::Lax)
         .with_expiry(Expiry::OnInactivity(Duration::days(7)))
@@ -72,6 +79,8 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
         allowed_registration_emails: app_state.config.allowed_registration_emails.clone(),
         allowed_registration_domains: app_state.config.allowed_registration_domains.clone(),
         password_login: false,
+        link_accounts_by_email: false,
+        passkey_only_once_enrolled: false,
     };
 
     let auth_state = auth::AuthState {
@@ -84,6 +93,9 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
             app_state.db.pool.clone(),
             auth::AUTH_REQUESTS_PER_MINUTE,
         ))),
+        // Not in the database the codes' hashes are stored in, and the same on
+        // every replica.
+        otp: auth::OtpGuard::new(&app_state.secrets.session_secret),
         passkey_store: Arc::new(server::passkey_store::AppAuthPasskeyStore::new(
             app_state.clone(),
         )),
@@ -102,6 +114,15 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
     // Global per-IP backstop against abuse; sensitive sub-routers add stricter quotas.
     let global_rate_limiter = server::security::IpRateLimiter::per_minute(600, trust_proxy);
     let pool = app_state.db.pool.clone();
+    // Every server function acts on the session cookie, so all of them sit
+    // behind this; the routers merged below bring their own check or take a
+    // bearer token.
+    let base_url: Arc<str> = app_state.config.base_url.as_str().into();
+    let base = base.layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            server::security::require_same_origin(base_url.clone(), req, next)
+        },
+    ));
     base.merge(auth_routes)
         // OAuth 2.1 authorization server + MCP connector (see src/server/oauth, mcp).
         .merge(server::oauth::oauth_router(pool.clone(), trust_proxy))
@@ -428,7 +449,7 @@ mod tests {
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(cross_site.status(), 401);
+            assert_eq!(cross_site.status(), 403);
         }
         let other =
             crate::server::test_support::seed_user(&Database::from_pool(pool.clone()), "foreign")
@@ -450,6 +471,54 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(remaining, 2);
+    }
+
+    /// A sibling subdomain is the same site, so the browser sends it the
+    /// cookie: only the origin tells its requests from the dashboard's.
+    #[sqlx::test]
+    async fn server_functions_accept_only_the_dashboards_own_origin(pool: PgPool) {
+        let base = serve(pool.clone()).await;
+        let http = client();
+        login(&base, &http).await;
+        let create = |origin: Option<&str>| {
+            let mut req = http
+                .post(format!("{base}/api/orgs/create"))
+                .json(&serde_json::json!({"name": "Planted"}));
+            if let Some(origin) = origin {
+                req = req.header("Origin", origin);
+            }
+            req.send()
+        };
+        for origin in [
+            None,
+            Some("null"),
+            Some("https://other.localhost:8099"),
+            Some("http://localhost:8098"),
+        ] {
+            assert_eq!(create(origin).await.unwrap().status(), 403, "{origin:?}");
+        }
+        // Past the check. The handler itself needs the global state, which
+        // tests do not set, so the body is one it refuses.
+        let own = http
+            .post(format!("{base}/api/orgs/create"))
+            .header("Origin", "http://localhost:8099")
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_ne!(own.status(), 403);
+
+        // Reading a page needs no origin, and a bearer call sends none.
+        let site = http.get(format!("{base}/api/site")).send().await.unwrap();
+        assert_ne!(site.status(), 403);
+        let (token, _) = seed_person_with_project(&pool).await;
+        let api = reqwest::Client::new()
+            .get(format!("{base}/api/v1/projects"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(api.status(), 200);
     }
 
     /// Capture one real SMTP delivery without sending mail outside this test.
