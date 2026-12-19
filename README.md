@@ -406,15 +406,10 @@ pinned tag, so a fix lands once rather than once per app.
 
 ## CI and releases
 
-The repository lives on [oxidt-ci](https://ci.oxidt.com/repos/hauju/enveil). Every
-push runs `.oxidt/ci.toml`, and `main` also builds the server release. GitHub only
-publishes the CLI: pushing a `v<semver>` tag there runs
-`.github/workflows/release.yml`, which builds the binaries and the installer.
-
-```sh
-git push origin main v0.6.0        # oxidt-ci
-git push github main v0.6.0        # GitHub: builds and publishes the CLI release
-```
+Every push and pull request runs `.github/workflows/ci.yml`. Pushing a `v<semver>`
+tag runs `.github/workflows/release.yml`, which publishes the CLI binaries and the
+installer as a GitHub release. To report a vulnerability, see
+[SECURITY.md](SECURITY.md).
 
 ## Running it locally
 
