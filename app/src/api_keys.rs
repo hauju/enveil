@@ -3,7 +3,6 @@
 //! its hash is stored server-side.
 
 use dioxus::prelude::*;
-use dioxus_free_icons::{Icon, icons::ld_icons::*};
 
 #[cfg(feature = "server")]
 use crate::models::AppError;
@@ -194,12 +193,7 @@ fn NewKeyReveal(token: String, on_dismiss: EventHandler<()>) -> Element {
     rsx! {
         div { class: "mb-4 p-4 rounded-xl bg-primary/5 border border-primary/30",
             div { class: "flex items-start gap-2 mb-3",
-                Icon {
-                    icon: LdTriangleAlert,
-                    width: 16,
-                    height: 16,
-                    class: "text-primary mt-0.5 shrink-0",
-                }
+                oxidt_icons::Icon { name: "warning", size: 16, class: "text-primary mt-0.5 shrink-0" }
                 p { class: "text-sm text-base-content/70",
                     {crate::i18n::tr("Copy your new key now — it won't be shown again.")}
                 }
@@ -262,9 +256,9 @@ fn CopyField(value: String) -> Element {
                 "aria-label": crate::i18n::tr("Copy to clipboard"),
                 onclick: copy,
                 if copied() {
-                    Icon { icon: LdCheck, width: 14, height: 14, class: "text-success" }
+                    oxidt_icons::Icon { name: "check", size: 14, class: "text-success" }
                 } else {
-                    Icon { icon: LdCopy, width: 14, height: 14 }
+                    oxidt_icons::Icon { name: "copy", size: 14 }
                 }
             }
         }

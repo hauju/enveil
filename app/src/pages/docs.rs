@@ -3,8 +3,7 @@ use dioxus_docs_kit::{
     DocsConfig, DocsLayout, DocsPageContent, DocsRegistry, SearchButton, use_docs_context,
     use_docs_providers,
 };
-use dioxus_free_icons::Icon;
-use dioxus_free_icons::icons::ld_icons::LdMenu;
+
 use std::sync::LazyLock;
 
 use crate::routes::Route;
@@ -55,7 +54,7 @@ pub fn DocsShell() -> Element {
                         button {
                             class: "btn btn-ghost btn-sm btn-square lg:hidden docs-menu-btn",
                             onclick: move |_| drawer_open.toggle(),
-                            Icon { class: "size-5", icon: LdMenu }
+                            oxidt_icons::Icon { name: "menu", class: "size-5" }
                         }
                         Link {
                             to: Route::Home {},

@@ -1,20 +1,20 @@
 @import "tailwindcss";
 @import "./assets/docs-kit-theme.css";
+/* Components come from oxidt-ui, whose class names match daisyUI's. Its polish.css
+   is left out: assets/main.css has enveil's own version of those classes. */
+@import "oxidt-ui/theme/tokens.css";
+@import "oxidt-ui/theme/components.css";
 @plugin "@tailwindcss/typography";
-
-@plugin "daisyui";
 
 /* ── Cool azure palette ──
    Azure primary, indigo secondary, cyan accent over a cool slate base. Hues
    sit in the 205–275° arc (cyan → azure → indigo) to read as a single cold
-   gradient. Distinct from the warm-neutral greys of stock DaisyUI. Depth
-   shadows are disabled (--depth: 0) so all elevation is handled by the custom
-   box-shadows in assets/main.css. */
+   gradient. Unlayered, so it wins over the monochrome oxidt-ui tokens. Dark is
+   the default. Elevation is handled by the custom box-shadows in
+   assets/main.css. */
 
-@plugin "daisyui/theme" {
-    name: "dark";
-    default: true;
-    prefersdark: true;
+:root,
+[data-theme="dark"] {
     color-scheme: dark;
     --color-base-100: #0a0e14;
     --color-base-200: #121821;
@@ -38,11 +38,9 @@
     --color-error-content: #2a0a0a;
     --radius-box: 0.75rem;
     --radius-field: 0.5rem;
-    --depth: 0;
 }
 
-@plugin "daisyui/theme" {
-    name: "light";
+[data-theme="light"] {
     color-scheme: light;
     --color-base-100: #f6f8fb;
     --color-base-200: #eef2f7;
@@ -66,13 +64,19 @@
     --color-error-content: #ffffff;
     --radius-box: 0.75rem;
     --radius-field: 0.5rem;
-    --depth: 0;
 }
 
 @source "./src/**/*.{rs,html,css}";
 @source "./crates/**/*.{rs,html,css}";
 @source "./safelist-docs-kit.html";
 @source "./safelist-dx-auth.html";
+
+/* Keeps small buttons centred on the text beside them, as in table headers. */
+@layer components {
+    .btn {
+        vertical-align: middle;
+    }
+}
 
 .public-navbar a:focus-visible {
     outline: 2px solid var(--color-primary);
@@ -700,7 +704,7 @@ button.card:active,
     }
 }
 
-/* Focused fields: DaisyUI's focus colour on the field's own border, without
+/* Focused fields: oxidt-ui's focus colour on the field's own border, without
    the second ring it draws as an offset outline. Forced-colors mode keeps the
    outline, since there a border colour change is not a reliable indicator. */
 @media not (forced-colors: active) {

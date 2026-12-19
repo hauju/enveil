@@ -1,5 +1,4 @@
 use dioxus::prelude::*;
-use dioxus_free_icons::{Icon, icons::ld_icons::*};
 
 use crate::UserAuthState;
 use crate::components::theme_toggle::ThemeToggle;
@@ -96,7 +95,7 @@ pub fn DashboardShell() -> Element {
                                     aria_expanded: drawer_open(),
                                     aria_controls: "dashboard-navigation",
                                     onclick: move |_| drawer_open.set(!drawer_open()),
-                                    Icon { icon: LdMenu, width: 20, height: 20 }
+                                    oxidt_icons::Icon { name: "menu", size: 20 }
                                 }
                             }
                             div { class: "flex-1",
@@ -142,34 +141,34 @@ pub fn DashboardShell() -> Element {
                             nav { id: "dashboard-navigation", aria_label: "Dashboard", class: "flex-1 flex flex-col gap-0.5 px-3 py-4",
                                 NavItem {
                                     to: Route::Dashboard {},
-                                    icon: rsx! { Icon { icon: LdLayoutDashboard, width: 16, height: 16 } },
+                                    icon: rsx! { oxidt_icons::Icon { name: "dashboard", size: 16 } },
                                     label: "Dashboard",
                                 }
                                 NavItem {
                                     to: Route::Projects {},
-                                    icon: rsx! { Icon { icon: LdFolderLock, width: 16, height: 16 } },
+                                    icon: rsx! { oxidt_icons::Icon { name: "project", size: 16 } },
                                     label: "Projects",
                                 }
                                 p { class: "nav-section", "Access" }
                                 NavItem {
                                     to: Route::Identities {},
-                                    icon: rsx! { Icon { icon: LdBot, width: 16, height: 16 } },
+                                    icon: rsx! { oxidt_icons::Icon { name: "bot", size: 16 } },
                                     label: "Identities",
                                 }
                                 NavItem {
                                     to: Route::Approvals { request: String::new(), organization: String::new() },
-                                    icon: rsx! { Icon { icon: LdShieldCheck, width: 16, height: 16 } },
+                                    icon: rsx! { oxidt_icons::Icon { name: "shield-check", size: 16 } },
                                     label: "Approvals",
                                 }
                                 NavItem {
                                     to: Route::Audit { secret_key: String::new(), project: String::new() },
-                                    icon: rsx! { Icon { icon: LdScrollText, width: 16, height: 16 } },
+                                    icon: rsx! { oxidt_icons::Icon { name: "history", size: 16 } },
                                     label: "Audit",
                                 }
                                 div { class: "flex-1" }
                                 NavItem {
                                     to: Route::Settings {},
-                                    icon: rsx! { Icon { icon: LdSettings, width: 16, height: 16 } },
+                                    icon: rsx! { oxidt_icons::Icon { name: "settings", size: 16 } },
                                     label: "Settings",
                                 }
                             }
@@ -271,12 +270,7 @@ fn UserMenu(username: String, email: String, avatar_url: Option<String>) -> Elem
                     div { class: "text-sm font-medium truncate", "{username}" }
                     div { class: "text-xs text-base-content/50 truncate", "{email}" }
                 }
-                Icon {
-                    icon: LdChevronUp,
-                    width: 16,
-                    height: 16,
-                    class: "shrink-0 opacity-50",
-                }
+                oxidt_icons::Icon { name: "up", size: 16, class: "shrink-0 opacity-50" }
             }
             // Menu
             ul {
@@ -285,7 +279,7 @@ fn UserMenu(username: String, email: String, avatar_url: Option<String>) -> Elem
                 li {
                     Link {
                         to: Route::Settings {},
-                        Icon { icon: LdSettings, width: 16, height: 16 }
+                        oxidt_icons::Icon { name: "settings", size: 16 }
                         {crate::i18n::tr("Settings")}
                     }
                 }
@@ -303,7 +297,7 @@ fn UserMenu(username: String, email: String, avatar_url: Option<String>) -> Elem
                                  .finally(function () { window.location.href = '/'; });",
                             );
                         },
-                        Icon { icon: LdLogOut, width: 16, height: 16 }
+                        oxidt_icons::Icon { name: "log-out", size: 16 }
                         "Logout"
                     }
                 }

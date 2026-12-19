@@ -1,5 +1,4 @@
 use dioxus::prelude::*;
-use dioxus_free_icons::{Icon, icons::ld_icons::*};
 
 use crate::pages::coming_soon::ComingSoon;
 use crate::routes::Route;
@@ -92,7 +91,7 @@ fn Hero() -> Element {
                                     to: Route::LoginPage { redirect_url: "/dashboard".to_string() },
                                     class: "vault-go",
                                     "aria-label": "Open the dashboard",
-                                    Icon { icon: LdArrowRight, width: 16, height: 16 }
+                                    oxidt_icons::Icon { name: "arrow-right", size: 16 }
                                 }
                             }
                         }
@@ -123,10 +122,10 @@ fn Hero() -> Element {
                     ));
                 },
                 if paused() {
-                    Icon { icon: LdPlay, width: 14, height: 14 }
+                    crate::components::glyph::Glyph { name: "play", size: 14 }
                     {crate::i18n::tr("Resume motion")}
                 } else {
-                    Icon { icon: LdPause, width: 14, height: 14 }
+                    crate::components::glyph::Glyph { name: "pause", size: 14 }
                     {crate::i18n::tr("Pause motion")}
                 }
             }
@@ -193,12 +192,12 @@ fn Wires() -> Element {
                     path { class: "vault-wire-flow", d: "{d}" }
                 }
             }
-            Node { side: "left", top: "27%", icon: rsx! { Icon { icon: LdUser, width: 16, height: 16 } }, label: "you", detail: "keychain login" }
-            Node { side: "left", top: "50%", icon: rsx! { Icon { icon: LdFileText, width: 16, height: 16 } }, label: ".env", detail: "enveil import" }
-            Node { side: "left", top: "73%", icon: rsx! { Icon { icon: LdLayoutDashboard, width: 16, height: 16 } }, label: "dashboard", detail: "rotate · roll back" }
-            Node { side: "right", top: "27%", icon: rsx! { Icon { icon: LdBot, width: 16, height: 16 } }, label: "claude-dev", detail: "dev · 600/min" }
-            Node { side: "right", top: "50%", icon: rsx! { Icon { icon: LdTerminal, width: 16, height: 16 } }, label: "enveil run", detail: "nothing on disk" }
-            Node { side: "right", top: "73%", icon: rsx! { Icon { icon: LdGithub, width: 16, height: 16 } }, label: "github actions", detail: "oidc · single use" }
+            Node { side: "left", top: "27%", icon: rsx! { oxidt_icons::Icon { name: "person", size: 16 } }, label: "you", detail: "keychain login" }
+            Node { side: "left", top: "50%", icon: rsx! { oxidt_icons::Icon { name: "page", size: 16 } }, label: ".env", detail: "enveil import" }
+            Node { side: "left", top: "73%", icon: rsx! { oxidt_icons::Icon { name: "dashboard", size: 16 } }, label: "dashboard", detail: "rotate · roll back" }
+            Node { side: "right", top: "27%", icon: rsx! { oxidt_icons::Icon { name: "bot", size: 16 } }, label: "claude-dev", detail: "dev · 600/min" }
+            Node { side: "right", top: "50%", icon: rsx! { crate::components::glyph::Glyph { name: "terminal", size: 16 } }, label: "enveil run", detail: "nothing on disk" }
+            Node { side: "right", top: "73%", icon: rsx! { oxidt_icons::Icon { name: "workflow", size: 16 } }, label: "github actions", detail: "oidc · single use" }
         }
     }
 }
@@ -343,42 +342,42 @@ fn Features() -> Element {
             div { class: "grid md:grid-cols-6 gap-4",
                 FeatureCard {
                     span: "md:col-span-4",
-                    icon: rsx! { Icon { icon: LdBot, width: 22, height: 22 } },
+                    icon: rsx! { oxidt_icons::Icon { name: "bot", size: 22 } },
                     title: "Machine identities with read budgets",
                     body: "Each agent gets a token scoped to the environments it needs, with its own expiry and a limit on secrets read per minute and per hour. Going over is refused and recorded — a runaway loop shows up in the trail instead of draining prod.",
                     code: "agent claude-dev · stepshots/dev · read · 600/min",
                 }
                 FeatureCard {
                     span: "md:col-span-2",
-                    icon: rsx! { Icon { icon: LdTerminal, width: 22, height: 22 } },
+                    icon: rsx! { crate::components::glyph::Glyph { name: "terminal", size: 22 } },
                     title: "Nothing on disk",
                     body: "enveil run puts secrets into the child process and writes no file.",
                     code: "enveil run -- cargo test",
                 }
                 FeatureCard {
                     span: "md:col-span-2",
-                    icon: rsx! { Icon { icon: LdGitBranch, width: 22, height: 22 } },
+                    icon: rsx! { oxidt_icons::Icon { name: "workflow", size: 22 } },
                     title: "CI without stored tokens",
                     body: "GitHub Actions proves who it is with its OIDC token. Each one is exchanged once, for an identity that expires in minutes.",
                     code: "permissions: id-token: write",
                 }
                 FeatureCard {
                     span: "md:col-span-4",
-                    icon: rsx! { Icon { icon: LdLockKeyhole, width: 22, height: 22 } },
+                    icon: rsx! { oxidt_icons::Icon { name: "lock", size: 22 } },
                     title: "Encryption that knows where it lives",
                     body: "Values are sealed under a per-project key and bound to their project, environment and name — ciphertext copied from prod into dev fails to decrypt. The master key rotates with one command, without re-encrypting a single value.",
                     code: "enveil-server rotate-master-key",
                 }
                 FeatureCard {
                     span: "md:col-span-3",
-                    icon: rsx! { Icon { icon: LdFileLock, width: 22, height: 22 } },
+                    icon: rsx! { oxidt_icons::Icon { name: "list-checks", size: 22 } },
                     title: "Every read is on the record",
                     body: "The audit write sits inside the decrypt. If it cannot be recorded, the value is not returned.",
                     code: "read · who · what · when · from where",
                 }
                 FeatureCard {
                     span: "md:col-span-3",
-                    icon: rsx! { Icon { icon: LdHistory, width: 22, height: 22 } },
+                    icon: rsx! { oxidt_icons::Icon { name: "history", size: 22 } },
                     title: "Undo without looking",
                     body: "Every write keeps the old value. Roll back a bad rotation without the credential ever being shown.",
                     code: "enveil rollback STRIPE_KEY 3",
@@ -496,13 +495,13 @@ fn FinalCta() -> Element {
                     a {
                         href: REPO_URL,
                         class: "btn btn-primary btn-lg btn-strong rounded-xl gap-2",
-                        Icon { icon: LdGithub, width: 18, height: 18 }
+                        oxidt_icons::Icon { name: "code", size: 18 }
                         {crate::i18n::tr("Get the source")}
                     }
                     Link {
                         to: Route::DocsPage { slug: vec!["getting-started".into(), "introduction".into()] },
                         class: "btn btn-ghost btn-lg rounded-xl gap-2",
-                        Icon { icon: LdBookOpen, width: 18, height: 18 }
+                        oxidt_icons::Icon { name: "book-open", size: 18 }
                         {crate::i18n::tr("Read the docs")}
                     }
                 }

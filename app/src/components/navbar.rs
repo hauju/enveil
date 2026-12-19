@@ -1,5 +1,4 @@
 use dioxus::prelude::*;
-use dioxus_free_icons::{Icon, icons::ld_icons::LdGithub};
 
 use crate::UserAuthState;
 use crate::routes::Route;
@@ -38,7 +37,7 @@ pub fn Navbar() -> Element {
                         class: "inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg px-2 text-sm font-medium text-base-content/70 transition-colors hover:text-base-content sm:px-3",
                         "aria-label": "enveil on GitHub",
                         span { class: "sm:hidden",
-                            Icon { icon: LdGithub, width: 18, height: 18 }
+                            oxidt_icons::Icon { name: "code", size: 18 }
                         }
                         span { class: "hidden sm:inline", "GitHub" }
                     }

@@ -1,5 +1,5 @@
-/* Polish layer on top of DaisyUI 5 — elevation, glass, and shell chrome.
-   Uses the DaisyUI 5 CSS custom properties (`--color-*`, which hold full
+/* Polish layer on top of oxidt-ui — elevation, glass, and shell chrome.
+   Uses its CSS custom properties (`--color-*`, which hold full
    color values), not the removed v4 `--p`/`--b1` HSL-channel aliases. */
 
 /* ── Base ── */
@@ -43,7 +43,7 @@ body {
     min-width: 0;
 }
 
-/* DaisyUI 5 no longer supplies the v4 form-control layout. */
+/* oxidt-ui has no form-control layout. */
 .admin-shell .form-control {
     display: flex;
     flex-direction: column;
@@ -176,7 +176,7 @@ body {
 
 /* ── Dashboard pages ──
    Shared look for everything inside the shell, so the pages stay plain
-   DaisyUI markup. Unlayered, so these win over Tailwind's utility layer. */
+   oxidt-ui markup. Unlayered, so these win over Tailwind's utility layer. */
 
 .page-frame {
     width: 100%;

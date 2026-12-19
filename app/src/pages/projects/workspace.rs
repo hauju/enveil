@@ -74,7 +74,7 @@ pub(super) fn SecretRow(
                     }
                     button { class: "btn btn-ghost btn-xs btn-square text-base-content/60", title: "Settings", aria_label: "Settings for {secret.key}",
                         onclick: { let secret = secret.clone(); move |_| panel.set(Some(Panel::Settings(secret.clone()))) },
-                        Icon { icon: LdSettings, width: 14, height: 14 }
+                        oxidt_icons::Icon { name: "settings", size: 14 }
                     }
                 }
                 if let Some(note) = &secret.note { p { class: "text-xs text-base-content/70", "{note}" } }
@@ -102,13 +102,13 @@ pub(super) fn SecretRow(
                         if let Some(link) = secret.links.iter().find(|l| l.environment_id == env.id) {
                             button { class: "secret-cell text-primary", title: "{link.source}", aria_label: "{secret.key} in {env.name}, linked to {link.source}",
                                 onclick: { let secret = secret.clone(); let env = env.clone(); move |_| panel.set(Some(Panel::Inspect(secret.clone(), env.clone()))) },
-                                Icon { icon: LdLink, width: 15, height: 15 } "Linked"
+                                oxidt_icons::Icon { name: "link", size: 15 } "Linked"
                             }
                         } else if secret.set_in.contains(&env.id) {
                             div { class: "secret-cell-actions",
                                 button { class: "secret-cell", aria_label: "Inspect {secret.key} in {env.name}",
                                     onclick: { let secret = secret.clone(); let env = env.clone(); move |_| panel.set(Some(Panel::Inspect(secret.clone(), env.clone()))) },
-                                    Icon { icon: LdCircleCheck, class: "text-success", width: 15, height: 15 } "Set"
+                                    oxidt_icons::Icon { name: "circle-check", class: "text-success", size: 15 } "Set"
                                 }
                                 if !env.locked() {
                                     button {
@@ -117,7 +117,7 @@ pub(super) fn SecretRow(
                                             let target = SecretTarget { key: secret.key.clone(), environment_id: env.id.clone(), replacing: true };
                                             move |_| panel.set(Some(Panel::Edit(target.clone())))
                                         },
-                                        Icon { icon: LdPencil, width: 15, height: 15 }
+                                        oxidt_icons::Icon { name: "edit", size: 15 }
                                     }
                                 }
                             }
@@ -127,7 +127,7 @@ pub(super) fn SecretRow(
                                     let key = secret.key.clone();
                                     move |_| panel.set(Some(Panel::Edit(SecretTarget { key: key.clone(), environment_id: env.id.clone(), replacing: false })))
                                 },
-                                Icon { icon: LdCircleMinus, width: 15, height: 15 } "Missing"
+                                oxidt_icons::Icon { name: "circle-alert", size: 15 } "Missing"
                             }
                         }
                     }

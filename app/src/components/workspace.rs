@@ -1,8 +1,4 @@
 use dioxus::prelude::*;
-use dioxus_free_icons::{
-    Icon,
-    icons::ld_icons::{LdEye, LdEyeOff},
-};
 
 #[component]
 pub fn WorkspacePanel(
@@ -131,8 +127,8 @@ pub fn SecretField(
                 r#type: "button", class: "secret-icon", title: action, aria_label: action, disabled,
                 onmousedown: move |e| e.prevent_default(),
                 onclick: move |_| visible.toggle(),
-                if visible() { Icon { icon: LdEyeOff, width: 18, height: 18 } }
-                else { Icon { icon: LdEye, width: 18, height: 18 } }
+                if visible() { oxidt_icons::Icon { name: "hide", size: 18 } }
+                else { oxidt_icons::Icon { name: "show", size: 18 } }
             }
         }
     }
@@ -145,7 +141,7 @@ pub fn RevealedValue(value: String, on_hide: EventHandler<()>, label: String) ->
             code { "{value}" }
             button { r#type: "button", class: "secret-icon", aria_label: "{label}", title: "{label}",
                 onclick: move |_| on_hide.call(()),
-                Icon { icon: LdEyeOff, width: 16, height: 16 }
+                oxidt_icons::Icon { name: "hide", size: 16 }
             }
             CopyButton { text: value, label: "Copy value" }
         }

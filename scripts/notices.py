@@ -2,7 +2,7 @@
 """Regenerate THIRD_PARTY_NOTICES.md: python3 scripts/notices.py
 
 Collects the licence texts of everything enveil ships: the Rust crates in the
-server, the browser client and the CLI, and the CSS and icons in the bundle.
+server, the browser client and the CLI, and the generated CSS.
 Run it before a release and after changing dependencies. Needs the crate sources
 (`cargo fetch`) and `bun install` in app/. Nothing is downloaded.
 """
@@ -24,12 +24,12 @@ SHIPPED = [
     (CLI, "x86_64-apple-darwin"),
     (CLI, "aarch64-apple-darwin"),
 ]
-# Generated CSS and icons: (name, licence file).
+# Generated CSS: (name, licence file).
 ASSETS = [
     ("Tailwind CSS", ROOT / "app/node_modules/tailwindcss/LICENSE"),
     ("@tailwindcss/typography", ROOT / "app/node_modules/@tailwindcss/typography/LICENSE"),
-    ("daisyUI", ROOT / "app/node_modules/daisyui/LICENSE"),
-    ("Lucide icons", ROOT / "scripts/licenses/lucide.txt"),
+    ("oxidt-ui", ROOT / "app/node_modules/oxidt-ui/LICENSE"),
+    ("daisyUI, in oxidt-ui", ROOT / "app/node_modules/oxidt-ui/THIRD_PARTY_NOTICES.md"),
 ]
 LICENCE_FILE = re.compile(r"^(licen[cs]e|copying|unlicense)", re.I)
 

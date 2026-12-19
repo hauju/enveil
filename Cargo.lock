@@ -1471,15 +1471,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dioxus-free-icons"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28d356e0f9edad0930bc1cc76744360c0ecca020cb943acaadf42cb774f28284"
-dependencies = [
- "dioxus",
-]
-
-[[package]]
 name = "dioxus-fullstack"
 version = "0.7.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2036,7 +2027,6 @@ dependencies = [
  "dioxus",
  "dioxus-docs-kit",
  "dioxus-docs-kit-build",
- "dioxus-free-icons",
  "dotenvy",
  "enveil-core",
  "enveil-proxy",
@@ -2046,6 +2036,7 @@ dependencies = [
  "jsonwebtoken",
  "oxidt-auth",
  "oxidt-crypto 0.1.1 (git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-crypto-v0.1.1)",
+ "oxidt-icons",
  "oxidt-smtp",
  "rand 0.8.8",
  "reqwest 0.12.28",
@@ -4018,6 +4009,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxidt-icons"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae4884f7c40eea9b6b9e433625067c3492828f49b84afbc4131c31f9b1bcf54c"
+dependencies = [
+ "dioxus",
+]
+
+[[package]]
 name = "oxidt-smtp"
 version = "0.1.0"
 source = "git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-smtp-v0.1.0#9940e7fbb0c12ea0df276d4f6c186c60a1a6cc29"
@@ -5785,7 +5785,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

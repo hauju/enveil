@@ -1,10 +1,9 @@
 use dioxus::prelude::*;
-use dioxus_free_icons::{Icon, icons::ld_icons::*};
 
 /// Light/dark theme toggle. Flips `data-theme` on `<html>` and persists the
 /// choice to `localStorage` so the boot script (see `THEME_BOOTSTRAP_JS`) can
 /// restore it on the next load. Renders as a plain button meant to sit inside
-/// a DaisyUI menu `li`.
+/// an oxidt-ui menu `li`.
 #[component]
 pub fn ThemeToggle() -> Element {
     // Boot script sets `data-theme` before first paint; sync our label to it
@@ -43,10 +42,10 @@ pub fn ThemeToggle() -> Element {
     rsx! {
         button { onclick: toggle,
             if is_dark {
-                Icon { icon: LdMoon, width: 16, height: 16 }
+                oxidt_icons::Icon { name: "moon", size: 16 }
                 "Theme: dark"
             } else {
-                Icon { icon: LdSun, width: 16, height: 16 }
+                oxidt_icons::Icon { name: "sun", size: 16 }
                 "Theme: light"
             }
         }

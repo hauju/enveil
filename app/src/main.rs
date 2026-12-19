@@ -28,7 +28,7 @@ pub const TAILWIND_CSS: Asset = asset!("/assets/tailwind.css");
 
 /// Inline JS that sets `data-theme` on `<html>` from `prefers-color-scheme`
 /// **before** first paint. Without this, SSR ships HTML with no `data-theme`,
-/// DaisyUI uses its default, and any `use_effect`-based correction runs after
+/// the CSS uses its dark default, and any `use_effect`-based correction runs after
 /// hydration, causing a theme flash.
 const THEME_BOOTSTRAP_JS: &str = r#"
 (function () {

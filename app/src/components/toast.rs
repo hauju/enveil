@@ -4,8 +4,6 @@
 use std::collections::HashMap;
 
 use dioxus::prelude::*;
-use dioxus_free_icons::Icon;
-use dioxus_free_icons::icons::ld_icons::{LdCircleCheck, LdCircleX, LdInfo, LdTriangleAlert, LdX};
 
 /// Toast severity level, mapped to a status icon and accent color.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,10 +26,16 @@ impl ToastLevel {
 
     fn icon(self) -> Element {
         match self {
-            ToastLevel::Info => rsx! { Icon { class: "size-3.5", icon: LdInfo } },
-            ToastLevel::Success => rsx! { Icon { class: "size-3.5", icon: LdCircleCheck } },
-            ToastLevel::Warning => rsx! { Icon { class: "size-3.5", icon: LdTriangleAlert } },
-            ToastLevel::Error => rsx! { Icon { class: "size-3.5", icon: LdCircleX } },
+            ToastLevel::Info => {
+                rsx! { oxidt_icons::Icon { name: "circle-alert", class: "size-3.5" } }
+            }
+            ToastLevel::Success => {
+                rsx! { oxidt_icons::Icon { name: "circle-check", class: "size-3.5" } }
+            }
+            ToastLevel::Warning => {
+                rsx! { oxidt_icons::Icon { name: "warning", class: "size-3.5" } }
+            }
+            ToastLevel::Error => rsx! { oxidt_icons::Icon { name: "circle-x", class: "size-3.5" } },
         }
     }
 }
@@ -130,7 +134,7 @@ pub fn ToastProvider() -> Element {
 
     rsx! {
         div {
-            class: "toast toast-end toast-bottom z-50",
+            class: "toast toast-end z-50",
             role: "status",
             "aria-live": "polite",
             "aria-atomic": "false",
@@ -160,7 +164,7 @@ pub fn ToastProvider() -> Element {
                     }
                     div {
                         class: "shrink-0 rounded-md p-1 text-base-content/40 opacity-0 transition-opacity group-hover:opacity-100",
-                        Icon { class: "size-3.5", icon: LdX }
+                        oxidt_icons::Icon { name: "close", class: "size-3.5" }
                     }
                 }
             }

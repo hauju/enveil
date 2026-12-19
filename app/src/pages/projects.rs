@@ -6,13 +6,6 @@
 //! browser — and does not fill the audit trail with reads nobody asked for.
 
 use dioxus::prelude::*;
-use dioxus_free_icons::{
-    Icon,
-    icons::ld_icons::{
-        LdArrowRight, LdBot, LdCircleCheck, LdCircleMinus, LdEye, LdFolderLock, LdLink, LdLock,
-        LdLockOpen, LdPencil, LdSettings, LdTerminal,
-    },
-};
 
 use super::identities::MintForm;
 use super::secret_detail::VersionList;
@@ -188,7 +181,7 @@ fn ProjectCard(summary: ProjectSummary) -> Element {
             to: Route::ProjectDetail { slug: project.slug.clone() },
             class: "card link-card group",
             div { class: "card-body flex-row items-center gap-4",
-                span { class: "icon-tile", Icon { icon: LdFolderLock, width: 18, height: 18 } }
+                span { class: "icon-tile", oxidt_icons::Icon { name: "project", size: 18 } }
                 div { class: "min-w-0 flex-1",
                     h2 { class: "font-medium truncate", "{project.name}" }
                     if project.slug != project.name { code { class: "text-xs text-base-content/60", "{project.slug}" } }
@@ -197,7 +190,7 @@ fn ProjectCard(summary: ProjectSummary) -> Element {
                     }
                     ProjectCounts { secrets: summary.secrets, environments: summary.environments, protected: summary.protected, expiring_secrets: summary.expiring_secrets }
                 }
-                Icon { icon: LdArrowRight, width: 16, height: 16, class: "link-card-arrow" }
+                oxidt_icons::Icon { name: "arrow-right", size: 16, class: "link-card-arrow" }
             }
         }
     }
@@ -356,7 +349,7 @@ fn ProjectTitle(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
                             let (current_name, current_slug) = (project.name.clone(), project.slug.clone());
                             move |_| { name.set(current_name.clone()); slug.set(current_slug.clone()); editing.set(true); }
                         },
-                        Icon { icon: LdPencil, width: 14, height: 14 }
+                        oxidt_icons::Icon { name: "edit", size: 14 }
                     }
                 }
                 if project.slug != project.name {
@@ -462,11 +455,11 @@ fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
             if let (Some(Ok(_)), Some(Ok(list))) = (&*environments.read(), &*secrets.read()) && !list.is_empty() {
                 div { class: "project-actions flex flex-wrap gap-2",
                     button { class: "btn btn-sm", onclick: move |_| panel.set(Some(Panel::Connect(false))),
-                        Icon { icon: LdTerminal, width: 16, height: 16 } "Connect CLI"
+                        crate::components::glyph::Glyph { name: "terminal", size: 16 } "Connect CLI"
                     }
                     if envs.iter().any(|e| e.can_manage) {
                         button { class: "btn btn-sm", onclick: move |_| panel.set(Some(Panel::Agent(None))),
-                            Icon { icon: LdBot, width: 16, height: 16 } "Give agent access"
+                            oxidt_icons::Icon { name: "bot", size: 16 } "Give agent access"
                         }
                     }
                     button { class: "btn btn-sm btn-primary", onclick: move |_| panel.set(Some(Panel::Add)), "Add secret" }
@@ -556,7 +549,7 @@ fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
                                                 ProtectionToggle { environment: environment.clone(), on_changed: move |_| refresh += 1 }
                                             } else if environment.protected {
                                                 span { class: "text-base-content/60", title: "Protected", aria_label: "Protected",
-                                                    Icon { icon: LdLock, width: 12, height: 12 }
+                                                    oxidt_icons::Icon { name: "lock", size: 12 }
                                                 }
                                                 " "
                                             }
@@ -1123,9 +1116,9 @@ fn ProtectionToggle(environment: EnvironmentInfo, on_changed: EventHandler<()>) 
                 });
             },
             if environment.protected {
-                Icon { icon: LdLock, width: 12, height: 12 }
+                oxidt_icons::Icon { name: "lock", size: 12 }
             } else {
-                Icon { icon: LdLockOpen, width: 12, height: 12 }
+                crate::components::glyph::Glyph { name: "lock-open", size: 12 }
             }
         }
     }
@@ -1156,7 +1149,7 @@ fn RevealButton(
                     }
                 });
             },
-            Icon { icon: LdEye, width: 14, height: 14 }
+            oxidt_icons::Icon { name: "show", size: 14 }
         }
     }
 }

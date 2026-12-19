@@ -1,5 +1,4 @@
 use dioxus::prelude::*;
-use dioxus_free_icons::{Icon, icons::ld_icons::*};
 
 use crate::BRAND_LOGO;
 use crate::waitlist::WaitlistForm;
@@ -16,7 +15,7 @@ pub fn ComingSoon() -> Element {
             div { class: "container relative mx-auto px-4 py-20 max-w-3xl",
                 div { class: "flex flex-col items-center text-center",
                     span { class: "landing-hero-rise inline-flex items-center gap-2 rounded-full border border-base-300 bg-base-200/60 px-3 py-1 text-xs font-medium text-base-content/70 mb-8",
-                        Icon { icon: LdSparkles, width: 14, height: 14 }
+                        oxidt_icons::Icon { name: "sparkles", size: 14 }
                         {crate::i18n::tr("Coming soon")}
                     }
 
