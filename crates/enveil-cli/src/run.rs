@@ -513,6 +513,13 @@ mod tests {
         }
 
         fn alive(pid: libc::pid_t) -> bool {
+            // A killed orphan stays a zombie where PID 1 does not reap, as in
+            // oxidt-ci's job containers.
+            if std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .is_ok_and(|s| s.contains(") Z "))
+            {
+                return false;
+            }
             // SAFETY: signal 0 checks process existence.
             unsafe { libc::kill(pid, 0) == 0 }
         }
