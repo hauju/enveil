@@ -112,7 +112,10 @@ async fn main() {
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "info,enveil=debug".parse().unwrap()),
-        );
+        )
+        .with(tracing_subscriber::filter::filter_fn(
+            server::security::loggable,
+        ));
 
     #[cfg(feature = "sentry")]
     let registry = registry.with(

@@ -67,13 +67,28 @@ pub fn apply_security_headers(headers: &mut HeaderMap, hsts: bool) {
 ///
 /// OAuth and SSE endpoints carry tokens in the query string; recording the full
 /// URI would leak them into logs regardless of log level. We record `path()`,
-/// which excludes the query.
+/// which excludes the query, and cut the token out of an invitation link.
 pub fn redacted_request_span<B>(req: &axum::http::Request<B>) -> tracing::Span {
     tracing::info_span!(
         "request",
         method = %req.method(),
-        path = %req.uri().path(),
+        path = %loggable_path(req.uri().path()),
     )
+}
+
+fn loggable_path(path: &str) -> &str {
+    const INVITE: &str = "/invite/";
+    if path.starts_with(INVITE) {
+        INVITE
+    } else {
+        path
+    }
+}
+
+/// Keeps only rmcp's warnings and errors, whatever `RUST_LOG` says: below them
+/// it prints whole MCP messages, secret values included.
+pub fn loggable(metadata: &tracing::Metadata<'_>) -> bool {
+    !metadata.target().starts_with("rmcp") || *metadata.level() <= tracing::Level::WARN
 }
 
 // ============================================================================
@@ -261,6 +276,47 @@ mod tests {
             "198.51.100.9, 203.0.113.5".parse().unwrap(),
         );
         assert_eq!(rate_limit_key(&headers, None, true), "fwd:203.0.113.5");
+    }
+
+    #[test]
+    fn an_invitation_token_stays_out_of_the_request_span() {
+        assert_eq!(loggable_path("/invite/secret-token"), "/invite/");
+        assert_eq!(loggable_path("/settings"), "/settings");
+    }
+
+    #[test]
+    fn mcp_payloads_are_not_logged_at_any_level() {
+        use tracing_subscriber::prelude::*;
+
+        #[derive(Clone, Default)]
+        struct Buffer(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_subscriber::fmt::layer().with_writer(move || writer.clone()))
+            .with(tracing_subscriber::EnvFilter::new(
+                "trace,rmcp::service=trace",
+            ))
+            .with(tracing_subscriber::filter::filter_fn(loggable));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!(target: "rmcp::service", "a secret value");
+            tracing::info!(target: "rmcp::service", "a secret value");
+            tracing::warn!(target: "rmcp::service", "went wrong");
+            tracing::debug!("our own");
+        });
+        let logged = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        assert!(!logged.contains("a secret value"), "{logged}");
+        assert!(logged.contains("went wrong") && logged.contains("our own"));
     }
 
     #[test]
