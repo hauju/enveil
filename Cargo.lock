@@ -2018,7 +2018,7 @@ dependencies = [
 
 [[package]]
 name = "enveil"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -2062,7 +2062,7 @@ dependencies = [
 
 [[package]]
 name = "enveil-cli"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -2089,7 +2089,7 @@ dependencies = [
 
 [[package]]
 name = "enveil-core"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "serde",
@@ -2099,7 +2099,7 @@ dependencies = [
 
 [[package]]
 name = "enveil-proxy"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
