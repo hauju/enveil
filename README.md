@@ -409,7 +409,8 @@ pinned tag, so a fix lands once rather than once per app.
 Every push and pull request runs `.github/workflows/ci.yml`. Pushing a `v<semver>`
 tag runs `.github/workflows/release.yml`, which publishes the CLI binaries and the
 installer as a GitHub release, and `.github/workflows/image.yml`, which publishes
-the server image as `ghcr.io/hauju/enveil:<version>`. To report a vulnerability, see
+the server image as `ghcr.io/hauju/enveil:<version>`. Run
+`python3 scripts/notices.py` first if dependencies changed. To report a vulnerability, see
 [SECURITY.md](SECURITY.md).
 
 ## Running it locally
@@ -417,8 +418,12 @@ the server image as `ghcr.io/hauju/enveil:<version>`. To report a vulnerability,
 Needs Rust (pinned toolchain), Dioxus CLI 0.7.10, Bun, Docker and `just`.
 
 ```sh
-cd app && docker compose --profile standalone up -d   # PostgreSQL + Mailpit; match their ports in app/.env
-cd app && just encryption-key                          # put the result in app/.env as ENCRYPTION_KEY
+cd app
+just bootstrap                       # writes .env with a fresh SESSION_SECRET
+just encryption-key                  # put the result in .env as ENCRYPTION_KEY
+# PostgreSQL and Mailpit, on the ports .env expects
+POSTGRES_PORT=5432 MAILPIT_SMTP_PORT=1025 docker compose --profile standalone up -d
+cd ..
 just assets
 just serve                           # http://localhost:8080
 ```
@@ -431,10 +436,12 @@ themselves are never re-encrypted:
 
 ```sh
 # stop the app first; it holds the old key
-openssl rand -base64 32 > new-key          # store this where ENCRYPTION_KEY lives *before* rotating:
-                                           # the command prints only the key's id, never the key
-NEW_ENCRYPTION_KEY=$(cat new-key) enveil-server rotate-master-key
-# then set ENCRYPTION_KEY to the new key and start the app
+# outside the repository, readable only by you
+(umask 077; openssl rand -base64 32 > ~/enveil-new-key)
+# store it where ENCRYPTION_KEY lives *before* rotating: the command prints only
+# the key's id, never the key
+NEW_ENCRYPTION_KEY=$(cat ~/enveil-new-key) enveil-server rotate-master-key
+# then set ENCRYPTION_KEY to the new key, start the app and delete the file
 ```
 
 Stored values are bound to their project, environment and key name, and each

@@ -68,13 +68,14 @@ spec:
         spec:
           serviceAccountName: enveil-sync
           restartPolicy: Never
-          imagePullSecrets: [{name: dcr}]
+          # Only for a private registry.
+          imagePullSecrets: [{name: regcred}]
           securityContext:
             runAsNonRoot: true
             seccompProfile: {type: RuntimeDefault}
           containers:
             - name: enveil-sync
-              image: dcr.oxidt.com/enveil-cli:<tag>
+              image: <registry>/enveil-cli:<tag>
               args: [k8s-sync, -p, smiet, -e, prod, --secret, smiet-env, --restart, smiet]
               env:
                 - {name: ENVEIL_SERVER, value: "https://enveil.oxidt.com"}

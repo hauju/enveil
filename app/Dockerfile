@@ -9,6 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/* && useradd --system --uid 10001 app
 WORKDIR /app
 COPY target/dx/enveil-server/release/web/ /app/
+COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/enveil/
 USER app
 ENV IP=0.0.0.0
 ENV PORT=8080

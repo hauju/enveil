@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [package.metadata.dist]
 dist = true
+include = ["../../THIRD_PARTY_NOTICES.md"]
 
 [dependencies]
 enveil-core = { path = "../enveil-core" }
