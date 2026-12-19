@@ -54,7 +54,7 @@ Projects and environments are addressed by slug, as in the CLI. Every tool has `
 
 `get_secret` and `export_environment` deliberately do not claim to be read-only: clients decide what to auto-approve from these hints, and a call that hands out a credential should not be approved like a listing.
 
-Scopes apply per call. `get_secret`, `export_environment` and `secret_history` need `read` on the environment; `set_secret` and `rollback_secret` need `write`. Setting `proxy_hosts` needs write on the whole project, since hosts apply in every environment; it is checked before the value is written, so a refusal leaves nothing half-applied. A `proxy`-only identity can list, but every value-returning tool refuses it.
+Scopes apply per call. `list_secrets` shows keys only in environments where the credential has `read`. `get_secret`, `export_environment` and `secret_history` need `read` on the environment. `set_secret` and `rollback_secret` need `write`. Setting `proxy_hosts` needs write on the whole project because hosts apply in every environment. The server checks that permission before writing the value. A `proxy`-only identity can list projects and environments. Use `enveil capabilities` to discover which keys it can proxy.
 
 `get_secret` and `export_environment` resolve a linked key to the source's current value, and record the read against the environment that was read, with the source named. `set_secret`, `secret_history` and `rollback_secret` refuse a linked key: its value and history live at the source. `link_secret` needs `write` on the linking environment and `read` on the source, and like the trust policy tools a person's credential of an admin or owner. There is no unlink tool; remove a link with `enveil delete` or the dashboard.
 
@@ -80,7 +80,7 @@ Three refusals come back as a tool result with `isError: true` rather than a pro
 
 `retryable: true` means the same call can succeed later, not that it should be retried now. Each refused read is still counted and recorded as `identity_throttled`.
 
-Everything else is a JSON-RPC error: a missing or invalid credential, a credential without the `mcp` scope, a missing scope (the message names the capability and `project/environment`, so an admin knows which scope to grant), invalid parameters, or a key that does not exist.
+Missing or invalid credentials get HTTP 401. OAuth credentials without the `mcp` scope get HTTP 403. JSON-RPC errors cover a missing environment scope (the message names the capability and `project/environment`, so an admin knows which scope to grant), invalid parameters, or a key that does not exist.
 
 ## Unscoped projects look absent
 

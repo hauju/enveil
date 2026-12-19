@@ -407,17 +407,21 @@ async fn consume_token_id(
 /// Read `iss` without verifying anything.
 fn decode_issuer(token: &str) -> Result<String, AppError> {
     use base64::Engine as _;
+    // Bound work before decoding any attacker-controlled claims.
+    if token.len() > 64 * 1024 {
+        return Err(AppError::Unauthorized);
+    }
+    #[derive(Deserialize)]
+    struct IssuerClaim {
+        iss: String,
+    }
     let payload = token.split('.').nth(1).ok_or(AppError::Unauthorized)?;
     let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(payload)
         .map_err(|_| AppError::Unauthorized)?;
-    let claims: serde_json::Value =
+    let claims: IssuerClaim =
         serde_json::from_slice(&decoded).map_err(|_| AppError::Unauthorized)?;
-    claims
-        .get("iss")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-        .ok_or(AppError::Unauthorized)
+    Ok(claims.iss)
 }
 
 type Ts = chrono::DateTime<chrono::Utc>;
@@ -824,6 +828,25 @@ mod tests {
     use rsa::traits::PublicKeyParts;
     use sqlx::PgPool;
 
+    #[test]
+    fn issuer_lookup_rejects_ambiguous_or_oversized_tokens() {
+        let token = |payload| {
+            format!(
+                "header.{}.sig",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload)
+            )
+        };
+        for payload in [
+            r#"{"iss":"one","iss":"two"}"#,
+            &format!(r#"{{"iss":"one","extra":"{}"}}"#, "x".repeat(64 * 1024)),
+        ] {
+            assert!(matches!(
+                decode_issuer(&token(payload)),
+                Err(AppError::Unauthorized)
+            ));
+        }
+    }
+
     /// A signing key plus a running OIDC discovery endpoint for it.
     ///
     /// The tests mint and verify real RS256 tokens against a real key set,
@@ -837,13 +860,13 @@ mod tests {
 
     async fn provider(kid: &str) -> FakeProvider {
         // 2048 is the smallest size jsonwebtoken will accept for RS256.
-        let mut rng = rand::thread_rng();
-        let private = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("generate key");
+        let mut rng = rand::rng();
+        let private = rsa::PrivateKey::new(&mut rng, 2048).expect("generate key");
         let public = private.to_public_key();
 
         let url_safe = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-        let n = url_safe.encode(public.n().to_bytes_be());
-        let e = url_safe.encode(public.e().to_bytes_be());
+        let n = url_safe.encode(public.n().to_be_bytes_trimmed_vartime());
+        let e = url_safe.encode(public.e().to_be_bytes_trimmed_vartime());
         let jwks = serde_json::json!({
             "keys": [{
                 "kty": "RSA", "use": "sig", "alg": "RS256",

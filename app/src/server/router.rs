@@ -210,6 +210,22 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn oidc_refuses_nested_unverified_claims_without_an_issuer(pool: PgPool) {
+        use base64::Engine as _;
+
+        let base = serve(pool).await;
+        let claims = format!(r#"{{"extra":{}0{}}}"#, "[".repeat(150), "]".repeat(150));
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims);
+        let res = client()
+            .post(format!("{base}/api/v1/oidc/token"))
+            .json(&serde_json::json!({"org": "test", "token": format!("header.{payload}.sig")}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 401);
+    }
+
+    #[sqlx::test]
     async fn the_oidc_exchange_has_its_own_tighter_rate_limit(pool: PgPool) {
         let base = serve(pool).await;
         let client = client();
@@ -250,11 +266,20 @@ mod tests {
                     .unwrap();
             let res = client()
                 .get(format!("{base}/api/v1/projects"))
-                .bearer_auth(token)
+                .bearer_auth(&token)
                 .send()
                 .await
                 .unwrap();
             assert_eq!(res.status(), expected, "scope {scope}");
+            if scope == "api" {
+                let res = client()
+                    .post(format!("{base}/mcp"))
+                    .bearer_auth(&token)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(res.status(), 403);
+            }
         }
     }
 
@@ -1030,6 +1055,25 @@ mod tests {
         assert!(challenge.contains("/.well-known/oauth-protected-resource"));
     }
 
+    #[sqlx::test]
+    async fn mcp_refuses_invalid_credentials_before_opening_a_session(pool: PgPool) {
+        let base = serve(pool).await;
+        let (status, session, _) = mcp_call(
+            &base,
+            "x",
+            None,
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18", "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "0"}
+                }
+            }),
+        )
+        .await;
+        assert_eq!((status.as_u16(), session), (401, None));
+    }
+
     /// One MCP request over the Streamable HTTP transport.
     ///
     /// The transport answers with SSE, and the first frame is an empty SEP-1699
@@ -1184,6 +1228,84 @@ mod tests {
         (minted.token, project.slug)
     }
 
+    #[sqlx::test]
+    async fn mcp_lists_only_keys_in_readable_environments(pool: PgPool) {
+        let (token, project) =
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Read).await;
+        let base = serve(pool.clone()).await;
+        let session = mcp_handshake(&base, &token, "2025-06-18").await;
+        let list = |id| {
+            mcp_call(
+                &base,
+                &token,
+                Some(&session),
+                serde_json::json!({
+                    "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": { "name": "list_secrets", "arguments": { "project": project } }
+                }),
+            )
+        };
+        let (_, _, body) = list(2).await;
+        assert_eq!(
+            body.unwrap()["result"]["content"][0]["text"],
+            "DATABASE_URL [dev]"
+        );
+
+        // Leave the same key set only in prod. Even its name must disappear.
+        sqlx::query(
+            "DELETE FROM secret_values
+             WHERE environment_id IN (SELECT id FROM environments WHERE slug = 'dev')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (_, _, body) = list(3).await;
+        assert_eq!(
+            body.unwrap()["result"]["content"][0]["text"],
+            format!("No secrets in project {project}.")
+        );
+
+        sqlx::query("UPDATE machine_identity_scopes SET capability = 'proxy'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (_, _, body) = list(4).await;
+        assert!(!body.unwrap()["error"].is_null());
+    }
+
+    #[sqlx::test]
+    async fn mcp_audits_the_peer_for_reads_and_exports(pool: PgPool) {
+        let (token, project) =
+            seed_machine_identity(&pool, enveil_core::identity::Capability::Read).await;
+        let base = serve(pool.clone()).await;
+        let session = mcp_handshake(&base, &token, "2025-06-18").await;
+        for (id, name) in [(2, "get_secret"), (3, "export_environment")] {
+            let mut args = serde_json::json!({"project": project, "environment": "dev"});
+            if name == "get_secret" {
+                args["key"] = "DATABASE_URL".into();
+            }
+            let (_, _, body) = mcp_call(
+                &base,
+                &token,
+                Some(&session),
+                serde_json::json!({
+                    "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": {"name": name, "arguments": args}
+                }),
+            )
+            .await;
+            assert!(body.unwrap()["error"].is_null());
+        }
+        let ips = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT host(source_ip) FROM audit_events
+             WHERE action IN ('secret_read', 'environment_exported')",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(ips, [Some("127.0.0.1".into()), Some("127.0.0.1".into())]);
+    }
+
     /// The reason scoped machine identities exist: a credential granted one
     /// environment must not reach another, even though both live in a project
     /// its organization owns.
@@ -1301,11 +1423,10 @@ mod tests {
             .await
             .unwrap();
 
-        let (_, _, after) = mcp_call(&base, &token, Some(&session), request).await;
-        let after = after.expect("no payload");
-        assert!(
-            !after["error"].is_null(),
-            "a revoked identity must stop working immediately, got {after}"
+        let (status, _, _) = mcp_call(&base, &token, Some(&session), request).await;
+        assert_eq!(
+            status, 401,
+            "a revoked identity must stop working immediately"
         );
     }
 

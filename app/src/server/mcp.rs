@@ -2,27 +2,23 @@
 //!
 //! `POST /mcp` is served by rmcp's [`StreamableHttpService`] (JSON-RPC in,
 //! SSE/JSON out). Tools live on [`McpTools`] via the `#[tool_router]` / `#[tool]`
-//! macros and pull the authenticated user from the request headers using the
-//! shared [`api_auth::authenticate`] logic.
-//!
-//! Auth is two-layered: [`mcp_auth_challenge`] does a presence-only check at the
-//! edge (no credential → `401` + `WWW-Authenticate` pointing at the
-//! protected-resource metadata, which triggers the OAuth discovery flow); each
-//! tool then performs the real API-key / JWT validation.
+//! macros. Authenticate every request before rmcp processes its body or opens
+//! a session. Tools reuse that request's caller and check resource scopes.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::Request;
+use axum::extract::{ConnectInfo, Request};
 use axum::http::request::Parts;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rmcp::ErrorData as McpError;
 use rmcp::handler::server::ServerHandler;
 use rmcp::handler::server::tool::{Extension, ToolRouter};
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerInfo};
+use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::tower::{
     StreamableHttpServerConfig, StreamableHttpService,
@@ -52,33 +48,38 @@ impl McpTools {
         }
     }
 
-    /// Resolve the caller from the request headers, or an MCP error.
-    ///
-    /// Either an `evl_` machine identity or a person's credential. For the
-    /// latter, a token an OAuth client obtained is good for the scope it was
-    /// granted and nothing else; `mcp` is the one this server is (see the
-    /// metadata's `scopes_supported`). User-created keys and JWTs are unscoped.
-    /// A machine identity carries no OAuth scope — its own scope list is what
-    /// bounds it, and that is checked per call.
-    async fn authenticate(&self, parts: &Parts) -> Result<Caller, McpError> {
-        let caller = api_auth::authenticate_caller(&self.state, &parts.headers)
-            .await
-            .map_err(|_| {
-                McpError::invalid_request(
-                    "Missing or invalid credential. Provide 'Authorization: Bearer <token>' or 'X-API-Key: <token>'.",
-                    None,
-                )
-            })?;
-        if let Caller::User(auth) = &caller
-            && !auth.allows("mcp")
-        {
-            return Err(McpError::invalid_request(
-                "This credential was not granted the 'mcp' scope.",
-                None,
-            ));
+    async fn authenticate(&self, parts: &Parts) -> Result<Arc<Caller>, McpError> {
+        if let Some(caller) = parts.extensions.get::<Arc<Caller>>() {
+            return Ok(Arc::clone(caller));
         }
-        Ok(caller)
+        // Direct tool calls have no HTTP middleware.
+        authenticate_mcp(&self.state, &parts.headers)
+            .await
+            .map(Arc::new)
+            .map_err(to_mcp_error)
     }
+
+    fn source_ip(&self, parts: &Parts) -> Option<String> {
+        crate::server::api_v1::source_ip(&parts.headers, self.state.config.trust_proxy_headers)
+            .or_else(|| {
+                parts
+                    .extensions
+                    .get::<ConnectInfo<SocketAddr>>()
+                    .map(|peer| peer.0.ip().to_string())
+            })
+    }
+}
+
+async fn authenticate_mcp(state: &AppState, headers: &HeaderMap) -> Result<Caller, AppError> {
+    let caller = api_auth::authenticate_caller(state, headers).await?;
+    if let Caller::User(auth) = &caller
+        && !auth.allows("mcp")
+    {
+        return Err(AppError::Forbidden(
+            "This credential was not granted the 'mcp' scope.".into(),
+        ));
+    }
+    Ok(caller)
 }
 
 /// Projects and environments are addressed by slug, never by UUID: an agent has
@@ -205,7 +206,7 @@ impl McpTools {
             org.id,
         );
 
-        if let Caller::User(auth) = &caller {
+        if let Caller::User(auth) = caller.as_ref() {
             let via = auth.via_label();
             // A client-issued token names the client it was granted to, so a
             // user can tell which connector is asking.
@@ -221,7 +222,7 @@ impl McpTools {
 
         // A scoped identity should be able to discover its own limits without
         // probing for them one denied call at a time.
-        if let Caller::Machine(auth) = &caller {
+        if let Caller::Machine(auth) = caller.as_ref() {
             let scopes = if auth.identity.scopes.is_empty() {
                 "none".to_string()
             } else {
@@ -320,7 +321,7 @@ impl McpTools {
 
     /// List secret keys without disclosing any value.
     #[tool(
-        description = "List the secret keys in a project, which environments have a value, which are links to a value in another project (shown as project/environment:KEY), and any allowed proxy hosts. Returns key names only, never values. A secret with allowed hosts is used through `enveil run --proxy` and never disclosed to the child process.",
+        description = "List secret keys in environments where you have read access. Shows which environments hold a value or a link (project/environment:KEY) and any allowed proxy hosts. Never returns values. A secret with allowed hosts is used through `enveil run --proxy` and never disclosed to the child process.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     pub async fn list_secrets(
@@ -330,23 +331,21 @@ impl McpTools {
     ) -> Result<CallToolResult, McpError> {
         let caller = self.authenticate(&parts).await?;
         let project = self.resolve_project(&caller, &params.0.project).await?;
-        let envs = crate::server::project::environments(&self.state.db, caller.org(), project.id)
-            .await
-            .map_err(to_mcp_error)?;
+        let mut envs =
+            crate::server::project::environments(&self.state.db, caller.org(), project.id)
+                .await
+                .map_err(to_mcp_error)?;
+        envs.retain(|e| caller.require(project.id, e.id, Capability::Read).is_ok());
+        if envs.is_empty() {
+            return Err(denied(&caller, "read", &project.slug, "*"));
+        }
         let secrets = crate::server::secret::list(&self.state.db, caller.org(), project.id)
             .await
             .map_err(to_mcp_error)?;
 
-        if secrets.is_empty() {
-            return Ok(CallToolResult::success(vec![ContentBlock::text(format!(
-                "No secrets in project {}.",
-                project.slug
-            ))]));
-        }
-
         let text = secrets
             .iter()
-            .map(|s| {
+            .filter_map(|s| {
                 let set_in = envs
                     .iter()
                     .filter_map(|e| {
@@ -361,19 +360,23 @@ impl McpTools {
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
-                let set_in = if set_in.is_empty() {
-                    "not set".to_string()
-                } else {
-                    set_in
-                };
-                if s.proxy_hosts.is_empty() {
-                    format!("{} [{}]", s.key, set_in)
-                } else {
-                    format!("{} [{}] → {}", s.key, set_in, s.proxy_hosts.join(", "))
+                if set_in.is_empty() {
+                    return None;
                 }
+                let mut line = format!("{} [{}]", s.key, set_in);
+                if !s.proxy_hosts.is_empty() && envs.iter().any(|e| s.set_in.contains(&e.id)) {
+                    line.push_str(" → ");
+                    line.push_str(&s.proxy_hosts.join(", "));
+                }
+                Some(line)
             })
             .collect::<Vec<_>>()
             .join("\n");
+        let text = if text.is_empty() {
+            format!("No secrets in project {}.", project.slug)
+        } else {
+            text
+        };
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
@@ -405,7 +408,7 @@ impl McpTools {
             environment.id,
             &params.0.key,
             &self.state.secrets.encryption_key,
-            None,
+            self.source_ip(&parts).as_deref(),
         )
         .await
         .map_err(to_mcp_error)?;
@@ -690,7 +693,7 @@ impl McpTools {
             project.id,
             environment.id,
             &self.state.secrets.encryption_key,
-            None,
+            self.source_ip(&parts).as_deref(),
         )
         .await
         .map_err(to_mcp_error)?;
@@ -1115,8 +1118,8 @@ impl ServerHandler for McpTools {
         }
     }
 
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(
                 Implementation::new("enveil", env!("CARGO_PKG_VERSION")).with_title("enveil MCP"),
             )
@@ -1150,29 +1153,19 @@ impl ServerHandler for McpTools {
     }
 }
 
-/// Presence-only OAuth challenge for `/mcp` (RFC 9728).
-///
-/// Any `Bearer`/`X-API-Key` credential passes through here; the actual validation
-/// happens inside each tool. With no credential we return `401` plus a
-/// `WWW-Authenticate` header pointing at the protected-resource metadata, which
-/// is what makes an MCP client (e.g. Claude) start its OAuth discovery flow.
+/// Challenge missing or invalid credentials with OAuth discovery (RFC 9728).
 pub async fn mcp_auth_challenge(
     axum::Extension(state): axum::Extension<AppState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
-    let headers = request.headers();
-    let has_bearer = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .is_some_and(|t| !t.trim().is_empty());
-    let has_x_api_key = headers
-        .get("x-api-key")
-        .is_some_and(|v| v.to_str().is_ok_and(|s| !s.trim().is_empty()));
-
-    if has_bearer || has_x_api_key {
-        return next.run(request).await;
+    match authenticate_mcp(&state, request.headers()).await {
+        Ok(caller) => {
+            request.extensions_mut().insert(Arc::new(caller));
+            return next.run(request).await;
+        }
+        Err(AppError::Unauthorized) => {}
+        Err(error) => return error.into_response(),
     }
 
     let metadata_url = format!(

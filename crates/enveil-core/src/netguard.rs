@@ -18,7 +18,8 @@ pub fn is_forbidden(ip: IpAddr) -> bool {
 
 fn forbidden_v4(ip: Ipv4Addr) -> bool {
     let [a, b, ..] = ip.octets();
-    ip.is_unspecified()
+    a == 0
+        || ip.is_multicast()
         || a == 10
         || a == 127
         || (a == 172 && (16..=31).contains(&b))
@@ -31,8 +32,10 @@ fn forbidden_v4(ip: Ipv4Addr) -> bool {
 
 fn forbidden_v6(ip: Ipv6Addr) -> bool {
     let first = ip.segments()[0];
-    ip.is_unspecified()
-        || ip.is_loopback()
+    ip.is_multicast()
+        // IPv4-compatible ::/96 (including :: and ::1), NAT64 and 6to4.
+        || matches!(ip.segments(), [0, 0, 0, 0, 0, 0, ..] | [0x64, 0xff9b, 0, 0, 0, 0, ..])
+        || first == 0x2002
         // AWS metadata over IPv6; also inside fc00::/7, named for clarity.
         || ip == Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)
         || (first & 0xffc0) == 0xfe80
@@ -65,6 +68,13 @@ mod tests {
             "100.64.0.1",
             "100.127.255.255",
             "0.0.0.0",
+            "0.255.255.255",
+            "224.0.0.1",
+            "239.255.255.255",
+            "ff02::1",
+            "::127.0.0.1",
+            "64:ff9b::a9fe:a9fe",
+            "2002:7f00:1::1",
             "::ffff:127.0.0.1",
             "::ffff:10.0.0.1",
         ] {

@@ -84,14 +84,14 @@ governor = { version = "0.10", features = ["std"], optional = true }
 dotenvy = { version = "0.15", optional = true }
 secrecy = { version = "0.10", optional = true }
 hex = { version = "0.4", optional = true }
-url = { version = "2.5", optional = true }
+url = { version = "2.5.9", optional = true }
 async-trait = { version = "0.1", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["prefer-post-quantum"], optional = true }
 # Server-to-server captcha verification for the app's own forms (`server::captcha`).
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 
 # MCP server (Streamable HTTP transport)
-rmcp = { version = "3.1", features = [
+rmcp = { version = "3.15", features = [
     "server",
     "transport-streamable-http-server",
     "macros",
@@ -141,9 +141,8 @@ sentry = ["server", "dep:sentry"]
 [dev-dependencies]
 # The OIDC exchange tests mint their own signing key and serve a JWKS, so the
 # verification path is exercised for real rather than stubbed out.
-rsa = { version = "0.9", features = ["pem"] }
-# rsa 0.9 generates keys against rand 0.8's trait, so the version is pinned to match.
-rand = "0.8"
+rsa = "0.10"
+rand = "0.10"
 base64 = { workspace = true }
 jsonwebtoken = { version = "11", features = ["aws_lc_rs"] }
 # `#[sqlx::test]` builds on tokio's test harness and hands each case its own
