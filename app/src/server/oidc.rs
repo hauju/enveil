@@ -22,7 +22,6 @@ use enveil_core::netguard::is_forbidden;
 use enveil_core::oidc::{SubjectPattern, TrustPolicy, clamp_ttl};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, jwk::JwkSet};
 use serde::Deserialize;
-use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use crate::models::AppError;
@@ -36,6 +35,16 @@ use crate::server::org_context::OrgContext;
 /// Providers rotate signing keys, and an unknown `kid` already forces a
 /// refetch, so this only bounds how stale a *revocation* can be.
 const JWKS_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// How old a key set must be before an unknown `kid` refetches it. Anyone can
+/// send a token with a made-up `kid`, so without this each one is a request to
+/// the provider.
+const MIN_REFETCH: Duration = Duration::from_secs(10);
+
+/// The whole of one request to an issuer, which a tenant chose and which may
+/// answer slowly, or never stop answering.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_DOCUMENT_BYTES: usize = 256 * 1024;
 
 /// Claims this exchange needs. Everything else in the token is ignored.
 ///
@@ -56,9 +65,47 @@ struct Discovery {
     jwks_uri: String,
 }
 
-struct CachedKeys {
-    keys: JwkSet,
-    fetched_at: Instant,
+/// One issuer: what it last answered, and who is asking it now.
+#[derive(Default)]
+struct Issuer {
+    answers: std::sync::Mutex<Answers>,
+    asking: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
+struct Answers {
+    keys: Option<(JwkSet, Instant)>,
+    failure: Option<(String, Instant)>,
+}
+
+impl Issuer {
+    /// The answer that is recent enough, if there is one.
+    fn known(&self, force: bool) -> Option<Result<JwkSet, AppError>> {
+        let max_age = if force { MIN_REFETCH } else { JWKS_TTL };
+        let answers = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((keys, at)) = &answers.keys
+            && at.elapsed() < max_age
+        {
+            return Some(Ok(keys.clone()));
+        }
+        match &answers.failure {
+            Some((reason, at)) if at.elapsed() < MIN_REFETCH => {
+                Some(Err(AppError::Internal(reason.clone())))
+            }
+            _ => None,
+        }
+    }
+
+    /// Time since the last answer, or failure to get one.
+    fn age(&self) -> Duration {
+        let answers = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+        let keys = answers.keys.as_ref().map(|(_, at)| at.elapsed());
+        let failure = answers.failure.as_ref().map(|(_, at)| at.elapsed());
+        keys.into_iter()
+            .chain(failure)
+            .min()
+            .unwrap_or(Duration::MAX)
+    }
 }
 
 /// Clock skew tolerated on `exp` and `nbf`. The replay record outlives `exp` by
@@ -73,7 +120,7 @@ const LEEWAY_SECS: u64 = 60;
 /// server at the metadata service or a database on its own network.
 #[derive(Clone)]
 pub struct JwksCache {
-    issuers: Arc<RwLock<HashMap<String, Arc<CachedKeys>>>>,
+    issuers: Arc<std::sync::Mutex<HashMap<String, Arc<Issuer>>>>,
     http: reqwest::Client,
     /// Off only in tests, whose fake provider is plain http on loopback.
     guarded: bool,
@@ -97,7 +144,9 @@ impl JwksCache {
 
     fn with_guard(guarded: bool) -> Self {
         // A redirect would be a second URL that skipped `check_url`.
-        let mut http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+        let mut http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(FETCH_TIMEOUT);
         if guarded {
             http = http.dns_resolver(Arc::new(PublicOnly));
         }
@@ -172,54 +221,77 @@ impl JwksCache {
         Ok(data.claims)
     }
 
+    /// The issuer's keys, at most [`JWKS_TTL`] old, or [`MIN_REFETCH`] with
+    /// `force`.
+    ///
+    /// One request to an issuer at a time: whoever needs its answer waits for
+    /// it, and whoever can use the cached keys does not. A failure is
+    /// remembered as well, so an issuer that is down or slow is asked no more
+    /// often than one that answers.
     async fn keys_for(&self, issuer: &str, force: bool) -> Result<JwkSet, AppError> {
-        if !force
-            && let Some(cached) = self.issuers.read().await.get(issuer)
-            && cached.fetched_at.elapsed() < JWKS_TTL
-        {
-            return Ok(cached.keys.clone());
+        let entry = {
+            let mut issuers = self.issuers.lock().unwrap_or_else(|e| e.into_inner());
+            if !issuers.contains_key(issuer) {
+                issuers.retain(|_, entry| Arc::strong_count(entry) > 1 || entry.age() < JWKS_TTL);
+            }
+            issuers.entry(issuer.to_string()).or_default().clone()
+        };
+        if let Some(known) = entry.known(force) {
+            return known;
         }
+        // Its own task, so a caller who hangs up does not lose the answer and
+        // with it the limit on how often the issuer is asked.
+        let (cache, issuer) = (self.clone(), issuer.to_string());
+        tokio::spawn(async move {
+            let _asking = entry.asking.lock().await;
+            if let Some(known) = entry.known(force) {
+                return known;
+            }
+            let answer = cache.fetch_keys(&issuer).await;
+            let mut answers = entry.answers.lock().unwrap_or_else(|e| e.into_inner());
+            match &answer {
+                Ok(keys) => {
+                    answers.keys = Some((keys.clone(), Instant::now()));
+                    answers.failure = None;
+                }
+                Err(error) => answers.failure = Some((error.to_string(), Instant::now())),
+            }
+            answer
+        })
+        .await
+        .map_err(|e| AppError::Internal(e.to_string()))?
+    }
 
+    async fn fetch_keys(&self, issuer: &str) -> Result<JwkSet, AppError> {
         let discovery_url = format!(
             "{}/.well-known/openid-configuration",
             issuer.trim_end_matches('/')
         );
         self.check_url(&discovery_url)?;
-        let discovery: Discovery = self
-            .http
-            .get(&discovery_url)
-            .send()
-            .await
-            .map_err(|e| AppError::Internal(format!("Could not reach {discovery_url}: {e}")))?
-            .error_for_status()
-            .map_err(|e| AppError::Internal(format!("{discovery_url} returned {e}")))?
-            .json()
-            .await
-            .map_err(|e| {
-                AppError::Internal(format!("{discovery_url} is not OIDC discovery: {e}"))
-            })?;
+        let discovery: Discovery = self.fetch(&discovery_url).await?;
 
         self.check_url(&discovery.jwks_uri)?;
-        let keys: JwkSet = self
+        self.fetch(&discovery.jwks_uri).await
+    }
+
+    /// Fetch a JSON document, reading at most [`MAX_DOCUMENT_BYTES`] of it.
+    async fn fetch<T: serde::de::DeserializeOwned>(&self, url: &str) -> Result<T, AppError> {
+        let failed = |e: &dyn std::fmt::Display| AppError::Internal(format!("{url}: {e}"));
+        let mut response = self
             .http
-            .get(&discovery.jwks_uri)
+            .get(url)
             .send()
             .await
-            .map_err(|e| AppError::Internal(format!("Could not reach the key set: {e}")))?
-            .error_for_status()
-            .map_err(|e| AppError::Internal(format!("Key set returned {e}")))?
-            .json()
-            .await
-            .map_err(|e| AppError::Internal(format!("Key set is not a JWKS: {e}")))?;
-
-        self.issuers.write().await.insert(
-            issuer.to_string(),
-            Arc::new(CachedKeys {
-                keys: keys.clone(),
-                fetched_at: Instant::now(),
-            }),
-        );
-        Ok(keys)
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| failed(&e))?;
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|e| failed(&e))? {
+            if body.len() + chunk.len() > MAX_DOCUMENT_BYTES {
+                return Err(failed(&"the document is too large"));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body).map_err(|e| failed(&e))
     }
 }
 
@@ -270,13 +342,26 @@ pub async fn exchange(
     // the token.
     let unverified = decode_issuer(token)?;
 
+    // The policies share the issuer, so the answer depends on the audience
+    // alone: verify once for each, not once per policy.
+    let mut verified: HashMap<String, Option<OidcClaims>> = HashMap::new();
     for policy in policies_for_issuer(db, org_slug, &unverified).await? {
-        let Ok(claims) = jwks.verify(token, &policy.issuer, &policy.audience).await else {
-            continue;
-        };
-        if policy.subject.matches(&claims.sub) {
-            consume_token_id(db, &policy.issuer, &claims).await?;
-            return mint(db, &policy, &claims).await;
+        if !verified.contains_key(&policy.audience) {
+            let claims = match jwks.verify(token, &policy.issuer, &policy.audience).await {
+                Ok(claims) => Some(claims),
+                Err(AppError::Internal(reason)) => {
+                    tracing::warn!(issuer = %policy.issuer, %reason, "could not get the issuer's keys");
+                    break;
+                }
+                Err(_) => None,
+            };
+            verified.insert(policy.audience.clone(), claims);
+        }
+        if let Some(Some(claims)) = verified.get(&policy.audience)
+            && policy.subject.matches(&claims.sub)
+        {
+            consume_token_id(db, &policy.issuer, claims).await?;
+            return mint(db, &policy, claims).await;
         }
     }
 
@@ -916,6 +1001,104 @@ mod tests {
             .unwrap();
         assert_eq!(resolved.org_id(), ctx.org_id());
         assert!(identity.is_active(chrono::Utc::now()));
+    }
+
+    /// Serve `body` on every path and count the requests.
+    async fn issuer_answering(body: String) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let body = body.replace("ISSUER", &issuer);
+        let router = axum::Router::new().fallback(move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let body = body.clone();
+            async move { body }
+        });
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (issuer, hits)
+    }
+
+    #[tokio::test]
+    async fn an_endless_issuer_document_is_cut_off() {
+        let padding = " ".repeat(MAX_DOCUMENT_BYTES);
+        let (issuer, _) = issuer_answering(format!(
+            r#"{{"jwks_uri":"ISSUER/jwks","keys":[]}}{padding}"#
+        ))
+        .await;
+        let refused = JwksCache::unguarded().keys_for(&issuer, false).await;
+        assert!(
+            matches!(&refused, Err(AppError::Internal(m)) if m.contains("too large")),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn made_up_key_ids_do_not_each_reach_the_issuer() {
+        let (issuer, hits) =
+            issuer_answering(r#"{"jwks_uri":"ISSUER/jwks","keys":[]}"#.to_string()).await;
+        let cache = JwksCache::unguarded();
+        for _ in 0..5 {
+            cache.keys_for(&issuer, false).await.unwrap();
+            cache.keys_for(&issuer, true).await.unwrap();
+        }
+        // Discovery and the key set, once.
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn parallel_exchanges_and_a_failing_issuer_cost_one_fetch() {
+        let (issuer, hits) =
+            issuer_answering(r#"{"jwks_uri":"ISSUER/jwks","keys":[]}"#.to_string()).await;
+        let cache = JwksCache::unguarded();
+        let asked: Vec<_> = (0..8)
+            .map(|_| {
+                let (cache, issuer) = (cache.clone(), issuer.clone());
+                tokio::spawn(async move { cache.keys_for(&issuer, false).await.is_ok() })
+            })
+            .collect();
+        for ok in asked {
+            assert!(ok.await.unwrap());
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let (broken, hits) = issuer_answering("not json".to_string()).await;
+        for _ in 0..5 {
+            assert!(cache.keys_for(&broken, false).await.is_err());
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_caller_who_hangs_up_leaves_the_answer_and_blocks_nobody() {
+        let (issuer, hits) =
+            issuer_answering(r#"{"jwks_uri":"ISSUER/jwks","keys":[]}"#.to_string()).await;
+        let cache = JwksCache::unguarded();
+        let entry = Arc::<Issuer>::default();
+        let seeded = (issuer.clone(), entry.clone());
+        cache.issuers.lock().unwrap().extend([seeded]);
+
+        // The caller gives up before the issuer is even asked.
+        let held = entry.asking.lock().await;
+        let asked = tokio::time::timeout(Duration::from_millis(20), cache.keys_for(&issuer, false));
+        assert!(asked.await.is_err());
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while entry.known(false).is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the answer is kept");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // Someone else is asking the issuer: the cached keys still serve.
+        let _asking = entry.asking.lock().await;
+        let cached = cache.keys_for(&issuer, false);
+        tokio::time::timeout(Duration::from_secs(1), cached)
+            .await
+            .expect("not blocked")
+            .unwrap();
     }
 
     #[sqlx::test]
