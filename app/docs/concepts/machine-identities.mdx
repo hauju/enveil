@@ -46,6 +46,8 @@ An identity can expire, given as `30d`, `12w`, `1y` or an RFC 3339 time. Without
 
 Revoking an identity stops its token on the next request, because every request checks whether the identity is live before it looks at the scopes. Revocation does not affect the person who created it, or any other identity.
 
+An identity also depends on the person who created it. While that person is not an owner or admin of the organization, its token is refused. Before you demote or remove an admin, mint replacements for the identities your jobs need.
+
 ## Who may mint one
 
 Only a person, with the owner or admin role in the organization:

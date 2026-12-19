@@ -178,7 +178,7 @@ pub async fn create(
 /// Resolve a presented token to a live identity and the tenant it acts in.
 ///
 /// Returns `Unauthorized` for an unknown, revoked or expired token, and for one
-/// whose creator is no longer a member — all four are the same answer from
+/// whose creator is no longer an admin here — all four are the same answer from
 /// outside, because distinguishing them tells a caller which of their guesses
 /// was closest.
 pub async fn authenticate(
@@ -222,10 +222,12 @@ pub async fn authenticate(
         return Err(AppError::Unauthorized);
     }
 
-    // The creator's membership is what keeps the identity inside a tenant, so
-    // losing that membership takes the agent's access with it.
+    // The creator's role is what allowed the identity, and it reads protected
+    // environments, so it ends with that role: otherwise someone demoted or
+    // removed would keep an admin's reach through a token they minted.
     let ctx = OrgContext::resolve(db, identity.created_by, identity.org_id)
         .await
+        .and_then(|ctx| ctx.require_role(Role::Admin).map(|()| ctx))
         .map_err(|_| AppError::Unauthorized)?;
 
     // Best-effort: a failed touch must not fail the request it describes.
@@ -792,7 +794,7 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn an_identity_dies_with_its_creators_membership(pool: PgPool) {
+    async fn an_identity_dies_with_its_creators_admin_role(pool: PgPool) {
         let db = Database::from_pool(pool);
         let owner = seed_user(&db, "owner").await;
         let admin = seed_user(&db, "admin").await;
@@ -821,8 +823,21 @@ mod tests {
         .unwrap();
         assert!(authenticate(&db, &minted.token).await.is_ok());
 
-        // The agent's reach is anchored to a person's membership, so an
-        // offboarded admin does not leave a live credential behind.
+        // A Member cannot mint one or read a protected environment, so a
+        // demoted admin does not keep either through the agent.
+        org::set_role(&db, &owner_ctx, admin, Role::Member)
+            .await
+            .unwrap();
+        assert!(matches!(
+            authenticate(&db, &minted.token).await,
+            Err(AppError::Unauthorized)
+        ));
+        org::set_role(&db, &owner_ctx, admin, Role::Admin)
+            .await
+            .unwrap();
+        assert!(authenticate(&db, &minted.token).await.is_ok());
+
+        // Nor does an offboarded admin leave a live credential behind.
         org::remove_member(&db, team.id, admin).await.unwrap();
         assert!(matches!(
             authenticate(&db, &minted.token).await,
@@ -1196,10 +1211,13 @@ mod budget_tests {
         let db = Database::from_pool(pool);
         let (_ctx, _project, _dev, identity, _master) = budgeted(&db, 0, Some(1)).await;
 
-        let claims = (0..8).map(|_| {
-            let db = db.clone();
-            tokio::spawn(async move { queue_throttle_alert(&db, identity).await.unwrap() })
-        });
+        // Collected, so all eight run before the first is awaited.
+        let claims: Vec<_> = (0..8)
+            .map(|_| {
+                let db = db.clone();
+                tokio::spawn(async move { queue_throttle_alert(&db, identity).await.unwrap() })
+            })
+            .collect();
         let mut won = 0;
         for claim in claims {
             won += usize::from(claim.await.unwrap());
