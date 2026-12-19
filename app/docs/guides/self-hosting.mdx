@@ -26,7 +26,7 @@ cd ..
 docker build -f app/Dockerfile -t enveil .   # build context is the workspace root
 ```
 
-The image is `debian:trixie-slim` with that bundle copied to `/app`, run as an unprivileged user. It starts `./server`, listening on `0.0.0.0:8080` (`IP` and `PORT`). Migrations and docs are compiled into the binary, so nothing else needs mounting. `.github/workflows/deploy.yml` in the repository does exactly this in CI and pushes the result to a registry.
+The image is `debian:trixie-slim` with that bundle copied to `/app`, run as an unprivileged user. It starts `./server`, listening on `0.0.0.0:8080` (`IP` and `PORT`). Migrations and docs are compiled into the binary, so nothing else needs mounting.
 
 <Note>
 Build on a machine whose glibc is not newer than Debian trixie's. The binary links against the build host's glibc; a bookworm base image fails on one built on a current Ubuntu.

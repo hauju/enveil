@@ -404,6 +404,18 @@ run one `enveil` command per pod, as the CronJob does, and keep
 Auth, crypto and SMTP come from [oxidt-kit](https://github.com/oxidt/oxidt-kit) by
 pinned tag, so a fix lands once rather than once per app.
 
+## CI and releases
+
+The repository lives on [oxidt-ci](https://ci.oxidt.com/repos/hauju/enveil). Every
+push runs `.oxidt/ci.toml`, and `main` also builds the server release. GitHub only
+publishes the CLI: pushing a `v<semver>` tag there runs
+`.github/workflows/release.yml`, which builds the binaries and the installer.
+
+```sh
+git push origin main v0.6.0        # oxidt-ci
+git push github main v0.6.0        # GitHub: builds and publishes the CLI release
+```
+
 ## Running it locally
 
 Needs Rust (pinned toolchain), Dioxus CLI 0.7.10, Bun, Docker and `just`.
