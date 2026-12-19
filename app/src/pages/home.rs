@@ -122,10 +122,10 @@ fn Hero() -> Element {
                     ));
                 },
                 if paused() {
-                    crate::components::glyph::Glyph { name: "play", size: 14 }
+                    oxidt_icons::Icon { name: "play", size: 14 }
                     {crate::i18n::tr("Resume motion")}
                 } else {
-                    crate::components::glyph::Glyph { name: "pause", size: 14 }
+                    oxidt_icons::Icon { name: "pause", size: 14 }
                     {crate::i18n::tr("Pause motion")}
                 }
             }
@@ -196,7 +196,7 @@ fn Wires() -> Element {
             Node { side: "left", top: "50%", icon: rsx! { oxidt_icons::Icon { name: "page", size: 16 } }, label: ".env", detail: "enveil import" }
             Node { side: "left", top: "73%", icon: rsx! { oxidt_icons::Icon { name: "dashboard", size: 16 } }, label: "dashboard", detail: "rotate · roll back" }
             Node { side: "right", top: "27%", icon: rsx! { oxidt_icons::Icon { name: "bot", size: 16 } }, label: "claude-dev", detail: "dev · 600/min" }
-            Node { side: "right", top: "50%", icon: rsx! { crate::components::glyph::Glyph { name: "terminal", size: 16 } }, label: "enveil run", detail: "nothing on disk" }
+            Node { side: "right", top: "50%", icon: rsx! { oxidt_icons::Icon { name: "terminal", size: 16 } }, label: "enveil run", detail: "nothing on disk" }
             Node { side: "right", top: "73%", icon: rsx! { oxidt_icons::Icon { name: "workflow", size: 16 } }, label: "github actions", detail: "oidc · single use" }
         }
     }
@@ -349,7 +349,7 @@ fn Features() -> Element {
                 }
                 FeatureCard {
                     span: "md:col-span-2",
-                    icon: rsx! { crate::components::glyph::Glyph { name: "terminal", size: 22 } },
+                    icon: rsx! { oxidt_icons::Icon { name: "terminal", size: 22 } },
                     title: "Nothing on disk",
                     body: "enveil run puts secrets into the child process and writes no file.",
                     code: "enveil run -- cargo test",

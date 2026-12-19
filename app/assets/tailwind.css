@@ -354,6 +354,7 @@
   .btn {
     @layer oxidt {
       display: inline-flex;
+      vertical-align: middle;
       flex-shrink: 0;
       align-items: center;
       justify-content: center;
@@ -1959,6 +1960,7 @@
   .select {
     @layer oxidt {
       display: inline-flex;
+      vertical-align: middle;
       flex-shrink: 1;
       align-items: center;
       width: clamp(3rem, 20rem, 100%);
@@ -2261,6 +2263,7 @@
   }
   .textarea {
     @layer oxidt {
+      vertical-align: middle;
       width: clamp(3rem, 20rem, 100%);
       min-height: 5rem;
       padding: 0.5rem 0.75rem;
@@ -4679,11 +4682,6 @@
   --color-error-content: #ffffff;
   --radius-box: 0.75rem;
   --radius-field: 0.5rem;
-}
-@layer components {
-  .btn {
-    vertical-align: middle;
-  }
 }
 .public-navbar a:focus-visible {
   outline: 2px solid var(--color-primary);

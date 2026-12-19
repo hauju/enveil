@@ -455,7 +455,7 @@ fn SecretGrid(project: ProjectInfo, on_renamed: EventHandler<()>) -> Element {
             if let (Some(Ok(_)), Some(Ok(list))) = (&*environments.read(), &*secrets.read()) && !list.is_empty() {
                 div { class: "project-actions flex flex-wrap gap-2",
                     button { class: "btn btn-sm", onclick: move |_| panel.set(Some(Panel::Connect(false))),
-                        crate::components::glyph::Glyph { name: "terminal", size: 16 } "Connect CLI"
+                        oxidt_icons::Icon { name: "terminal", size: 16 } "Connect CLI"
                     }
                     if envs.iter().any(|e| e.can_manage) {
                         button { class: "btn btn-sm", onclick: move |_| panel.set(Some(Panel::Agent(None))),
@@ -1118,7 +1118,7 @@ fn ProtectionToggle(environment: EnvironmentInfo, on_changed: EventHandler<()>) 
             if environment.protected {
                 oxidt_icons::Icon { name: "lock", size: 12 }
             } else {
-                crate::components::glyph::Glyph { name: "lock-open", size: 12 }
+                oxidt_icons::Icon { name: "lock-open", size: 12 }
             }
         }
     }

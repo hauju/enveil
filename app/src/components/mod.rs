@@ -1,7 +1,6 @@
 pub mod brand_logo;
 pub mod confirm_action;
 pub mod dashboard_shell;
-pub mod glyph;
 pub mod imprint_details;
 pub mod legal_links;
 pub mod legal_page;

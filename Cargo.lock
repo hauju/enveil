@@ -4010,9 +4010,9 @@ dependencies = [
 
 [[package]]
 name = "oxidt-icons"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae4884f7c40eea9b6b9e433625067c3492828f49b84afbc4131c31f9b1bcf54c"
+checksum = "420ecc155c6e49a6b57fa40d3b6de59df4f58f444ab982de6688c8e23f080a13"
 dependencies = [
  "dioxus",
 ]

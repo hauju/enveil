@@ -71,13 +71,6 @@
 @source "./safelist-docs-kit.html";
 @source "./safelist-dx-auth.html";
 
-/* Keeps small buttons centred on the text beside them, as in table headers. */
-@layer components {
-    .btn {
-        vertical-align: middle;
-    }
-}
-
 .public-navbar a:focus-visible {
     outline: 2px solid var(--color-primary);
     outline-offset: 2px;
