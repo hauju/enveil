@@ -69,6 +69,8 @@ Protection is about people. [Machine identities](/docs/concepts/machine-identiti
 
 Keys end up in `.env` files and process environments, so they are restricted to the shape a shell accepts: 1 to 255 characters, ASCII letters, digits and underscores, starting with a letter or underscore. `STRIPE_SECRET_KEY` and `_INTERNAL` are valid; `stripe-key` and `2FA_SECRET` are not.
 
+Names that make a loader, a shell or an interpreter run other code are refused as well, such as `PATH`, `LD_PRELOAD`, `BASH_ENV` and `NODE_OPTIONS`: whoever may write one secret could otherwise run code wherever the environment is used. One stored by a server before 0.6.1 can still be read and deleted, but not rolled back or restored, and `enveil run` does not pass it on.
+
 ## .enveil.toml
 
 `enveil init` writes this file in the current directory:

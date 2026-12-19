@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use enveil_core::audit::AuditAction;
 use enveil_core::identity::{Principal, ReadLimits};
 use enveil_core::proxy::{policy_host, validate_policy, validate_slots};
-use enveil_core::secret::{SecretVersion, validate_key};
+use enveil_core::secret::{SecretVersion, validate_new_key};
 use uuid::Uuid;
 
 use crate::models::AppError;
@@ -500,7 +500,7 @@ pub async fn set_with_options(
         (!project_wide).then_some(environment_id),
     )
     .await?;
-    let key = validate_key(key).map_err(|e| AppError::Validation(e.to_string()))?;
+    let key = validate_new_key(key).map_err(|e| AppError::Validation(e.to_string()))?;
     let hosts = options
         .proxy_hosts
         .map(validate_policy)
@@ -1411,6 +1411,7 @@ pub async fn rollback(
     source_ip: Option<&str>,
 ) -> Result<i32, AppError> {
     ctx.require_role(Role::Member)?;
+    let key = &validate_new_key(key).map_err(|e| AppError::Validation(e.to_string()))?;
     project::get(db, ctx, project_id).await?;
     require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
     refuse_linked(
@@ -1760,7 +1761,7 @@ pub async fn link(
     source_ip: Option<&str>,
 ) -> Result<(), AppError> {
     require_link_admin(db, ctx, actor, source_project_id, source_environment_id).await?;
-    let key = validate_key(key).map_err(|e| AppError::Validation(e.to_string()))?;
+    let key = validate_new_key(key).map_err(|e| AppError::Validation(e.to_string()))?;
     // Both through the org filter: a project of another tenant is not found.
     project::get(db, ctx, project_id).await?;
     let source_project = project::get(db, ctx, source_project_id).await?;
@@ -1995,6 +1996,7 @@ pub async fn undelete(
     source_ip: Option<&str>,
 ) -> Result<i32, AppError> {
     ctx.require_role(Role::Member)?;
+    let key = &validate_new_key(key).map_err(|e| AppError::Validation(e.to_string()))?;
     project::get(db, ctx, project_id).await?;
     require_unprotected(db, ctx, actor, project_id, Some(environment_id)).await?;
 
@@ -3192,6 +3194,36 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(keys, 0);
+    }
+
+    #[sqlx::test]
+    async fn a_name_that_runs_code_can_be_deleted_but_not_brought_back(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let master = crypto::encryption::generate_key();
+        let (ctx, project, dev) = fixture(&db, &master).await;
+        let actor = Principal::User(ctx.user_id());
+        let refused = |result: Result<i32, AppError>| {
+            assert!(matches!(result, Err(AppError::Validation(_))), "{result:?}");
+        };
+
+        refused(set(&db, &ctx, actor, project, dev, "PATH", "v", &master, None).await);
+
+        // One that an earlier server stored. Values are bound to their key, so
+        // only its listing and deletion are of interest here.
+        for value in ["v1", "v2"] {
+            set(&db, &ctx, actor, project, dev, "OLD", value, &master, None)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE secrets SET key = 'PATH' WHERE key = 'OLD'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        refused(rollback(&db, &ctx, actor, project, dev, "PATH", 1, None).await);
+        delete(&db, &ctx, actor, project, Some(dev), "PATH", None)
+            .await
+            .unwrap();
+        refused(undelete(&db, &ctx, actor, project, dev, "PATH", None).await);
     }
 
     #[sqlx::test]

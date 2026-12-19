@@ -85,9 +85,86 @@ pub fn validate_key(key: &str) -> Result<String> {
     Ok(key.to_string())
 }
 
+/// Variables that make the loader, a shell or an interpreter run code of the
+/// value's choosing. `enveil run` sets every key as an environment variable,
+/// so whoever may write one secret could run code on each machine that uses
+/// the environment. The common ones, not every tool's.
+const RUNS_CODE: &[&str] = &[
+    "PATH",
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "DYLD_FALLBACK_LIBRARY_PATH",
+    "DYLD_FALLBACK_FRAMEWORK_PATH",
+    "BASH_ENV",
+    "ZDOTDIR",
+    "PROMPT_COMMAND",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "BUN_OPTIONS",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONSTARTUP",
+    "PERL5OPT",
+    "PERL5LIB",
+    "PERL5DB",
+    "RUBYOPT",
+    "RUBYLIB",
+    "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "_JAVA_OPTIONS",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_EXEC_PATH",
+    "GIT_ASKPASS",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_PROXY_COMMAND",
+    "SSH_ASKPASS",
+];
+
+/// Whether a key names a variable that can make other programs run code.
+/// Ignores case, as Windows does.
+pub fn runs_code(key: &str) -> bool {
+    RUNS_CODE.iter().any(|name| name.eq_ignore_ascii_case(key))
+}
+
+/// [`validate_key`] for a key that is being written. Reading, unlinking and
+/// deleting keep working for a key stored before [`runs_code`] was refused.
+pub fn validate_new_key(key: &str) -> Result<String> {
+    let key = validate_key(key)?;
+    if runs_code(&key) {
+        return Err(Error::Validation(format!(
+            "{key} cannot be a secret: it can make programs load other code"
+        )));
+    }
+    Ok(key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_key_cannot_make_programs_run_code() {
+        for key in ["PATH", "LD_PRELOAD", "NODE_OPTIONS", "node_options"] {
+            assert!(validate_key(key).is_ok(), "{key} is still readable");
+            assert!(validate_new_key(key).is_err(), "{key}");
+        }
+        for key in [
+            "DATABASE_URL",
+            "LD_SDK_KEY",
+            "GIT_TOKEN",
+            "ENV",
+            "PATH_PREFIX",
+        ] {
+            assert!(validate_new_key(key).is_ok(), "{key}");
+        }
+    }
 
     #[test]
     fn accepts_env_variable_shapes() {

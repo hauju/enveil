@@ -1336,6 +1336,14 @@ async fn run_with(
         command.env_remove(key);
     }
     for (key, value) in &values {
+        // Servers before 0.6.1 stored such names.
+        if enveil_core::secret::runs_code(key) {
+            eprintln!(
+                "enveil: {key} is not passed on: it can make programs load other code. Set it \
+                 on the command itself if it is needed."
+            );
+            continue;
+        }
         command.env(key, value.as_str());
     }
     // Removed after applying secrets so even a stored key named `ENVEIL_TOKEN`
