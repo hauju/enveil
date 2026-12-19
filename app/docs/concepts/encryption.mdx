@@ -49,7 +49,11 @@ Back up `ENCRYPTION_KEY` somewhere that is not the database it protects. If it i
 
 ## Rotating the master key
 
-Rotation is the recovery path for a leaked master key. It unwraps each project's data key with the old master key and wraps it again under the new one. Values are never decrypted or rewritten.
+Rotation unwraps each project's data key with the old master key and wraps it again under the new one. Values are never decrypted or rewritten.
+
+<Warning>
+Rotation alone does not recover from a leaked master key. The data keys stay the same, so whoever holds the old key and any copy of the database, an old backup included, can still read every value in it, and, with the data keys taken from it, values written later. After a leak, rotate the master key and then replace every stored credential at its provider. Delete the old backups you can.
+</Warning>
 
 <Steps>
 <Step title="Stop the app">
