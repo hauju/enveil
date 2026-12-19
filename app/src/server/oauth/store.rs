@@ -98,6 +98,30 @@ pub async fn find_client(
     Ok(row)
 }
 
+/// Drop clients that registered a day ago and never got a token. Registering
+/// needs no account, so anyone can add rows; a client that was used once has
+/// its keys, kept after they are revoked, and stays known.
+pub async fn prune_unused_clients(db: &Database) -> Result<u64, AppError> {
+    // Expired codes otherwise wait for the next one to be issued.
+    sqlx::query("DELETE FROM oauth_codes WHERE expires_at < NOW()")
+        .execute(&db.pool)
+        .await?;
+    sqlx::query("DELETE FROM oauth_device_codes WHERE expires_at < NOW()")
+        .execute(&db.pool)
+        .await?;
+    let dropped = sqlx::query(
+        "DELETE FROM oauth_clients c
+         WHERE c.created_at < NOW() - INTERVAL '1 day'
+           AND NOT EXISTS (SELECT 1 FROM api_keys k WHERE k.client_id = c.client_id)
+           AND NOT EXISTS (SELECT 1 FROM oauth_codes o WHERE o.client_id = c.client_id)
+           AND NOT EXISTS (SELECT 1 FROM oauth_device_codes d WHERE d.client_id = c.client_id)",
+    )
+    .execute(&db.pool)
+    .await?
+    .rows_affected();
+    Ok(dropped)
+}
+
 /// A code about to be issued.
 ///
 /// A struct rather than a positional argument list: four of these fields are
@@ -659,6 +683,61 @@ mod tests {
             .filter(|w| **w)
             .count();
         assert_eq!(winners, 1, "exactly one concurrent exchange may succeed");
+    }
+
+    #[sqlx::test]
+    async fn only_clients_that_were_never_used_are_pruned(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let user = crate::server::test_support::seed_user(&db, "prune").await;
+        let org = crate::server::org::create(&db, user, "Acme").await.unwrap();
+        let ctx = crate::server::org_context::OrgContext::resolve(&db, user, org.id)
+            .await
+            .unwrap();
+        for id in ["fresh", "unused", "used"] {
+            insert_client(&db, Uuid::new_v4(), id, &[], None)
+                .await
+                .unwrap();
+        }
+        // A code nobody redeemed does not keep its client.
+        insert_code(
+            &db,
+            NewAuthorizationCode {
+                id: Uuid::new_v4(),
+                code: "expired",
+                client_id: "unused",
+                redirect_uri: "http://localhost/cb",
+                code_challenge: "c",
+                user_id: user,
+                org_id: org.id,
+                scope: "mcp",
+                ttl_seconds: -1.0,
+            },
+        )
+        .await
+        .unwrap();
+        let binding = crate::server::api_key::ClientBinding {
+            client_id: "used",
+            scope: "mcp",
+            ttl_seconds: 60.0,
+        };
+        let (_, key) = crate::server::api_key::create_for_client(&db.pool, &ctx, "k", binding)
+            .await
+            .unwrap();
+        crate::server::api_key::revoke(&db, &ctx, key.id)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE oauth_clients SET created_at = NOW() - INTERVAL '2 days'
+             WHERE client_id <> 'fresh'",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+        assert_eq!(prune_unused_clients(&db).await.unwrap(), 1);
+        assert!(find_client(&db, "unused").await.unwrap().is_none());
+        assert!(find_client(&db, "used").await.unwrap().is_some());
+        assert!(find_client(&db, "fresh").await.unwrap().is_some());
     }
 
     #[sqlx::test]

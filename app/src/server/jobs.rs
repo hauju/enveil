@@ -132,6 +132,9 @@ async fn execute(state: &AppState, job: &Claimed) -> Result<(), &'static str> {
                 .execute(&state.db.pool)
                 .await
                 .map_err(|_| "Maintenance failed")?;
+            super::oauth::store::prune_unused_clients(&state.db)
+                .await
+                .map_err(|_| "Maintenance failed")?;
             sqlx::query("DELETE FROM background_jobs WHERE status='completed' AND finished_at < NOW()-INTERVAL '7 days'")
                 .execute(&state.db.pool).await.map_err(|_| "Maintenance failed")?;
             super::secret::purge_deleted(&state.db)

@@ -564,6 +564,63 @@ mod tests {
     }
 
     #[sqlx::test]
+    async fn consent_waits_for_the_terms(pool: PgPool) {
+        let (smtp_port, delivery) = capture_email().await;
+        let mut state = test_state(Database::from_pool(pool));
+        state.config.smtp_port = smtp_port;
+        state.config.open_registration = true;
+        let base = serve_state(state).await;
+        let http = client();
+        let post = |path: &str, body: serde_json::Value| {
+            http.post(format!("{base}{path}"))
+                .header("Origin", "http://localhost:8099")
+                .json(&body)
+                .send()
+        };
+        let client_id = register_client(&base, &http).await;
+        let authorize = || async {
+            http.get(format!("{base}/oauth/authorize"))
+                .query(&[
+                    ("response_type", "code"),
+                    ("client_id", client_id.as_str()),
+                    ("redirect_uri", "http://localhost:9999/callback"),
+                    ("code_challenge", "abc"),
+                    ("code_challenge_method", "S256"),
+                ])
+                .send()
+                .await
+                .unwrap()
+                .status()
+        };
+
+        let start = serde_json::json!({"email": "new@example.test"});
+        let started = post("/auth/session/start", start).await.unwrap();
+        assert_eq!(started.status(), 200);
+        let mail = delivery.await.unwrap().replace("=\r\n", "");
+        let code = mail
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|run| run.len() == 6)
+            .find(|run| mail.contains(&format!(">{run}<")))
+            .expect("the mail shows a code")
+            .to_string();
+        let verified: serde_json::Value = post(
+            "/auth/session/otp/verify",
+            serde_json::json!({"code": code}),
+        )
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(verified["needs_tos_acceptance"], true, "{verified}");
+
+        assert_eq!(authorize().await, 303, "back to the login page");
+        let accepted = post("/auth/session/accept-tos", serde_json::json!({})).await;
+        assert_eq!(accepted.unwrap().status(), 200);
+        assert_eq!(authorize().await, 200, "the consent page");
+    }
+
+    #[sqlx::test]
     async fn passkey_removal_succeeds_through_http_with_a_specific_email_and_one_use_code(
         pool: PgPool,
     ) {
@@ -641,6 +698,27 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(replay.status(), 403);
+    }
+
+    #[sqlx::test]
+    async fn registration_stores_only_small_clients(pool: PgPool) {
+        let base = serve(pool).await;
+        let register = |body: serde_json::Value| {
+            client()
+                .post(format!("{base}/oauth/register"))
+                .json(&body)
+                .send()
+        };
+        let uri = "http://localhost:1/cb";
+        for body in [
+            serde_json::json!({"redirect_uris": vec![uri; 11]}),
+            serde_json::json!({"redirect_uris": [format!("{uri}/{}", "a".repeat(512))]}),
+            serde_json::json!({"redirect_uris": [uri], "client_name": "a".repeat(201)}),
+        ] {
+            assert_eq!(register(body).await.unwrap().status(), 400);
+        }
+        let huge = serde_json::json!({"redirect_uris": [uri], "client_name": "a".repeat(10_000)});
+        assert_eq!(register(huge).await.unwrap().status(), 413);
     }
 
     async fn register_client(base: &str, http: &reqwest::Client) -> String {

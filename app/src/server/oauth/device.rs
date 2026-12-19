@@ -91,8 +91,9 @@ pub async fn device_authorization(
         Ok(None) => return token_error(StatusCode::UNAUTHORIZED, "invalid_client"),
         Err(_) => return token_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
     }
-    // Same default as `/oauth/authorize`.
-    let scope = form.scope.unwrap_or_else(|| "mcp".to_string());
+    let Some(scope) = super::granted_scope(form.scope.as_deref()) else {
+        return token_error(StatusCode::BAD_REQUEST, "invalid_scope");
+    };
 
     let (Ok(device_code), Ok(user_code)) =
         (crypto::generate_invitation_token(), generate_user_code())

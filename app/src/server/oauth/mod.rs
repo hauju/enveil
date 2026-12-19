@@ -48,6 +48,24 @@ pub fn redirect_uri_allowed(uri: &str) -> bool {
         )
 }
 
+/// The known part of a requested scope: `mcp`, `api` or both, `mcp` when none
+/// was asked for, `None` when nothing known was. The token response names the
+/// result, so a client that asked for more learns what it got.
+fn granted_scope(requested: Option<&str>) -> Option<String> {
+    let requested = requested.map(str::trim).filter(|s| !s.is_empty());
+    let Some(requested) = requested else {
+        return Some("mcp".to_string());
+    };
+    let known: Vec<_> = ["mcp", "api"]
+        .into_iter()
+        .filter(|known| requested.split_whitespace().any(|s| s == *known))
+        .collect();
+    (!known.is_empty()).then(|| known.join(" "))
+}
+
+/// No request to the token endpoints comes close to this.
+const BODY_LIMIT: usize = 8 * 1024;
+
 /// Build the OAuth router. `trust_proxy_headers` is forwarded to the per-IP
 /// rate limiter so the client IP is read correctly behind a reverse proxy.
 pub fn oauth_router(pool: sqlx::PgPool, trust_proxy_headers: bool) -> Router {
@@ -78,9 +96,19 @@ pub fn oauth_router(pool: sqlx::PgPool, trust_proxy_headers: bool) -> Router {
 
     // Shared counter: client registration and token issuance must not scale with
     // replica count.
+    //
+    // Registration has its own, tighter one: it needs no account and stores a
+    // row each time (unused ones are dropped after a day, see `server::jobs`).
+    let register_limiter =
+        IpRateLimiter::shared_per_minute(pool.clone(), "oauth-register", 20, trust_proxy_headers);
+    let register_routes = Router::new()
+        .route("/oauth/register", post(register::register))
+        .layer(axum::extract::DefaultBodyLimit::max(BODY_LIMIT))
+        .layer(axum::middleware::from_fn(ip_rate_limit))
+        .layer(Extension(register_limiter));
+
     let limiter = IpRateLimiter::shared_per_minute(pool, "oauth", 60, trust_proxy_headers);
     let server_routes = Router::new()
-        .route("/oauth/register", post(register::register))
         .route("/oauth/authorize", get(authorize::authorize))
         .route("/oauth/authorize/resume", get(authorize::resume))
         .route("/oauth/authorize/decision", post(authorize::decision))
@@ -90,10 +118,11 @@ pub fn oauth_router(pool: sqlx::PgPool, trust_proxy_headers: bool) -> Router {
         )
         .route("/oauth/token", post(token::token))
         .route("/oauth/revoke", post(token::revoke))
+        .layer(axum::extract::DefaultBodyLimit::max(BODY_LIMIT))
         .layer(axum::middleware::from_fn(ip_rate_limit))
         .layer(Extension(limiter));
 
-    metadata_routes.merge(server_routes)
+    metadata_routes.merge(register_routes).merge(server_routes)
 }
 
 #[cfg(test)]
@@ -110,6 +139,19 @@ mod tests {
         ));
         assert!(redirect_uri_allowed("http://localhost:8765/callback"));
         assert!(redirect_uri_allowed("http://127.0.0.1/cb"));
+    }
+
+    #[test]
+    fn only_known_scopes_are_granted() {
+        for (requested, granted) in [
+            (None, Some("mcp")),
+            (Some(" "), Some("mcp")),
+            (Some("api"), Some("api")),
+            (Some("openid api mcp offline_access"), Some("mcp api")),
+            (Some("admin"), None),
+        ] {
+            assert_eq!(granted_scope(requested).as_deref(), granted);
+        }
     }
 
     #[test]

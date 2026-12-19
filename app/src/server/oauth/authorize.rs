@@ -19,6 +19,7 @@ use crate::server::state::AppState;
 const PENDING_KEY: &str = "oauth_pending";
 const CSRF_KEY: &str = "oauth_csrf";
 const CODE_TTL_SECONDS: f64 = 60.0;
+const MAX_STATE_LEN: usize = 2048;
 
 /// The validated authorize request, stashed in the session between the initial
 /// request and the consent decision (so the consent form never carries
@@ -47,6 +48,7 @@ pub struct AuthorizeQuery {
 pub async fn authorize(
     state: AppState,
     session: Session,
+    user: auth::UserSession,
     Query(q): Query<AuthorizeQuery>,
 ) -> Response {
     let (Some(client_id), Some(redirect_uri)) = (q.client_id.clone(), q.redirect_uri.clone())
@@ -80,22 +82,30 @@ pub async fn authorize(
         return redirect_error(&redirect_uri, "invalid_request", q.state.as_deref());
     };
 
+    // Parked in the session, so bounded. An S256 challenge is 43 characters.
+    if code_challenge.len() > 128 || q.state.as_ref().is_some_and(|s| s.len() > MAX_STATE_LEN) {
+        return redirect_error(&redirect_uri, "invalid_request", None);
+    }
+    let Some(scope) = super::granted_scope(q.scope.as_deref()) else {
+        return redirect_error(&redirect_uri, "invalid_scope", q.state.as_deref());
+    };
+
     let pending = PendingAuthorize {
         client_id,
         redirect_uri,
         code_challenge,
         state: q.state,
-        scope: q.scope.unwrap_or_else(|| "mcp".to_string()),
+        scope,
     };
     if session.insert(PENDING_KEY, &pending).await.is_err() {
         return error_page("Could not start authorization.");
     }
 
-    render_consent_or_login(&state, &session, &client).await
+    render_consent_or_login(&state, &session, user, &client, &pending.scope).await
 }
 
 /// `GET /oauth/authorize/resume` — re-entry point after the login redirect.
-pub async fn resume(state: AppState, session: Session) -> Response {
+pub async fn resume(state: AppState, session: Session, user: auth::UserSession) -> Response {
     let pending: Option<PendingAuthorize> = session.get(PENDING_KEY).await.ok().flatten();
     let Some(pending) = pending else {
         return error_page(
@@ -106,7 +116,7 @@ pub async fn resume(state: AppState, session: Session) -> Response {
         Ok(Some(c)) => c,
         _ => return error_page("Unknown client_id."),
     };
-    render_consent_or_login(&state, &session, &client).await
+    render_consent_or_login(&state, &session, user, &client, &pending.scope).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,6 +133,7 @@ pub struct DecisionForm {
 pub async fn decision(
     state: AppState,
     session: Session,
+    user: auth::UserSession,
     headers: HeaderMap,
     Form(form): Form<DecisionForm>,
 ) -> Response {
@@ -142,8 +153,7 @@ pub async fn decision(
         return error_page("No pending authorization.");
     };
 
-    let logged_in = current_user(&session).await;
-    let Some(user) = logged_in else {
+    let Ok(user) = user.data() else {
         return Redirect::to("/login?redirect_url=/oauth/authorize/resume").into_response();
     };
 
@@ -213,20 +223,15 @@ pub async fn decision(
 // Helpers
 // ---------------------------------------------------------------------------
 
-async fn current_user(session: &Session) -> Option<auth::LoggedInData> {
-    session
-        .get(auth::session::LOGGED_IN_USER_SESSION_KEY)
-        .await
-        .ok()
-        .flatten()
-}
-
 async fn render_consent_or_login(
     state: &AppState,
     session: &Session,
+    user: auth::UserSession,
     client: &OAuthClientEntity,
+    scope: &str,
 ) -> Response {
-    let Some(user) = current_user(session).await else {
+    // `data` also refuses a session whose terms are still to be accepted.
+    let Ok(user) = user.data() else {
         return Redirect::to("/login?redirect_url=/oauth/authorize/resume").into_response();
     };
 
@@ -247,7 +252,7 @@ async fn render_consent_or_login(
     if session.insert(CSRF_KEY, &csrf).await.is_err() {
         return error_page("Could not render consent.");
     }
-    consent_page(client, &user.email, &csrf, &orgs)
+    consent_page(client, scope, &user.email, &csrf, &orgs)
 }
 
 fn redirect_with_params(redirect_uri: &str, params: &[(&str, &str)]) -> Response {
@@ -296,6 +301,7 @@ fn error_page(message: &str) -> Response {
 
 fn consent_page(
     client: &OAuthClientEntity,
+    scope: &str,
     email: &str,
     csrf: &str,
     orgs: &[(crate::models::org::OrgEntity, crate::models::org::Role)],
@@ -304,6 +310,16 @@ fn consent_page(
         .client_name
         .clone()
         .unwrap_or_else(|| client.client_id.clone());
+
+    let mcp = scope.split_whitespace().any(|s| s == "mcp");
+    let api = scope.split_whitespace().any(|s| s == "api");
+    let access = match (mcp, api) {
+        (true, true) => {
+            "via the Model Context Protocol (<code>mcp</code>) and the REST API (<code>api</code>)"
+        }
+        (false, true) => "via the REST API, like the enveil command line (<code>api</code>)",
+        _ => "via the Model Context Protocol (<code>mcp</code>)",
+    };
 
     // With a single organization there is nothing to choose, so state it rather
     // than presenting a one-item dropdown.
@@ -358,7 +374,7 @@ fn consent_page(
     <h1>Authorize {app}</h1>
     <p class="muted">Signed in as {email}</p>
     <div class="scope">
-      <strong>{app}</strong> is requesting access via the Model Context Protocol. The
+      <strong>{app}</strong> is requesting access {access}. The
       connection reaches only the organization you choose, and its administrators
       can revoke it.
     </div>
@@ -374,6 +390,7 @@ fn consent_page(
 </body>
 </html>"#,
         app = html_escape(&app_name),
+        access = access,
         email = html_escape(email),
         csrf = html_escape(csrf),
         org_field = org_field,

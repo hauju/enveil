@@ -53,6 +53,21 @@ pub async fn register(state: AppState, Json(req): Json<RegisterRequest>) -> Resp
         );
     }
 
+    // Stored without an account behind it, so bounded.
+    if req.redirect_uris.len() > 10
+        || req.redirect_uris.iter().any(|uri| uri.len() > 512)
+        || req
+            .client_name
+            .as_ref()
+            .is_some_and(|name| name.chars().count() > 200)
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "invalid_client_metadata",
+            "at most 10 redirect_uris of 512 characters and a client_name of 200",
+        );
+    }
+
     let client_id = match crypto::generate_invitation_token() {
         Ok(t) => format!("oc_{t}"),
         Err(_) => {
