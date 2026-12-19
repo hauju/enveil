@@ -57,10 +57,69 @@ impl ProjectConfig {
     }
 }
 
+/// The deployment a command talks to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Server {
+    /// Without a trailing slash.
+    pub url: String,
+    /// Only the repository's file names it, not the person or the environment
+    /// running the command. Such a server gets no credential that is not
+    /// already bound to it: a cloned repository can name any server.
+    pub file_only: bool,
+}
+
+impl Server {
+    /// A server the caller named. https, or http on loopback: every request
+    /// carries a credential.
+    pub fn named(url: &str) -> Result<Self> {
+        let url = url.trim();
+        let parsed = reqwest::Url::parse(url)
+            .with_context(|| format!("{url:?} is not a server URL; include https://"))?;
+        let host = parsed.host_str().unwrap_or_default();
+        let loopback = host == "localhost"
+            || host.ends_with(".localhost")
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        if parsed.scheme() != "https" && !(parsed.scheme() == "http" && loopback) {
+            bail!("{url:?} is not a usable server URL: use https (http only on localhost).");
+        }
+        if !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            bail!("Use a server URL without credentials, query or fragment.");
+        }
+        if url.contains(char::is_control) {
+            bail!("{url:?} is not a server URL.");
+        }
+        Ok(Self {
+            // As written: the keychain entry and the OIDC audience carry it.
+            url: url.trim_end_matches('/').to_string(),
+            file_only: false,
+        })
+    }
+
+    /// Refuse to send `credential`, which any server could replay.
+    fn require_named(&self, credential: &str) -> Result<()> {
+        if self.file_only {
+            bail!(
+                "{credential} was not sent to {url}: only {FILE_NAME} names that server, and a \
+                 repository can name any. If you trust it, set ENVEIL_SERVER={url} or pass \
+                 `--server {url}`.",
+                url = self.url
+            );
+        }
+        Ok(())
+    }
+}
+
 /// What a project command runs against.
 #[derive(Debug, PartialEq)]
 pub struct Resolved {
-    pub server: String,
+    pub server: Server,
     pub project: String,
     pub environment: String,
     /// The file's `org`, when the file applies.
@@ -83,10 +142,21 @@ pub fn server(
     flag: Option<String>,
     config: Option<&ProjectConfig>,
     env: Option<String>,
-) -> Result<String> {
-    flag.or_else(|| config.map(|c| c.server.clone()))
-        .or(env)
-        .context("pass --server, set ENVEIL_SERVER, or run this inside a project with .enveil.toml")
+) -> Result<Server> {
+    if let Some(flag) = flag {
+        return Server::named(&flag);
+    }
+    let env = env.filter(|url| !url.trim().is_empty());
+    if let Some(config) = config {
+        let mut server = Server::named(&config.server)?;
+        server.file_only = env
+            .and_then(|url| Server::named(&url).ok())
+            .is_none_or(|named| named.url != server.url);
+        return Ok(server);
+    }
+    Server::named(&env.context(
+        "pass --server, set ENVEIL_SERVER, or run this inside a project with .enveil.toml",
+    )?)
 }
 
 /// Resolve a project command's target: the command line, then `.enveil.toml`.
@@ -140,22 +210,28 @@ pub fn resolve(
 ///
 /// Only the keychain login can renew itself.
 ///
+/// The first two fit any server, so they go only to one the caller named (see
+/// [`Server::file_only`]). The keychain login is stored per server, and the CI
+/// token names the server as its audience.
+///
 /// `file_org` is the `org` of the `.enveil.toml` that applies, if any.
-pub async fn token(server: &str, file_org: Option<&str>) -> Result<Credential> {
+pub async fn token(server: &Server, file_org: Option<&str>) -> Result<Credential> {
     if let Ok(token) = std::env::var("ENVEIL_TOKEN")
         && !token.trim().is_empty()
     {
+        server.require_named("ENVEIL_TOKEN")?;
         return Ok(Credential::bare(token.trim().to_string()));
     }
 
     if let Ok(path) = std::env::var("ENVEIL_OIDC_TOKEN_FILE")
         && !path.trim().is_empty()
     {
-        let token = oidc_token_file(server, org(file_org), Path::new(path.trim())).await?;
+        server.require_named("The token in ENVEIL_OIDC_TOKEN_FILE")?;
+        let token = oidc_token_file(&server.url, org(file_org), Path::new(path.trim())).await?;
         return Ok(Credential::bare(token));
     }
 
-    if let Some(credential) = crate::login::stored_token(server)? {
+    if let Some(credential) = crate::login::stored_token(&server.url)? {
         return Ok(credential);
     }
 
@@ -227,19 +303,17 @@ async fn oidc_token_file(server: &str, org: Option<String>, path: &Path) -> Resu
     if let Some(token) = exchanged.get(&key) {
         return Ok(token.clone());
     }
-    let token = exchange(&reqwest::Client::new(), server, &org, id_token)
-        .await
-        .map_err(|refused| {
-            refused.context(format!(
-                "{}\n\
+    let token = exchange(server, &org, id_token).await.map_err(|refused| {
+        refused.context(format!(
+            "{}\n\
                  A trust policy of {org} must name this issuer, a subject pattern matching it, \
                  and one of these audiences (by convention {}). A token is exchanged only once: \
                  if another process already used this file, wait for the kubelet to rotate it, \
                  or run each command in a fresh pod.",
-                describe(id_token),
-                audience(server),
-            ))
-        })?;
+            describe(id_token),
+            audience(server),
+        ))
+    })?;
     exchanged.insert(key, token.clone());
     Ok(token)
 }
@@ -273,20 +347,28 @@ fn describe(id_token: &str) -> String {
     )
 }
 
+/// For requests that carry a credential. A redirect could take the body, with
+/// the token in it, to a server nobody named, so none is followed.
+pub fn http() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .user_agent(concat!("enveil-cli/", env!("CARGO_PKG_VERSION")))
+        // Without these, a server that drops packets hangs every command,
+        // including a `run` that someone is waiting on.
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
+}
+
 /// Trade an OIDC token for a short-lived identity. The error is the server's
 /// answer, for the caller to explain.
-async fn exchange(
-    http: &reqwest::Client,
-    server: &str,
-    org: &str,
-    id_token: &str,
-) -> Result<String> {
+async fn exchange(server: &str, org: &str, id_token: &str) -> Result<String> {
     #[derive(serde::Deserialize)]
     struct Exchanged {
         token: String,
     }
 
-    let response = http
+    let response = http()?
         .post(format!(
             "{}/api/v1/oidc/token",
             server.trim_end_matches('/')
@@ -314,7 +396,7 @@ async fn exchange(
 /// Returns `Ok(None)` outside Actions, or when the workflow did not grant
 /// `id-token: write` — neither is an error, it just means there is no
 /// federated credential to be had and the caller should say so plainly.
-async fn github_actions_token(server: &str, file_org: Option<&str>) -> Result<Option<String>> {
+async fn github_actions_token(server: &Server, file_org: Option<&str>) -> Result<Option<String>> {
     let (Ok(url), Ok(request_token)) = (
         std::env::var("ACTIONS_ID_TOKEN_REQUEST_URL"),
         std::env::var("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
@@ -328,7 +410,10 @@ async fn github_actions_token(server: &str, file_org: Option<&str>) -> Result<Op
     }
 
     let org = require_org(org(file_org), "this workflow")?;
-    let audience = audience(server);
+    let audience = audience(&server.url);
+    if audience != server.url {
+        server.require_named("A token for ENVEIL_AUDIENCE")?;
+    }
     let http = reqwest::Client::new();
 
     let id_token: IdToken = http
@@ -343,7 +428,7 @@ async fn github_actions_token(server: &str, file_org: Option<&str>) -> Result<Op
         .await
         .context("GitHub Actions returned an unexpected OIDC response")?;
 
-    let token = exchange(&http, server, &org, &id_token.value)
+    let token = exchange(&server.url, &org, &id_token.value)
         .await
         .map_err(|refused| {
             refused.context(format!(
@@ -516,7 +601,7 @@ mod tests {
         assert_eq!(
             resolved,
             Resolved {
-                server: "https://flag.example".into(),
+                server: Server::named("https://flag.example").unwrap(),
                 project: "from-file".into(),
                 environment: "prod".into(),
                 org: Some("file-org".into()),
@@ -535,7 +620,7 @@ mod tests {
                 flag("https://env.example"),
             )
             .unwrap();
-            assert_eq!(resolved.server, "https://file.example");
+            assert_eq!(resolved.server.url, "https://file.example");
             assert_eq!(resolved.project, "from-file");
             assert_eq!(resolved.environment, "staging");
             assert_eq!(resolved.org.as_deref(), Some("file-org"));
@@ -555,7 +640,7 @@ mod tests {
         assert_eq!(
             resolved,
             Resolved {
-                server: "https://env.example".into(),
+                server: Server::named("https://env.example").unwrap(),
                 project: "accounts".into(),
                 environment: "dev".into(),
                 org: None,
@@ -567,9 +652,53 @@ mod tests {
     }
 
     #[test]
+    fn a_server_only_the_file_names_gets_no_portable_credential() {
+        let server = |flag_url, env| super::server(flag_url, Some(&file()), env).unwrap();
+
+        let unvouched = server(None, None);
+        assert!(unvouched.file_only);
+        let error = unvouched.require_named("ENVEIL_TOKEN").unwrap_err();
+        assert!(error.to_string().contains("--server https://file.example"));
+        assert!(server(None, flag("https://env.example")).file_only);
+
+        assert!(!server(None, flag("https://file.example/")).file_only);
+        assert!(!server(flag("https://file.example"), None).file_only);
+    }
+
+    #[test]
+    fn a_server_is_https_or_loopback_and_one_clean_url() {
+        for (given, url) in [
+            ("https://enveil.example/", "https://enveil.example"),
+            (
+                "https://enveil.example/base/",
+                "https://enveil.example/base",
+            ),
+            ("http://localhost:8080", "http://localhost:8080"),
+            ("http://enveil.localhost", "http://enveil.localhost"),
+            ("http://127.0.0.1:1", "http://127.0.0.1:1"),
+            ("http://[::1]:1", "http://[::1]:1"),
+            ("https://Enveil.example:443", "https://Enveil.example:443"),
+        ] {
+            assert_eq!(Server::named(given).unwrap().url, url);
+        }
+        for refused in [
+            "http://enveil.example",
+            "http://localhost.example",
+            "ftp://enveil.example",
+            "enveil.example",
+            "https://user:pw@enveil.example",
+            "https://enveil.example?x=1",
+            "https://enveil.example#x",
+            "https://enveil.example/\nhelp",
+        ] {
+            assert!(Server::named(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
     fn without_a_file_the_server_comes_from_the_environment() {
         let resolved = resolve(None, flag("p"), None, None, flag("https://env.example")).unwrap();
-        assert_eq!(resolved.server, "https://env.example");
+        assert_eq!(resolved.server.url, "https://env.example");
         assert_eq!(resolved.environment, "dev");
     }
 

@@ -272,7 +272,7 @@ pub async fn logout(server: &str) -> Result<bool> {
         && let (Some(refresh), Some(client_id)) =
             (stored.refresh.as_deref(), stored.client_id.as_deref())
     {
-        let response = reqwest::Client::new()
+        let response = crate::config::http()?
             .post(format!("{server}/oauth/revoke"))
             .form(&[
                 ("token", refresh),
@@ -335,7 +335,7 @@ fn save(server: &str, token: Token, client_id: &str) -> Result<()> {
 
 pub async fn login(server: &str) -> Result<()> {
     let server = server.trim_end_matches('/');
-    let http = reqwest::Client::new();
+    let http = crate::config::http()?;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -403,7 +403,7 @@ const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// machine (RFC 8628), for where no local browser can reach a loopback port.
 pub async fn login_device(server: &str) -> Result<()> {
     let server = server.trim_end_matches('/');
-    let http = reqwest::Client::new();
+    let http = crate::config::http()?;
 
     let client_id = register(
         &http,

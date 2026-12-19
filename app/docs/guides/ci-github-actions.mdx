@@ -72,7 +72,7 @@ This assumes a committed `.enveil.toml` names the server and project. Without on
 
 ## What happens on each command
 
-1. With no `ENVEIL_TOKEN` and no keychain login, the CLI sees `ACTIONS_ID_TOKEN_REQUEST_URL` and asks GitHub for an OIDC token with the server URL as audience (`ENVEIL_AUDIENCE` overrides it).
+1. With no `ENVEIL_TOKEN` and no keychain login, the CLI sees `ACTIONS_ID_TOKEN_REQUEST_URL` and asks GitHub for an OIDC token with the server URL as audience (`ENVEIL_AUDIENCE` overrides it; the server must then come from `--server` or `ENVEIL_SERVER`, not only from `.enveil.toml`).
 2. It posts the token and the organization to `POST /api/v1/oidc/token`.
 3. The server checks the signature against the issuer's published keys, then issuer, audience and expiry, and only then compares the subject with the organization's policies. Each OIDC token can be exchanged once.
 4. A matching policy mints a short-lived machine identity, named after the subject, with the policy's scope. The CLI uses it for that command and keeps nothing.

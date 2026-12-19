@@ -36,7 +36,7 @@ For a project command (`list`, `get`, `run`, …):
 
 The file only fills in what the flags left out when it names the **same project**. If `-p` names another project, the file is ignored entirely: its environment, server and `org` do not leak into a different repository's command. That is what lets `enveil run -p accounts -- bunx some-mcp` work from anywhere, as long as `--server` or `ENVEIL_SERVER` names the server.
 
-A project's file beats `ENVEIL_SERVER` on purpose: a project pinned to another deployment stays pointed at it.
+A project's file beats `ENVEIL_SERVER` on purpose: a project pinned to another deployment stays pointed at it. But `ENVEIL_TOKEN` and the token in `ENVEIL_OIDC_TOKEN_FILE` are sent only to a server [you named yourself](/docs/concepts/projects-and-environments#a-server-only-the-file-names).
 
 `login`, `logout`, `projects`, `whoami` and `identity` need a server but no project. They use `--server`, then the enclosing `.enveil.toml` (if it applies), then `ENVEIL_SERVER`, and run from any directory. `init` is the exception, covered below.
 
@@ -45,10 +45,10 @@ A project's file beats `ENVEIL_SERVER` on purpose: a project pinned to another d
 | Variable | What it does |
 | --- | --- |
 | `ENVEIL_SERVER` | Server URL used when neither `--server` nor an applicable `.enveil.toml` names one. Set it once (`set -Ux ENVEIL_SERVER https://enveil.oxidt.com` in fish) and commands work outside a project. |
-| `ENVEIL_TOKEN` | A machine identity token (`evl_…`). When set and non-empty it is used instead of anything in the keychain. |
+| `ENVEIL_TOKEN` | A machine identity token (`evl_…`). When set and non-empty it is used instead of anything in the keychain. Needs `--server` or a matching `ENVEIL_SERVER`. |
 | `ENVEIL_ORG` | Organization slug whose trust policies an OIDC token (GitHub Actions, or `ENVEIL_OIDC_TOKEN_FILE`) is exchanged against. Takes precedence over `org` in `.enveil.toml`. |
-| `ENVEIL_OIDC_TOKEN_FILE` | Path to an OIDC token to exchange, such as a Kubernetes projected service account token. A token is exchanged once: one process reuses the identity, a second process holding the same file is refused until it is rotated. |
-| `ENVEIL_AUDIENCE` | Audience requested for the GitHub Actions OIDC token. Defaults to the server URL without a trailing slash; it must match the trust policy's audience. |
+| `ENVEIL_OIDC_TOKEN_FILE` | Path to an OIDC token to exchange, such as a Kubernetes projected service account token. A token is exchanged once: one process reuses the identity, a second process holding the same file is refused until it is rotated. Needs `--server` or a matching `ENVEIL_SERVER`. |
+| `ENVEIL_AUDIENCE` | Audience requested for the GitHub Actions OIDC token. Defaults to the server URL without a trailing slash; it must match the trust policy's audience. Another audience than the server URL needs `--server` or a matching `ENVEIL_SERVER`. |
 
 ### Which credential is used
 
@@ -73,7 +73,7 @@ enveil init --project acme-api --agents        # also add rules to AGENTS.md and
 
 - `--project` is required. `--environment` defaults to `dev`.
 - The server is `--server`, then `ENVEIL_SERVER`, then `http://localhost:8080`. Pass one for a real deployment.
-- `--create` creates the project on the server when this credential cannot see one by that slug, so you need a credential first. Machine identities cannot create projects.
+- `--create` creates the project on the server when this credential cannot see one by that slug, so you need a credential first. Machine identities cannot create projects. Name the server with `--server` or `ENVEIL_SERVER` then; the `localhost` default does not apply.
 - `--agents` appends a short block of enveil rules (run, don't read; exit code 4 is not retryable) to `AGENTS.md` and `CLAUDE.md`, creating them if needed. A file that already has the block is left alone.
 - Refuses to overwrite an existing `.enveil.toml` here. `org` is never written; add it by hand if CI needs it.
 
@@ -321,6 +321,7 @@ Branch on the code, not the message.
 | --- | --- | --- |
 | 1 | `No .enveil.toml found` | Run `enveil init` in the repository root, or pass `-p <project>`. |
 | 1 | `pass --server, set ENVEIL_SERVER, …` | No server could be resolved. Pass `--server` or set `ENVEIL_SERVER`. |
+| 1 | `ENVEIL_TOKEN was not sent to …` | Only `.enveil.toml` names that server. If you trust it, set `ENVEIL_SERVER` to it or pass `--server`. |
 | 2 | `No credential` | Run `enveil login`, or set `ENVEIL_TOKEN`. |
 | 2 | `Session expired` | The login went 90 days unused or was revoked. Run `enveil login`. |
 | 1 | `Could not renew the session right now` | Rate limit or server trouble while renewing; the login is kept. Try again later. |

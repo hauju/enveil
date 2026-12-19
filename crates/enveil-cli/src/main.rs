@@ -343,7 +343,7 @@ fn applicable_file(project: Option<&str>) -> Option<ProjectConfig> {
 
 /// The server for a command that does not need a project, by
 /// [`config::server`].
-fn resolve_server(flag: Option<String>, file: Option<&ProjectConfig>) -> Result<String> {
+fn resolve_server(flag: Option<String>, file: Option<&ProjectConfig>) -> Result<config::Server> {
     config::server(flag, file, std::env::var("ENVEIL_SERVER").ok())
 }
 
@@ -460,22 +460,26 @@ async fn dispatch() -> Result<()> {
         let Some(mut project) = cli.project.clone() else {
             bail!("Pass the project to create the file for: `enveil init --project <project>`.");
         };
-        let server = &cli
+        let named = cli
             .server
             .clone()
-            .or_else(|| std::env::var("ENVEIL_SERVER").ok())
-            .unwrap_or_else(|| "http://localhost:8080".to_string());
+            .or_else(|| std::env::var("ENVEIL_SERVER").ok());
+        if *create && named.is_none() {
+            // It sends a credential, and the default may be any local program.
+            bail!("Name the server to create the project on: pass --server or set ENVEIL_SERVER.");
+        }
+        let server = config::Server::named(named.as_deref().unwrap_or("http://localhost:8080"))?;
         if *create {
             let file = applicable_file(Some(&project));
             let file_org = file.as_ref().and_then(|c| c.org.as_deref());
-            let client = Client::new(server, config::token(server, file_org).await?)?;
+            let client = Client::new(&server.url, config::token(&server, file_org).await?)?;
             if client.projects().await?.iter().all(|p| p.slug != project) {
                 project = client.create_project(&project).await?.slug;
                 println!("Created project {project}.");
             }
         }
         ProjectConfig {
-            server: server.clone(),
+            server: server.url.clone(),
             project,
             environment: cli.environment.clone().unwrap_or_else(|| "dev".to_string()),
             org: None,
@@ -495,7 +499,7 @@ async fn dispatch() -> Result<()> {
             }
         }
         let signed_in = std::env::var_os("ENVEIL_TOKEN").is_some()
-            || login::stored_token(server).ok().flatten().is_some();
+            || login::stored_token(&server.url).ok().flatten().is_some();
         if signed_in {
             println!("Run `enveil list`.");
         } else {
@@ -510,7 +514,7 @@ async fn dispatch() -> Result<()> {
 
     if let Command::Login { .. } | Command::Logout = &cli.command {
         let file = applicable_file(cli.project.as_deref());
-        let server = resolve_server(cli.server.clone(), file.as_ref())?;
+        let server = resolve_server(cli.server.clone(), file.as_ref())?.url;
         if let Command::Login { device } = cli.command {
             if device {
                 login::login_device(&server).await?;
@@ -530,7 +534,7 @@ async fn dispatch() -> Result<()> {
         let file = applicable_file(cli.project.as_deref());
         let server = resolve_server(cli.server.clone(), file.as_ref())?;
         let file_org = file.as_ref().and_then(|c| c.org.as_deref());
-        let client = Client::new(&server, config::token(&server, file_org).await?)?;
+        let client = Client::new(&server.url, config::token(&server, file_org).await?)?;
         if let Command::Whoami = cli.command {
             let whoami = client.whoami().await?;
             if cli.json {
@@ -554,7 +558,7 @@ async fn dispatch() -> Result<()> {
         let file = applicable_file(cli.project.as_deref());
         let server = resolve_server(cli.server.clone(), file.as_ref())?;
         let file_org = file.as_ref().and_then(|c| c.org.as_deref());
-        let client = Client::new(&server, config::token(&server, file_org).await?)?;
+        let client = Client::new(&server.url, config::token(&server, file_org).await?)?;
         match command {
             IdentityCommand::Create {
                 name,
@@ -611,7 +615,7 @@ async fn dispatch() -> Result<()> {
         .map_or_else(|| cwd.join(config::FILE_NAME), |(_, path)| path.clone());
     let environment = resolved.environment;
     let client = Client::new(
-        &resolved.server,
+        &resolved.server.url,
         config::token(&resolved.server, resolved.org.as_deref()).await?,
     )?;
     let project = resolved.project.as_str();
@@ -640,7 +644,7 @@ async fn dispatch() -> Result<()> {
                 })
             }
             .with_context(|| format!("Cannot list {project}/{environment}. Run `enveil doctor` with the intended -p and -e flags."))?;
-            let server = reqwest::Url::parse(&resolved.server)?
+            let server = reqwest::Url::parse(&resolved.server.url)?
                 .origin()
                 .ascii_serialization();
             if cli.json {
@@ -1239,6 +1243,12 @@ async fn push_file(
         return Ok(());
     }
 
+    // All of them, before any is applied.
+    for (key, _) in &changes {
+        enveil_core::secret::validate_new_key(key)
+            .with_context(|| format!("{}: nothing was written", file.display()))?;
+    }
+
     for (key, _) in &changes {
         // Never the value: this output lands in CI logs.
         let verb = if remote.contains_key(*key) {
@@ -1317,6 +1327,19 @@ fn is_template(file_name: &str) -> bool {
         .is_some_and(|suffix| matches!(suffix, "example" | "sample" | "template" | "dist"))
 }
 
+/// Whether the child must not get this key, and say so. Servers before 0.6.1
+/// stored such names.
+fn withheld(key: &str) -> bool {
+    let withheld = enveil_core::secret::runs_code(key);
+    if withheld {
+        eprintln!(
+            "enveil: {key} is not passed on: it can make programs load other code. Set it on the \
+             command itself if it is needed."
+        );
+    }
+    withheld
+}
+
 /// Run the command with `values` in its environment.
 ///
 /// Without `--for` on Unix, replaces this process via `exec` so signals and
@@ -1336,12 +1359,7 @@ async fn run_with(
         command.env_remove(key);
     }
     for (key, value) in &values {
-        // Servers before 0.6.1 stored such names.
-        if enveil_core::secret::runs_code(key) {
-            eprintln!(
-                "enveil: {key} is not passed on: it can make programs load other code. Set it \
-                 on the command itself if it is needed."
-            );
+        if withheld(key) {
             continue;
         }
         command.env(key, value.as_str());
@@ -1417,7 +1435,7 @@ async fn run_proxied(
     timeout: Option<Duration>,
 ) -> Result<i32> {
     let all_secrets = client.proxy_secrets(project, environment).await?;
-    let (secrets, unselected, allowed_keys) = if only.is_empty() {
+    let (mut secrets, unselected, mut allowed_keys) = if only.is_empty() {
         (all_secrets, Vec::new(), None)
     } else {
         let by_key: BTreeMap<String, client::ProxySecret> = all_secrets
@@ -1437,6 +1455,11 @@ async fn run_proxied(
         let allowed: Vec<String> = selected.keys().cloned().collect();
         (selected.into_values().collect(), unselected, Some(allowed))
     };
+    let found = secrets.len();
+    secrets.retain(|entry| !withheld(&entry.key));
+    if secrets.len() < found {
+        allowed_keys = Some(secrets.iter().map(|entry| entry.key.clone()).collect());
+    }
     // The relay asks the client for a token per request, renewing as `send`
     // does, so a child that outlives the access token keeps working.
     let remote = client.remote_proxy(project, environment, allowed_keys)?;

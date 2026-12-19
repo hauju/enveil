@@ -92,7 +92,7 @@ By default an agent in your terminal acts as you: your `enveil login` reaches ev
     A `proxy` identity can only use secrets that have allowed hosts, and only through [proxy mode](/docs/concepts/proxy-mode). It cannot read them.
   </Step>
   <Step title="Hand the token to the agent">
-    Start the agent with `ENVEIL_TOKEN=evl_…` in its environment. `ENVEIL_TOKEN` wins over the keychain, so the agent acts as the identity, not as you. With a proxy-only token, plain `enveil run` switches to `--proxy` by itself and says so on stderr.
+    Start the agent with `ENVEIL_TOKEN=evl_…` and `ENVEIL_SERVER` in its environment; without the second, the token is not sent to a server that only `.enveil.toml` names. `ENVEIL_TOKEN` wins over the keychain, so the agent acts as the identity, not as you. With a proxy-only token, plain `enveil run` switches to `--proxy` by itself and says so on stderr.
   </Step>
 </Steps>
 

@@ -16,7 +16,7 @@ A machine identity instead says exactly what it may do: "use the API keys of `ac
 
 The token starts with `evl_`, distinct from the `oat_` tokens issued to people, so a leaked one is recognizable on sight and by secret scanners. Only a hash is stored on the server; the token is shown once, when it is created.
 
-The CLI uses it when it is in `ENVEIL_TOKEN`, which wins over a keychain login. The HTTP API and the [MCP endpoint](/docs/guides/mcp) take it as `Authorization: Bearer evl_…` or `X-API-Key: evl_…`.
+The CLI uses it when it is in `ENVEIL_TOKEN`, which wins over a keychain login, and the server is named by `--server` or `ENVEIL_SERVER`. The HTTP API and the [MCP endpoint](/docs/guides/mcp) take it as `Authorization: Bearer evl_…` or `X-API-Key: evl_…`.
 
 ## Scopes
 

@@ -106,6 +106,18 @@ Every command takes `-p/--project`, `-e/--environment` and `--server`.
 
 The file sits above `ENVEIL_SERVER` on purpose: a project pinned to another deployment stays pointed at it, whatever is set in your shell.
 
+### A server only the file names
+
+A repository you cloned can name any server, and a token sent there could be replayed against yours. So `ENVEIL_TOKEN` and the token in `ENVEIL_OIDC_TOKEN_FILE` go only to a server that you named, with `--server` or with an `ENVEIL_SERVER` equal to the file's. Otherwise the command stops before it connects:
+
+```
+ENVEIL_TOKEN was not sent to https://enveil.example.com: only .enveil.toml names that server, …
+```
+
+If you trust the server, set `ENVEIL_SERVER` to it. `enveil login` is unaffected, because its token is stored per server, and so is GitHub Actions, where the OIDC token names the server it is for.
+
+A server URL must use HTTPS. Plain HTTP works only for `localhost`, `*.localhost` and loopback addresses.
+
 ### When -p names a different project
 
 With `-p`, no file is needed, which is what lets a command run from any directory:

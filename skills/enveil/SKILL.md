@@ -53,6 +53,11 @@ what the flags left out only for its own project: with `-p` naming another
 project it is ignored entirely, so pass `--server` (or set `$ENVEIL_SERVER`)
 and `-e` if the environment is not `dev`.
 
+`ENVEIL_TOKEN` is sent only to a server named by `--server` or by a matching
+`$ENVEIL_SERVER`, never to one that only `.enveil.toml` names. If a command
+stops with `ENVEIL_TOKEN was not sent to …`, show the user the URL and ask
+whether they trust it. Don't set it yourself.
+
 Credential order: `ENVEIL_TOKEN` (a machine identity, `evl_…`) → keychain →
 GitHub Actions OIDC. `login` opens a browser, so if you have no credential,
 ask the user to run `! enveil login` rather than attempting it yourself. On a
@@ -251,6 +256,7 @@ status, so these codes mean enveil failed only when `run` never started it.
 | Exit | Message | Meaning |
 | --- | --- | --- |
 | 1 | `No .enveil.toml found` | Run `enveil init` in the repo root, or pass `-p <project>` |
+| 1 | `ENVEIL_TOKEN was not sent to …` | Only `.enveil.toml` names that server. Ask the user whether they trust it |
 | 2 | `No credential` | User must `enveil login`, or set `ENVEIL_TOKEN` |
 | 2 | `Session expired` | The server refused the login: it went 90 days unused or was revoked. User must `enveil login` |
 | 1 | `Could not renew the session right now` | Rate limit or server trouble while renewing; the login is kept. Try again later, don't loop |

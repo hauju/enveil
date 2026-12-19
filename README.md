@@ -111,6 +111,8 @@ defaults to `dev` and the server comes from `--server` or `ENVEIL_SERVER`.
 `ENVEIL_TOKEN` takes precedence over the keychain, so an agent or script given
 a machine identity (`evl_…`, from the dashboard) acts as that identity rather
 than as the person who logged in.
+It is sent only to a server you named with `--server` or `ENVEIL_SERVER`, not to
+one that only a repository's `.enveil.toml` names.
 
 A person can mint one from the CLI too. Only the token goes to stdout, and a
 machine identity asking is refused:

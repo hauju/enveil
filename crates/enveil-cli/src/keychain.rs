@@ -60,6 +60,11 @@ mod macos {
     /// that an item created by an earlier, keyring-based enveil is replaced by
     /// one `security` owns. No `-A` or `-T`: only `security` is trusted.
     pub fn set(service: &str, account: &str, value: &str) -> Result<()> {
+        // `security -i` reads commands line by line, and the account sits in
+        // quotes there: either of these would end the argument or the command.
+        if account.contains(|c: char| c.is_control() || matches!(c, '"' | '\\')) {
+            bail!("{account:?} cannot name a keychain item");
+        }
         delete(service, account)?;
         let mut child = Command::new(SECURITY)
             .arg("-i")
@@ -132,6 +137,13 @@ mod tests {
             add_line("enveil", "https://enveil.dev", r#"{"a":"b c"}"#),
             "add-generic-password -a \"https://enveil.dev\" -s \"enveil\" -X 7b2261223a22622063227d\n",
         );
+    }
+
+    #[test]
+    fn an_account_cannot_carry_a_second_command() {
+        for account in ["https://x\" -s y", "https://x\nhelp", "https://x\\"] {
+            assert!(set("enveil-test", account, "v").is_err(), "{account:?}");
+        }
     }
 
     #[test]

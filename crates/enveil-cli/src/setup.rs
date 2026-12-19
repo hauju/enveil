@@ -1,7 +1,7 @@
 //! Interactive first run. Scripts can still use init and import separately.
 use std::io::{self, Write};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 
 use crate::{Client, ProjectConfig, Publish, config, import_target, login, push_file};
 
@@ -41,26 +41,17 @@ pub async fn setup(
         Some(url) => url,
         None => prompt("Enveil server URL:")?,
     };
-    let url =
-        reqwest::Url::parse(&server).context("Enter the full server URL, including https://")?;
-    if !matches!(url.scheme(), "https" | "http")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        bail!("Use an HTTP(S) server URL without credentials, query or fragment.");
-    }
+    let server = config::Server::named(&server)?;
     let credential = match config::token(&server, None).await {
         Err(err) if err.is::<login::LoginNeeded>() => {
-            login::login(&server).await?;
+            login::login(&server.url).await?;
             config::token(&server, None).await?
         }
         other => other?,
     };
-    let client = Client::new(&server, credential)?;
+    let client = Client::new(&server.url, credential)?;
     let identity = client.whoami().await?;
-    println!("Organization: {} on {server}", identity.org.name);
+    println!("Organization: {} on {}", identity.org.name, server.url);
     let projects = client.projects().await?;
     let mut project = match project {
         Some(slug) => slug,
@@ -104,7 +95,7 @@ pub async fn setup(
         );
     }
     let config = ProjectConfig {
-        server,
+        server: server.url,
         project,
         environment,
         org: None,

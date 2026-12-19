@@ -42,7 +42,7 @@ export ENVEIL_SERVER=https://enveil.oxidt.com      # bash, zsh
 set -Ux ENVEIL_SERVER https://enveil.oxidt.com     # fish
 ```
 
-Inside a project, the `server` in its `.enveil.toml` wins over `ENVEIL_SERVER`, so a project pinned to another deployment stays pointed at it. `--server <url>` on the command line wins over both. See [Projects and environments](/docs/concepts/projects-and-environments#how-a-command-finds-its-target).
+Inside a project, the `server` in its `.enveil.toml` wins over `ENVEIL_SERVER`, so a project pinned to another deployment stays pointed at it. `--server <url>` on the command line wins over both. A server that only the file names gets neither `ENVEIL_TOKEN` nor the token in `ENVEIL_OIDC_TOKEN_FILE`. See [Projects and environments](/docs/concepts/projects-and-environments#how-a-command-finds-its-target).
 
 ## Sign in
 
