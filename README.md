@@ -408,7 +408,8 @@ pinned tag, so a fix lands once rather than once per app.
 
 Every push and pull request runs `.github/workflows/ci.yml`. Pushing a `v<semver>`
 tag runs `.github/workflows/release.yml`, which publishes the CLI binaries and the
-installer as a GitHub release. To report a vulnerability, see
+installer as a GitHub release, and `.github/workflows/image.yml`, which publishes
+the server image as `ghcr.io/hauju/enveil:<version>`. To report a vulnerability, see
 [SECURITY.md](SECURITY.md).
 
 ## Running it locally

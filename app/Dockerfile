@@ -1,6 +1,5 @@
-# For self-hosting; production images come from oxidt-ci (.oxidt/ci.toml, [deploy]).
-# Packages a prebuilt `dx bundle --web --release`; nothing compiles here, so the
-# image build takes seconds. Build context is the workspace root:
+# Packages a prebuilt `dx bundle --web --release` (see .github/workflows/image.yml);
+# nothing compiles here, so the image build takes seconds. Build context is the workspace root:
 #   docker build -f app/Dockerfile .
 # Migrations and docs are embedded in the server binary at compile time.
 # trixie, not bookworm: the binary needs a glibc at least as new as the build
