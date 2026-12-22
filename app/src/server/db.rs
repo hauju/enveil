@@ -89,11 +89,14 @@ mod tests {
             .unwrap();
 
         let mut conn = pool.acquire().await.unwrap();
-        {
-            // One poll sends BEGIN; dropping the future is the cancellation.
+        // One poll sends BEGIN; dropping the future is the cancellation. Again if
+        // the server was quick enough to answer within that poll.
+        loop {
             let mut begin = Box::pin(conn.begin());
             let polled = begin.as_mut().poll(&mut Context::from_waker(Waker::noop()));
-            assert!(polled.is_pending());
+            if polled.is_pending() {
+                break;
+            }
         }
         drop(conn);
 
